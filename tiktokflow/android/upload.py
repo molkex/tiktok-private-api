@@ -251,7 +251,10 @@ class UploadAPI:
 
         self._put_object(data, store_infos[0], upload_host, space=space, file_type=file_type)
 
-        commit_body = json.dumps({"SessionKey": session_key, "Functions": []}).encode()
+        commit_payload: dict[str, Any] = {"SessionKey": session_key}
+        if service != VOD_SERVICE_IMAGEX:
+            commit_payload["Functions"] = []
+        commit_body = json.dumps(commit_payload).encode()
         commit_resp = self._vod_call(
             commit_action, "POST", auth2, service=service, file_type=file_type, body=commit_body,
         )
@@ -273,22 +276,31 @@ class UploadAPI:
         """AWS-SigV4-signed call to the TOP gateway VOD/ImageX control-plane."""
         space = auth2.get("space_name", "")
         did = getattr(self._t.device, "device_id", "") or "0"
-        query = {
-            "Action": action,
-            "Version": VOD_VERSION_BY_SERVICE.get(service, VOD_VERSION),
-            "Region": VOD_REQ_REGION,
-            "SpaceName": space,
-            "StoreRegion": VOD_STORE_REGION,
-            "UseQuic": "false",
-            "aid": "1233",
-            "appid": "1233",
-            "device_platform": "android",
-            "did": str(did),
-            "net_type": "wifi",
-            "version_code": "2024607030",
-            "update_version_code": "2024607030",
-            "carrier_region": "US",
-        }
+        if service == VOD_SERVICE_IMAGEX:
+            query = {
+                "Action": action,
+                "Version": VOD_VERSION_BY_SERVICE.get(service, VOD_VERSION),
+                "ServiceId": space,
+            }
+            if action == "ApplyImageUpload":
+                query["UploadNum"] = "1"
+        else:
+            query = {
+                "Action": action,
+                "Version": VOD_VERSION_BY_SERVICE.get(service, VOD_VERSION),
+                "Region": VOD_REQ_REGION,
+                "SpaceName": space,
+                "StoreRegion": VOD_STORE_REGION,
+                "UseQuic": "false",
+                "aid": "1233",
+                "appid": "1233",
+                "device_platform": "android",
+                "did": str(did),
+                "net_type": "wifi",
+                "version_code": "2024607030",
+                "update_version_code": "2024607030",
+                "carrier_region": "US",
+            }
         headers = _sigv4_sign(
             method, VOD_HOST, VOD_PATH, query, body,
             auth2.get("access_key_id", ""), auth2.get("secret_access_key", ""),
@@ -300,6 +312,8 @@ class UploadAPI:
             "X-TT-Vod-File-Type": file_type,
             "X-TT-Vod-Space-Name": space,
         })
+        if body:
+            headers["Content-Type"] = "application/json"
         cqs = _canonical_query(query)
         full_url = f"https://{VOD_HOST}{VOD_PATH}?{cqs}"
         try:
