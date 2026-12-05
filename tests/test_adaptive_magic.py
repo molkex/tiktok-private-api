@@ -10,6 +10,7 @@ from tiktokflow import (
     CapabilityMatrix,
     ExecutionMode,
     GeoProbeResult,
+    HardwareInfo,
     InvalidRequest,
     PlatformKind,
     SessionBundle,
@@ -222,6 +223,66 @@ class TestAdaptiveMagic(unittest.TestCase):
             with self.assertRaises(InvalidRequest) as wctx:
                 TikTokAPI(platform="web", session=ua_session, auto_geo=True, strict_audit=True)
             self.assertIn("proxy_geo_mismatch", str(wctx.exception))
+
+    def test_session_bundle_iphone8_and_iphone7plus_auto_hardware(self):
+        iphone8_session = {
+            "device_id": "7715287549640263188",
+            "install_id": "7715288732475377429",
+            "device_type": "iPhone10,1",
+            "os_version": "16.7.10",
+            "cookies": {"sessionid": "abc", "store-country-code": "ua", "store-idc": "alisg"},
+        }
+        c8 = TikTokAPI("sk_test", platform="ios", session=iphone8_session, strict_audit=True)
+        self.assertEqual(c8.device.device_type, "iPhone10,1")
+        self.assertEqual(c8.device.os_version, "16.7.10")
+        self.assertEqual(c8.device.resolution, "750x1334")
+        self.assertEqual(c8.device.dpi, 326)
+        self.assertEqual(c8.device.common_params()["screen_width"], "750")
+        self.assertIn("iOS 16.7.10", c8.device.user_agent)
+
+        iphone7p_session = {
+            "device_id": "7715287549640263188",
+            "install_id": "7715288732475377429",
+            "device_type": "iPhone9,4",
+            "os_version": "15.8.3",
+            "cookies": {"sessionid": "abc", "store-country-code": "ua", "store-idc": "alisg"},
+        }
+        c7p = TikTokAPI("sk_test", platform="ios", session=iphone7p_session, strict_audit=True)
+        self.assertEqual(c7p.device.resolution, "1080x1920")
+        self.assertEqual(c7p.device.dpi, 401)
+        self.assertEqual(c7p.device.common_params()["screen_width"], "1080")
+
+    def test_auto_device_pulls_connected_usb_hardware_and_respects_session_priority(self):
+        usb_iphone8 = HardwareInfo(
+            platform="ios",
+            device_type="iPhone10,1",
+            device_brand="Apple",
+            os_version="16.7.10",
+            os_api="16",
+            build_id="20H350",
+            resolution="750x1334",
+            dpi=326,
+        )
+        with patch("tiktokflow.core.hardware.detect_connected_device", return_value=usb_iphone8):
+            fresh = TikTokAPI("sk_test", platform="ios", auto_device=True, strict_audit=True)
+            self.assertEqual(fresh.device.device_type, "iPhone10,1")
+            self.assertEqual(fresh.device.os_version, "16.7.10")
+            self.assertEqual(fresh.device.resolution, "750x1334")
+            self.assertEqual(fresh.device.dpi, 326)
+            self.assertEqual(fresh.detected_hardware, usb_iphone8)
+
+            # Session with explicit device_type overrides USB hardware
+            explicit_session = {
+                "device_id": "7715287549640263188",
+                "install_id": "7715288732475377429",
+                "device_type": "iPhone15,2",
+                "os_version": "18.1",
+                "cookies": {"sessionid": "abc", "store-country-code": "ua", "store-idc": "alisg"},
+            }
+            override = TikTokAPI("sk_test", platform="ios", session=explicit_session, auto_device=True, strict_audit=True)
+            self.assertEqual(override.device.device_type, "iPhone15,2")
+            self.assertEqual(override.device.resolution, "1179x2556")
+            self.assertIsNone(override.detected_hardware)
 
 
 if __name__ == "__main__":

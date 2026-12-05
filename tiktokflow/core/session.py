@@ -72,6 +72,12 @@ class SessionBundle:
     language: str = ""
     device_type: str = ""
     os_version: str = ""
+    resolution: str = ""
+    dpi: int = 0
+    openudid: str = ""
+    cdid: str = ""
+    app_version: str = ""
+    build_number: str = ""
 
     def __post_init__(self) -> None:
         if not self.cookies and self.raw_cookie_header:
@@ -186,6 +192,12 @@ class SessionBundle:
             language=str(data.get("language") or ""),
             device_type=str(data.get("device_type") or ""),
             os_version=str(data.get("os_version") or ""),
+            resolution=str(data.get("resolution") or ""),
+            dpi=int(data.get("dpi") or 0),
+            openudid=str(data.get("openudid") or ""),
+            cdid=str(data.get("cdid") or ""),
+            app_version=str(data.get("app_version") or ""),
+            build_number=str(data.get("build_number") or ""),
         )
 
     @classmethod
@@ -303,10 +315,33 @@ class SessionBundle:
                 device.timezone_offset = int(off)
             else:
                 device.timezone_offset = off
-        if self.device_type:
-            device.device_type = self.device_type
-        if self.os_version:
-            device.os_version = self.os_version
+        if self.openudid:
+            device.openudid = self.openudid
+        if self.cdid:
+            device.cdid = self.cdid
+        if self.app_version:
+            device.app_version = self.app_version
+            if getattr(device, "device_platform", "") == "iphone":
+                device.version_code = self.app_version
+        if self.build_number and hasattr(device, "build_number"):
+            device.build_number = self.build_number
+        if self.device_type or self.os_version or self.resolution or self.dpi:
+            if hasattr(device, "set_hardware"):
+                device.set_hardware(
+                    device_type=self.device_type,
+                    os_version=self.os_version,
+                    resolution=self.resolution,
+                    dpi=self.dpi or None,
+                )
+            else:
+                if self.device_type:
+                    device.device_type = self.device_type
+                if self.os_version:
+                    device.os_version = self.os_version
+                if self.resolution:
+                    device.resolution = self.resolution
+                if self.dpi:
+                    device.dpi = self.dpi
 
         if self.token:
             device.token = self.token

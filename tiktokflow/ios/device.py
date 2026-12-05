@@ -34,11 +34,13 @@ from ..android.device import (
 from ..core.region import resolve_region
 from ..core.session import merge_raw_cookies
 from ..profiles.ios import (
+    DEFAULT_RANDOM_IPHONE_MODELS,
     IOS_APP_VERSION,
     IOS_BUILD_NUMBER,
     IPHONE_MODELS,
     OS_VERSIONS,
     get_ios_build,
+    resolve_iphone_hardware,
 )
 
 TIKTOK_CHANNEL = "App Store"
@@ -123,11 +125,11 @@ class IOSDevice:
         if not self.clientudid:
             self.clientudid = _random_hex(20)
         if not self.device_type:
-            self.device_type = random.choice(list(IPHONE_MODELS))
+            self.device_type = random.choice(DEFAULT_RANDOM_IPHONE_MODELS)
         if not self.os_version:
             self.os_version = random.choice(OS_VERSIONS)
         if not self.resolution:
-            res, dpi = IPHONE_MODELS.get(self.device_type, ("1290x2796", 460))
+            res, dpi = resolve_iphone_hardware(self.device_type)
             self.resolution = res
             if self.dpi == 460:  # only fill in if left at the dataclass default
                 self.dpi = dpi
@@ -137,6 +139,28 @@ class IOSDevice:
             self.region = self.region.upper()
         self.store_country_code = (self.store_country_code or self.region).upper()
         self._apply_region_defaults(force=False)
+
+    def set_hardware(
+        self,
+        *,
+        device_type: str = "",
+        os_version: str = "",
+        resolution: str = "",
+        dpi: int | None = None,
+    ) -> None:
+        """Update hardware identity and sync resolution/dpi for the iPhone model."""
+        if device_type:
+            self.device_type = device_type
+            default_res, default_dpi = resolve_iphone_hardware(device_type)
+            self.resolution = resolution or default_res
+            self.dpi = dpi if dpi is not None else default_dpi
+        else:
+            if resolution:
+                self.resolution = resolution
+            if dpi is not None:
+                self.dpi = dpi
+        if os_version:
+            self.os_version = os_version
 
     @property
     def user_agent(self) -> str:

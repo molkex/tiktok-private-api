@@ -57,13 +57,42 @@ IOS_BUILDS: dict[str, IOSBuild] = {
 }
 
 IPHONE_MODELS: dict[str, tuple[str, int]] = {
-    "iPhone16,2": ("1290x2796", 460),  # iPhone 15 Pro Max
-    "iPhone15,3": ("1290x2796", 460),  # iPhone 14 Pro Max
-    "iPhone15,2": ("1179x2556", 460),  # iPhone 14 Pro
+    "iPhone9,1": ("750x1334", 326),    # iPhone 7
+    "iPhone9,3": ("750x1334", 326),    # iPhone 7
+    "iPhone9,2": ("1080x1920", 401),   # iPhone 7 Plus
+    "iPhone9,4": ("1080x1920", 401),   # iPhone 7 Plus
+    "iPhone10,1": ("750x1334", 326),   # iPhone 8
+    "iPhone10,4": ("750x1334", 326),   # iPhone 8
+    "iPhone10,2": ("1080x1920", 401),  # iPhone 8 Plus
+    "iPhone10,5": ("1080x1920", 401),  # iPhone 8 Plus
+    "iPhone10,3": ("1125x2436", 458),  # iPhone X
+    "iPhone10,6": ("1125x2436", 458),  # iPhone X
+    "iPhone11,8": ("828x1792", 326),   # iPhone XR
+    "iPhone12,1": ("828x1792", 326),   # iPhone 11
+    "iPhone13,2": ("1170x2532", 460),  # iPhone 12
     "iPhone14,5": ("1170x2532", 460),  # iPhone 13
+    "iPhone14,7": ("1170x2532", 460),  # iPhone 14
+    "iPhone15,2": ("1179x2556", 460),  # iPhone 14 Pro
+    "iPhone15,3": ("1290x2796", 460),  # iPhone 14 Pro Max
+    "iPhone16,1": ("1179x2556", 460),  # iPhone 15 Pro
+    "iPhone16,2": ("1290x2796", 460),  # iPhone 15 Pro Max
+    "iPhone17,1": ("1206x2622", 460),  # iPhone 16 Pro
+    "iPhone17,2": ("1320x2868", 460),  # iPhone 16 Pro Max
 }
 
+DEFAULT_RANDOM_IPHONE_MODELS: tuple[str, ...] = (
+    "iPhone16,2",
+    "iPhone15,3",
+    "iPhone15,2",
+    "iPhone14,5",
+)
+
 OS_VERSIONS = ["18.1", "17.6", "18.0"]
+
+
+def resolve_iphone_hardware(device_type: str) -> tuple[str, int]:
+    """Return `(resolution, dpi)` for a known iPhone model identifier."""
+    return IPHONE_MODELS.get(device_type, ("1179x2556", 460))
 
 
 def get_ios_build(version: str | None = None) -> IOSBuild:

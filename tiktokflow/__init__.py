@@ -9,12 +9,16 @@ from .core import (
     CapabilityMatrix,
     ExecutionMode,
     GeoProbeResult,
+    HardwareInfo,
     PlatformKind,
     SessionBundle,
+    apply_hardware_to_device,
     audit_device,
     clear_geo_cache,
+    detect_connected_device,
     detect_geo_from_proxy,
     geo as _geo,
+    hardware as _hardware,
 )
 from .errors import AuthError, InvalidRequest, RateLimitError, ServerError, TikTokError
 from .web import WebClient
@@ -48,6 +52,7 @@ def TikTokAPI(
     web_variant: str = "desktop",
     strict_audit: bool = False,
     auto_geo: bool = False,
+    auto_device: bool = False,
 ):
     """Create a TikTok API client for Android, iOS, or Web (desktop/mobile_ios/mobile_android)."""
     plat = (platform or "android").strip().lower()
@@ -88,9 +93,15 @@ def TikTokAPI(
     probe: GeoProbeResult | None = None
     explicit_region = (region or "").strip().upper()
     device_provided = device is not None
+    bundle = SessionBundle.from_any(session) if session is not None else None
+
     if auto_geo:
         eff_proxy = proxy or (proxies[0] if proxies else None)
         probe = _geo.detect_geo_from_proxy(eff_proxy)
+
+    detected_hw: HardwareInfo | None = None
+    if auto_device and not device_provided and not (bundle and bundle.device_type):
+        detected_hw = _hardware.detect_connected_device(plat)
 
     if plat == "ios":
         from .ios.client import IOSClient
@@ -98,8 +109,8 @@ def TikTokAPI(
         from .profiles.ios import get_ios_build
 
         if device is None:
-            if session is not None:
-                device = SessionBundle.from_any(session).to_device("ios", build=build, region=region)
+            if bundle is not None:
+                device = bundle.to_device("ios", build=build, region=region)
             else:
                 b = get_ios_build(build)
                 reg = explicit_region or (probe.country_code if probe else "US")
@@ -111,8 +122,11 @@ def TikTokAPI(
                     region=reg,
                     store_country_code=reg,
                 )
-        elif session is not None:
-            SessionBundle.from_any(session).apply_to(device)
+        elif bundle is not None:
+            bundle.apply_to(device)
+
+        if detected_hw is not None:
+            apply_hardware_to_device(device, detected_hw, overwrite=True)
 
         if probe is not None and not device_provided and session is None and not explicit_region:
             device.region = probe.country_code
@@ -136,8 +150,8 @@ def TikTokAPI(
         from .profiles.android import get_android_build
 
         if device is None:
-            if session is not None:
-                device = SessionBundle.from_any(session).to_device("android", build=build, region=region)
+            if bundle is not None:
+                device = bundle.to_device("android", build=build, region=region)
             else:
                 ab = get_android_build(build)
                 reg = explicit_region or (probe.country_code if probe else "US")
@@ -149,8 +163,11 @@ def TikTokAPI(
                     region=reg,
                     store_country_code=reg,
                 )
-        elif session is not None:
-            SessionBundle.from_any(session).apply_to(device)
+        elif bundle is not None:
+            bundle.apply_to(device)
+
+        if detected_hw is not None:
+            apply_hardware_to_device(device, detected_hw, overwrite=True)
 
         if probe is not None and not device_provided and session is None and not explicit_region:
             device.region = probe.country_code
@@ -170,6 +187,7 @@ def TikTokAPI(
         )
 
     client.geo_probe = probe
+    client.detected_hardware = detected_hw
 
     if strict_audit:
         if probe is not None:
@@ -197,6 +215,7 @@ __all__ = [
     "DEFAULT_SIGNING_SERVER",
     "ExecutionMode",
     "GeoProbeResult",
+    "HardwareInfo",
     "InvalidRequest",
     "PlatformKind",
     "RateLimitError",
@@ -208,5 +227,6 @@ __all__ = [
     "WebClient",
     "audit_device",
     "clear_geo_cache",
+    "detect_connected_device",
     "detect_geo_from_proxy",
 ]
