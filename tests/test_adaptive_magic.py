@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import json
 import unittest
+from datetime import datetime, timezone
+from unittest.mock import patch
 
 from tiktokflow import (
     CapabilityMatrix,
     ExecutionMode,
+    GeoProbeResult,
     InvalidRequest,
     PlatformKind,
     SessionBundle,
@@ -15,6 +18,7 @@ from tiktokflow import (
     audit_device,
 )
 from tiktokflow.android.device import Device
+from tiktokflow.core.region import live_utc_offset_seconds, resolve_region
 from tiktokflow.ios.client import IOSClient
 from tiktokflow.ios.device import IOSDevice
 
@@ -128,6 +132,96 @@ class TestAdaptiveMagic(unittest.TestCase):
         with self.assertRaises(InvalidRequest) as ctx:
             TikTokAPI("sk_test", platform="ios", device=leaky, strict_audit=True)
         self.assertIn("us_timezone_leak", str(ctx.exception))
+
+    def test_live_utc_offset_dst_awareness(self):
+        winter = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
+        summer = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(live_utc_offset_seconds("America/New_York", now=winter), "-18000")
+        self.assertEqual(live_utc_offset_seconds("America/New_York", now=summer), "-14400")
+        self.assertEqual(live_utc_offset_seconds("Europe/Kyiv", now=winter), "7200")
+        self.assertEqual(live_utc_offset_seconds("Europe/Kyiv", now=summer), "10800")
+
+    def test_resolve_region_any_country_with_custom_tz(self):
+        vn = resolve_region("vn")
+        self.assertEqual(vn.code, "VN")
+        self.assertEqual(vn.tz_name, "Asia/Ho_Chi_Minh")
+        self.assertEqual(vn.tz_offset, "25200")
+
+        unknown = resolve_region("xx", tz_name="Asia/Dubai")
+        self.assertEqual(unknown.code, "XX")
+        self.assertEqual(unknown.tz_name, "Asia/Dubai")
+        self.assertEqual(unknown.tz_offset, "14400")
+
+    def test_runtime_harvest_cookies_switches_idc_region_and_merges_raw_cookies(self):
+        class FakeHeaders:
+            def items(self):
+                return [
+                    ("Set-Cookie", "store-idc=alisg; Path=/\nstore-country-code=ua; Path=/\nmsToken=fresh_tok; Path=/"),
+                ]
+
+        ios_client = TikTokAPI(
+            "sk_test",
+            platform="ios",
+            session="sessionid=old_sid; msToken=stale_tok; store-country-code=us; store-idc=useast2a",
+        )
+        ios_client.transport._harvest_cookies(FakeHeaders())
+        self.assertEqual(ios_client.device.region, "UA")
+        self.assertEqual(ios_client.device.store_idc, "alisg")
+        self.assertEqual(ios_client.transport.base_url, "https://api32-core-alisg.tiktokv.com")
+        self.assertIn("msToken=fresh_tok", ios_client.device.cookie_string())
+        self.assertNotIn("msToken=stale_tok", ios_client.device.cookie_string())
+
+        android_client = TikTokAPI(
+            "sk_test",
+            platform="android",
+            session="sessionid=old_sid; msToken=stale_tok; store-country-code=us; store-idc=useast2a",
+        )
+        android_client.transport._harvest_cookies(FakeHeaders())
+        self.assertEqual(android_client.device.region, "UA")
+        self.assertEqual(android_client.device.store_idc, "alisg")
+        self.assertEqual(android_client.transport.base_url, "https://api32-core-alisg.tiktokv.com")
+        self.assertIn("msToken=fresh_tok", android_client.device.cookie_string())
+
+    def test_auto_geo_adapts_fresh_device_and_blocks_proxy_mismatch_under_strict_audit(self):
+        nl_prof = resolve_region("NL", tz_name="Europe/Amsterdam")
+        nl_probe = GeoProbeResult(
+            ip="185.1.2.3",
+            country_code="NL",
+            tz_name="Europe/Amsterdam",
+            tz_offset=nl_prof.tz_offset,
+            region_profile=nl_prof,
+        )
+        with patch("tiktokflow.core.geo.detect_geo_from_proxy", return_value=nl_probe):
+            ios_fresh = TikTokAPI("sk_test", platform="ios", auto_geo=True, strict_audit=True)
+            self.assertEqual(ios_fresh.device.region, "NL")
+            self.assertEqual(ios_fresh.device.timezone_name, "Europe/Amsterdam")
+            self.assertEqual(ios_fresh.geo_probe.ip, "185.1.2.3")
+
+            web_fresh = TikTokAPI(platform="web", auto_geo=True, strict_audit=True)
+            self.assertEqual(web_fresh.region, "NL")
+            self.assertIn("nl", web_fresh.headers()["Accept-Language"].lower())
+
+        us_prof = resolve_region("US", tz_name="America/New_York")
+        us_probe = GeoProbeResult(
+            ip="1.2.3.4",
+            country_code="US",
+            tz_name="America/New_York",
+            tz_offset=us_prof.tz_offset,
+            region_profile=us_prof,
+        )
+        ua_session = {
+            "device_id": "7715287549640263188",
+            "install_id": "7715288732475377429",
+            "cookies": {"sessionid": "abc", "store-country-code": "ua", "store-idc": "alisg"},
+        }
+        with patch("tiktokflow.core.geo.detect_geo_from_proxy", return_value=us_probe):
+            with self.assertRaises(InvalidRequest) as ctx:
+                TikTokAPI("sk_test", platform="ios", session=ua_session, auto_geo=True, strict_audit=True)
+            self.assertIn("proxy_geo_mismatch", str(ctx.exception))
+
+            with self.assertRaises(InvalidRequest) as wctx:
+                TikTokAPI(platform="web", session=ua_session, auto_geo=True, strict_audit=True)
+            self.assertIn("proxy_geo_mismatch", str(wctx.exception))
 
 
 if __name__ == "__main__":

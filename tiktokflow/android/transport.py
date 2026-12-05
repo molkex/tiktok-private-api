@@ -26,7 +26,7 @@ import httpx
 from ..errors import (AuthError, InvalidRequest, RateLimitError, ServerError,
                       TikTokError)
 from .device import API_BASE, YCRU_BASE, Device
-from ..core.region import resolve_idc_base_url
+from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
 from .ratelimit import RateLimiter
 
 DEFAULT_TIMEOUT = 30.0
@@ -86,6 +86,12 @@ class AndroidTransport:
             )
         self.device = device
         self._remote_signer = signer
+        self._custom_base_url = bool(
+            base_url
+            and base_url.rstrip("/") != API_BASE.rstrip("/")
+            and base_url.rstrip("/") != YCRU_BASE.rstrip("/")
+            and base_url.rstrip("/") not in IDC_BASE_URLS.values()
+        )
         if base_url == API_BASE:
             default_url = YCRU_BASE if device.is_authenticated else API_BASE
             base_url = resolve_idc_base_url(getattr(device, "store_idc", ""), default=default_url)
@@ -222,15 +228,37 @@ class AndroidTransport:
 
     def _harvest_cookies(self, resp_headers: Mapping[str, str]) -> None:
         cookies: dict[str, str] = {}
+        set_cookie_values: list[str] = []
+        if hasattr(resp_headers, "get_list"):
+            set_cookie_values.extend(resp_headers.get_list("set-cookie"))
+        elif hasattr(resp_headers, "multi_items"):
+            for k, v in resp_headers.multi_items():
+                if k.lower() == "set-cookie":
+                    set_cookie_values.append(v)
+        else:
+            for k, v in resp_headers.items():
+                if k.lower() == "set-cookie":
+                    set_cookie_values.extend(v.split("\n"))
+
+        for raw_sc in set_cookie_values:
+            for part in raw_sc.split("\n"):
+                name_val = part.split(";")[0].strip()
+                if "=" in name_val:
+                    cname, cval = name_val.split("=", 1)
+                    cookies[cname.strip()] = cval.strip()
+
         for k, v in resp_headers.items():
-            if k.lower() == "set-cookie":
-                for part in v.split("\n"):
-                    name_val = part.split(";")[0].strip()
-                    if "=" in name_val:
-                        cname, cval = name_val.split("=", 1)
-                        cookies[cname.strip()] = cval.strip()
+            kl = k.lower()
+            if kl == "x-tt-store-region" and v and len(v.strip()) == 2 and "store-country-code" not in cookies:
+                cookies["store-country-code"] = v.strip().lower()
+            elif kl == "x-tt-idc" and v and "store-idc" not in cookies:
+                cookies["store-idc"] = v.strip().lower()
+
         if cookies:
             self.device.update_session(cookies=cookies)
+            new_idc = getattr(self.device, "store_idc", "")
+            if new_idc and not self._custom_base_url:
+                self.base_url = resolve_idc_base_url(new_idc, default=self.base_url).rstrip("/")
 
     # ------------------------------------------------------------------
     # curl_cffi read request (TLS fingerprint match)

@@ -32,6 +32,7 @@ from ..android.device import (
     DEVICE_REGISTER_URL,
 )
 from ..core.region import resolve_region
+from ..core.session import merge_raw_cookies
 from ..profiles.ios import (
     IOS_APP_VERSION,
     IOS_BUILD_NUMBER,
@@ -189,14 +190,38 @@ class IOSDevice:
     ) -> None:
         """Update session fields from login response body and Set-Cookie values."""
         if cookies:
-            if "sessionid" in cookies:
+            if cookies.get("sessionid"):
                 self.session_id = cookies["sessionid"]
-            if "sid_tt" in cookies:
+            if cookies.get("sid_tt"):
                 self.sid_tt = cookies["sid_tt"]
-            if "uid_tt" in cookies:
+            if cookies.get("uid_tt"):
                 self.uid_tt = cookies["uid_tt"]
-            if "multi_sids" in cookies:
+            if cookies.get("multi_sids"):
                 self.multi_sids = cookies["multi_sids"]
+            if cookies.get("msToken"):
+                self.msToken = cookies["msToken"]
+            if cookies.get("ttreq"):
+                self.ttreq = cookies["ttreq"]
+            if cookies.get("odin_tt"):
+                self.odin_tt = cookies["odin_tt"]
+            if cookies.get("d_ticket"):
+                self.d_ticket = cookies["d_ticket"]
+            if cookies.get("cmpl_token"):
+                self.cmpl_token = cookies["cmpl_token"]
+            if cookies.get("sid_guard"):
+                self.sid_guard = cookies["sid_guard"]
+            idc = cookies.get("store-idc") or cookies.get("tt-target-idc")
+            if idc:
+                self.store_idc = idc.lower()
+            cc = cookies.get("store-country-code")
+            if cc:
+                cc_up = cc.upper()
+                self.store_country_code = cc_up
+                if self.region != cc_up:
+                    self.region = cc_up
+                    self._apply_region_defaults(force=True)
+            if self._raw_cookies:
+                self._raw_cookies = merge_raw_cookies(self._raw_cookies, cookies)
         if response_data:
             if not self.session_id and response_data.get("session_key"):
                 self.session_id = response_data["session_key"]

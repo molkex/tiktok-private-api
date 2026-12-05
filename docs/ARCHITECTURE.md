@@ -24,9 +24,10 @@ tiktokflow/
 
 ## Core Invariants
 
-1. **Single Source of Truth (`tiktokflow/core/region.py`)**
-   - Every country code maps to one `RegionProfile` (`language`, `locale`, `accept_language`, `tz_name`, `tz_offset`, `pns_region`, `default_idc`).
-   - `store-idc` (`alisg`, `maliva`, `useast2a`, `ycru`) maps directly to the regional API base URL via `resolve_idc_base_url()`.
+1. **Single Source of Truth & Dynamic DST (`tiktokflow/core/region.py`, `tiktokflow/core/geo.py`)**
+   - `REGION_TABLE` covers ~49 countries (`language`, `locale`, `accept_language`, `tz_name`, `pns_region`, `default_idc`), and `live_utc_offset_seconds()` computes live DST-aware offsets via stdlib `zoneinfo`.
+   - `store-idc` (`alisg`, `maliva`, `useast2a`, `ycru`) maps directly to the regional API base URL via `resolve_idc_base_url()`, and `AndroidTransport._harvest_cookies()` dynamically switches `base_url` and merges fresh `Set-Cookie` / `x-tt-idc` / `x-tt-store-region` updates at runtime.
+   - `auto_geo=True` probes the proxy egress IP via `detect_geo_from_proxy()` to adapt fresh devices to any country/timezone (~250 countries) and catches proxy-vs-session GEO mismatches under `strict_audit=True`.
    - Non-US devices never fall back to `America/New_York`, `-14400`, or GeoID `6252001`.
 
 2. **Automatic Session Hydration (`SessionBundle`)**

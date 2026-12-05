@@ -5,9 +5,11 @@ import itertools
 from typing import Any
 
 from ..android.web_scraper import _extract_universal, _web_item_to_aweme
+from ..core import geo as _geo
 from ..core.audit import AuditIssue, audit_web_headers
 from ..core.region import RegionProfile, resolve_region
 from ..core.session import SessionBundle
+from ..errors import InvalidRequest
 from ..profiles.web import WebProfile, get_web_profile
 
 
@@ -23,20 +25,37 @@ class WebClient:
         proxies: list[str] | None = None,
         session: Any | None = None,
         timeout: float = 15.0,
+        auto_geo: bool = False,
+        strict_audit: bool = False,
     ) -> None:
         self.profile: WebProfile = get_web_profile(variant)
         self.session: SessionBundle | None = (
             SessionBundle.from_any(session) if session is not None else None
         )
-        effective_region = (
-            (self.session.region if self.session and self.session.region else "")
-            or region
-            or "US"
-        )
-        self.region_profile: RegionProfile = resolve_region(effective_region)
+        self._proxies: list[str] = list(proxies) if proxies else ([proxy] if proxy else [])
+        self.geo_probe = None
+
+        session_region = (self.session.region if self.session and self.session.region else "").upper()
+        explicit_region = (region or "").strip().upper()
+        effective_region = session_region or explicit_region or "US"
+        effective_tz: str | None = None
+
+        if auto_geo:
+            probe = _geo.detect_geo_from_proxy(self._proxies[0] if self._proxies else None)
+            self.geo_probe = probe
+            if probe is not None:
+                if not session_region and not explicit_region:
+                    effective_region = probe.country_code
+                    effective_tz = probe.tz_name
+                elif strict_audit and effective_region != probe.country_code.upper():
+                    raise InvalidRequest(
+                        f"proxy_geo_mismatch: proxy IP {probe.ip} is in {probe.country_code}, "
+                        f"but session/region is {effective_region}"
+                    )
+
+        self.region_profile: RegionProfile = resolve_region(effective_region, tz_name=effective_tz)
         self.region: str = self.region_profile.code
         self.timeout: float = float(timeout)
-        self._proxies: list[str] = list(proxies) if proxies else ([proxy] if proxy else [])
         self._proxy_iter = itertools.cycle(self._proxies) if self._proxies else None
         self._http: Any = None
 

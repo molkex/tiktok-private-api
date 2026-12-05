@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .region import resolve_region
+from .region import live_utc_offset_seconds, resolve_region
 
 
 def _parse_cookie_header(cookie_string: str) -> dict[str, str]:
@@ -21,6 +21,35 @@ def _parse_cookie_header(cookie_string: str) -> dict[str, str]:
         if k:
             cookies[k] = v
     return cookies
+
+
+def merge_raw_cookies(raw: str, updates: dict[str, str]) -> str:
+    """Merge updated cookie values into an existing raw Cookie header preserving order."""
+    ordered: list[tuple[str, str]] = []
+    index_by_key: dict[str, int] = {}
+    for part in (raw or "").split(";"):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        k, _, v = part.partition("=")
+        k = k.strip()
+        v = v.strip()
+        if not k:
+            continue
+        if k in index_by_key:
+            ordered[index_by_key[k]] = (k, v)
+        else:
+            index_by_key[k] = len(ordered)
+            ordered.append((k, v))
+    for k, v in (updates or {}).items():
+        if not k or v is None or v == "":
+            continue
+        if k in index_by_key:
+            ordered[index_by_key[k]] = (k, str(v))
+        else:
+            index_by_key[k] = len(ordered)
+            ordered.append((k, str(v)))
+    return "; ".join(f"{k}={v}" for k, v in ordered)
 
 
 @dataclass
@@ -38,6 +67,11 @@ class SessionBundle:
     device_token: str = ""
     dtoken_sign: str = ""
     platform: str = ""
+    tz_name: str = ""
+    locale: str = ""
+    language: str = ""
+    device_type: str = ""
+    os_version: str = ""
 
     def __post_init__(self) -> None:
         if not self.cookies and self.raw_cookie_header:
@@ -90,7 +124,6 @@ class SessionBundle:
         elif raw_header:
             cookies = _parse_cookie_header(raw_header)
 
-        # Support flat Device.to_dict() JSON exports
         flat_cookie_map = {
             "session_id": "sessionid",
             "sessionid": "sessionid",
@@ -148,6 +181,11 @@ class SessionBundle:
             device_token=str(data.get("device_token") or ""),
             dtoken_sign=str(data.get("dtoken_sign") or ""),
             platform=platform,
+            tz_name=str(data.get("tz_name") or data.get("timezone_name") or ""),
+            locale=str(data.get("locale") or ""),
+            language=str(data.get("language") or ""),
+            device_type=str(data.get("device_type") or ""),
+            os_version=str(data.get("os_version") or ""),
         )
 
     @classmethod
@@ -224,7 +262,7 @@ class SessionBundle:
         return self.raw_cookie_header
 
     def apply_to(self, device: Any) -> Any:
-        """Apply identifiers, region/IDC, cookies, and guard tokens to a Device/IOSDevice."""
+        """Apply identifiers, region/IDC, cookies, guard tokens, and dump overrides."""
         if self.device_id:
             device.device_id = self.device_id
         if self.install_id:
@@ -239,7 +277,11 @@ class SessionBundle:
         if header and hasattr(device, "import_cookies"):
             device.import_cookies(header)
         if self.region:
-            prof = resolve_region(self.region)
+            prof = resolve_region(
+                self.region,
+                tz_name=self.tz_name or None,
+                language=self.language or None,
+            )
             device.region = prof.code
             device.store_country_code = prof.code
             if hasattr(device, "_apply_region_defaults"):
@@ -248,6 +290,24 @@ class SessionBundle:
                 device.language = prof.language
                 device.timezone_name = prof.tz_name
                 device.timezone_offset = int(prof.tz_offset)
+
+        # Phone dump overrides take highest precedence
+        if self.language:
+            device.language = self.language
+        if self.locale and hasattr(device, "locale"):
+            device.locale = self.locale
+        if self.tz_name:
+            device.timezone_name = self.tz_name
+            off = live_utc_offset_seconds(self.tz_name, fallback="0")
+            if isinstance(getattr(device, "timezone_offset", ""), int):
+                device.timezone_offset = int(off)
+            else:
+                device.timezone_offset = off
+        if self.device_type:
+            device.device_type = self.device_type
+        if self.os_version:
+            device.os_version = self.os_version
+
         if self.token:
             device.token = self.token
         if self.ts_sign and hasattr(device, "ts_sign"):

@@ -8,9 +8,13 @@ from .core import (
     AuditIssue,
     CapabilityMatrix,
     ExecutionMode,
+    GeoProbeResult,
     PlatformKind,
     SessionBundle,
     audit_device,
+    clear_geo_cache,
+    detect_geo_from_proxy,
+    geo as _geo,
 )
 from .errors import AuthError, InvalidRequest, RateLimitError, ServerError, TikTokError
 from .web import WebClient
@@ -43,6 +47,7 @@ def TikTokAPI(
     region: str | None = None,
     web_variant: str = "desktop",
     strict_audit: bool = False,
+    auto_geo: bool = False,
 ):
     """Create a TikTok API client for Android, iOS, or Web (desktop/mobile_ios/mobile_android)."""
     plat = (platform or "android").strip().lower()
@@ -51,11 +56,13 @@ def TikTokAPI(
         variant = _WEB_PLATFORM_VARIANTS.get(plat, web_variant)
         client = WebClient(
             variant=variant,
-            region=region or "US",
+            region=region or "",
             proxy=proxy,
             proxies=proxies,
             session=session,
             timeout=timeout,
+            auto_geo=auto_geo,
+            strict_audit=strict_audit,
         )
         if strict_audit:
             errors = [i for i in client.audit() if i.severity == "error"]
@@ -78,6 +85,13 @@ def TikTokAPI(
     )
     signer = RemoteSigner(resolved_server, api_key, timeout=min(timeout, 10.0))
 
+    probe: GeoProbeResult | None = None
+    explicit_region = (region or "").strip().upper()
+    device_provided = device is not None
+    if auto_geo:
+        eff_proxy = proxy or (proxies[0] if proxies else None)
+        probe = _geo.detect_geo_from_proxy(eff_proxy)
+
     if plat == "ios":
         from .ios.client import IOSClient
         from .ios.device import IOSDevice
@@ -88,7 +102,7 @@ def TikTokAPI(
                 device = SessionBundle.from_any(session).to_device("ios", build=build, region=region)
             else:
                 b = get_ios_build(build)
-                reg = (region or "US").upper()
+                reg = explicit_region or (probe.country_code if probe else "US")
                 device = IOSDevice(
                     app_version=b.app_version,
                     version_code=b.app_version,
@@ -99,6 +113,13 @@ def TikTokAPI(
                 )
         elif session is not None:
             SessionBundle.from_any(session).apply_to(device)
+
+        if probe is not None and not device_provided and session is None and not explicit_region:
+            device.region = probe.country_code
+            device.store_country_code = probe.country_code
+            device._apply_region_defaults(force=True)
+            device.timezone_name = probe.tz_name
+            device.timezone_offset = probe.tz_offset
 
         client = IOSClient(
             device,
@@ -119,7 +140,7 @@ def TikTokAPI(
                 device = SessionBundle.from_any(session).to_device("android", build=build, region=region)
             else:
                 ab = get_android_build(build)
-                reg = (region or "US").upper()
+                reg = explicit_region or (probe.country_code if probe else "US")
                 device = Device(
                     app_version=ab.app_version,
                     version_code=ab.version_code,
@@ -131,6 +152,13 @@ def TikTokAPI(
         elif session is not None:
             SessionBundle.from_any(session).apply_to(device)
 
+        if probe is not None and not device_provided and session is None and not explicit_region:
+            device.region = probe.country_code
+            device.store_country_code = probe.country_code
+            device.language = probe.region_profile.language
+            device.timezone_name = probe.tz_name
+            device.timezone_offset = int(probe.tz_offset)
+
         client = AndroidClient(
             device,
             signer=signer,
@@ -141,7 +169,16 @@ def TikTokAPI(
             timeout=timeout,
         )
 
+    client.geo_probe = probe
+
     if strict_audit:
+        if probe is not None:
+            dev_reg = (getattr(client.device, "region", "") or "").upper()
+            if dev_reg and dev_reg != probe.country_code.upper():
+                raise InvalidRequest(
+                    f"proxy_geo_mismatch: proxy IP {probe.ip} is in {probe.country_code}, "
+                    f"but session/device region is {dev_reg}"
+                )
         errors = [
             i
             for i in audit_device(client.device, base_url=client.transport.base_url)
@@ -159,6 +196,7 @@ __all__ = [
     "CapabilityMatrix",
     "DEFAULT_SIGNING_SERVER",
     "ExecutionMode",
+    "GeoProbeResult",
     "InvalidRequest",
     "PlatformKind",
     "RateLimitError",
@@ -169,4 +207,6 @@ __all__ = [
     "TikTokError",
     "WebClient",
     "audit_device",
+    "clear_geo_cache",
+    "detect_geo_from_proxy",
 ]
