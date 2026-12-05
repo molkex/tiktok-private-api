@@ -12,6 +12,8 @@ import uuid
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
+from ..core.region import resolve_region
+
 TIKTOK_AID = "1233"
 TIKTOK_APP_NAME = "musical_ly"
 TIKTOK_APP_VERSION = "46.7.3"
@@ -200,6 +202,7 @@ class Device:
     cmpl_token: str = ""
     sid_guard: str = ""
     store_country_code: str = "US"
+    store_idc: str = ""
     ttwid: str = ""
     sid_ucp_v1: str = ""
     ssid_ucp_v1: str = ""
@@ -241,20 +244,29 @@ class Device:
             self.os_api = os_info[0]
         if not self.build_id:
             self.build_id = os_info[1]
+        if self.store_country_code and self.region == "US" and self.store_country_code.upper() != "US":
+            self.region = self.store_country_code.upper()
+        else:
+            self.region = (self.region or "US").upper()
+        if not self.store_country_code:
+            self.store_country_code = self.region
+        else:
+            self.store_country_code = self.store_country_code.upper()
         matching_carriers = [c for c in CARRIER_PROFILES if c["region"] == self.region]
         carrier_profile = (random.choice(matching_carriers) if matching_carriers else random.choice(CARRIER_PROFILES)) if not self.mcc_mnc else None
         if not self.mcc_mnc and carrier_profile:
             self.mcc_mnc = carrier_profile["mcc_mnc"]
         if not self.carrier and carrier_profile:
             self.carrier = carrier_profile["carrier"]
-        if not self.store_country_code:
-            self.store_country_code = self.region
+        reg_prof = resolve_region(self.region)
+        if not self.language or (self.language == "en" and reg_prof.language != "en" and self.region != "US"):
+            self.language = reg_prof.language
         # Geo-consistent timezone (was hardcoded America/New_York in register.py —
         # a glaring mismatch on a non-US device/account).
         if not self.timezone_name:
-            self.timezone_name = random.choice(TIMEZONE_MAP.get(self.region, ["America/New_York"]))
+            self.timezone_name = random.choice(TIMEZONE_MAP.get(self.region, [reg_prof.tz_name]))
         if not self.timezone_offset:
-            self.timezone_offset = TZ_OFFSET.get(self.timezone_name, 0)
+            self.timezone_offset = TZ_OFFSET.get(self.timezone_name, int(reg_prof.tz_offset))
         # Real chipset/ROM/ABI so register carries hardware fields, not "unknown".
         hw = SOC_MAP.get(self.device_type) or (
             _SOC_DEFAULT_PIXEL if self.device_brand == "google" else _SOC_DEFAULT_SAMSUNG)
@@ -326,14 +338,14 @@ class Device:
         # register.py sends) so register and later requests never disagree.
         if self.timezone_name:
             return self.timezone_name
-        zones = TIMEZONE_MAP.get(self.region, ["America/New_York"])
+        zones = TIMEZONE_MAP.get(self.region, [resolve_region(self.region).tz_name])
         return zones[0]
 
     @property
     def _timezone_offset(self) -> int:
         if self.timezone_offset:
             return self.timezone_offset
-        return TZ_OFFSET.get(self._timezone_name, -14400)
+        return TZ_OFFSET.get(self._timezone_name, int(resolve_region(self.region).tz_offset))
 
     def cookie_string(self) -> str:
         if self._raw_cookies:
@@ -370,10 +382,11 @@ class Device:
         if self.passport_csrf_token:
             parts.append(f"passport_csrf_token={self.passport_csrf_token}")
             parts.append(f"passport_csrf_token_default={self.passport_csrf_token}")
-        parts.append(f"store-country-code={self.store_country_code}")
+        idc = self.store_idc or "useast2a"
+        parts.append(f"store-country-code={self.store_country_code.lower()}")
         parts.append("store-country-code-src=uid")
-        parts.append("store-idc=useast2a")
-        parts.append("tt-target-idc=useast2a")
+        parts.append(f"store-idc={idc}")
+        parts.append(f"tt-target-idc={idc}")
         return "; ".join(parts)
 
     @property
@@ -470,7 +483,7 @@ class Device:
     def headers(self, *, method: str = "GET") -> dict[str, str]:
         ts_ms = str(int(time.time() * 1000))
         trace_hex = _random_hex(32)
-        region_code = f"{self.region}|6252001"
+        region_code = resolve_region(self.region).pns_region
 
         tag_nr = random.choice(["011", "010", "001", "000"])
         tag_s = random.choice(["-1", "0", "1"])
@@ -624,10 +637,24 @@ class Device:
                 "install_id": "install_id",
                 "ttreq": "ttreq",
                 "store-country-code": "store_country_code",
+                "store-idc": "store_idc",
             }
+            if key == "tt-target-idc" and value and not self.store_idc:
+                self.store_idc = value
+                continue
             attr = mapping.get(key)
             if attr and value:
-                setattr(self, attr, value)
+                if attr == "store_country_code":
+                    cc = value.upper()
+                    self.store_country_code = cc
+                    if not self.region or (self.region == "US" and cc != "US"):
+                        self.region = cc
+                        prof = resolve_region(cc)
+                        self.language = prof.language
+                        self.timezone_name = prof.tz_name
+                        self.timezone_offset = int(prof.tz_offset)
+                else:
+                    setattr(self, attr, value)
 
     def save_session_env(self, path: str = "~/.secrets.env") -> None:
         """Persist current session credentials to env file (update in-place)."""

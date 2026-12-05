@@ -1,16 +1,34 @@
 """tiktok-private-api — Unofficial TikTok Private API SDK for Python."""
-import os
+from __future__ import annotations
 
-from .errors import TikTokError, AuthError, RateLimitError, InvalidRequest, ServerError
+import os
+from typing import Any
+
+from .core import (
+    AuditIssue,
+    CapabilityMatrix,
+    ExecutionMode,
+    PlatformKind,
+    SessionBundle,
+    audit_device,
+)
+from .errors import AuthError, InvalidRequest, RateLimitError, ServerError, TikTokError
+from .web import WebClient
 
 __version__ = "0.4.5"
 
 SIGNING_SERVER_ENV = "TIKTOKFLOW_SIGNING_SERVER"
 DEFAULT_SIGNING_SERVER = "https://sign.54-38-243-162.nip.io"
 
+_WEB_PLATFORM_VARIANTS = {
+    "web_desktop": "desktop",
+    "web_ios": "mobile_ios",
+    "web_android": "mobile_android",
+}
+
 
 def TikTokAPI(
-    api_key: str,
+    api_key: str = "",
     *,
     signing_server: str | None = None,
     platform: str = "android",
@@ -18,43 +36,137 @@ def TikTokAPI(
     proxies: list[str] | None = None,
     proxy_rotate: str = "round_robin",
     rate_limit: float | None = None,
-    device=None,
+    device: Any = None,
     timeout: float = 30.0,
+    session: Any = None,
+    build: str | None = None,
+    region: str | None = None,
+    web_variant: str = "desktop",
+    strict_audit: bool = False,
 ):
-    """Create a TikTok API client.
+    """Create a TikTok API client for Android, iOS, or Web (desktop/mobile_ios/mobile_android)."""
+    plat = (platform or "android").strip().lower()
 
-    Args:
-        api_key: Signing server API key
-        signing_server: Signing server URL; falls back to the
-            TIKTOKFLOW_SIGNING_SERVER environment variable
-        platform: "android" or "ios"
-        proxy: SOCKS5/HTTP proxy URL
-        proxies: List of proxy URLs for rotation
-        rate_limit: Max requests per second
-        device: Device object (for session persistence)
-        timeout: Request timeout in seconds
-    """
+    if plat == "web" or plat in _WEB_PLATFORM_VARIANTS:
+        variant = _WEB_PLATFORM_VARIANTS.get(plat, web_variant)
+        client = WebClient(
+            variant=variant,
+            region=region or "US",
+            proxy=proxy,
+            proxies=proxies,
+            session=session,
+            timeout=timeout,
+        )
+        if strict_audit:
+            errors = [i for i in client.audit() if i.severity == "error"]
+            if errors:
+                raise InvalidRequest("; ".join(f"{i.code}: {i.message}" for i in errors))
+        return client
+
+    if plat not in ("android", "ios"):
+        raise ValueError(
+            f"Unsupported platform {platform!r}; expected 'android', 'ios', "
+            "'web', 'web_desktop', 'web_ios', or 'web_android'"
+        )
+
     from .android.remote_signer import RemoteSigner
-    from .android.device import Device
 
-    signing_server = (
+    resolved_server = (
         signing_server
         or os.environ.get(SIGNING_SERVER_ENV)
         or DEFAULT_SIGNING_SERVER
     )
+    signer = RemoteSigner(resolved_server, api_key, timeout=min(timeout, 10.0))
 
-    if device is None:
-        device = Device()
-
-    signer = RemoteSigner(signing_server, api_key, timeout=min(timeout, 10.0))
-
-    if platform == "ios":
+    if plat == "ios":
         from .ios.client import IOSClient
-        return IOSClient(device, signer=signer, proxy=proxy, proxies=proxies,
-                        proxy_rotate=proxy_rotate, rate_limit=rate_limit, timeout=timeout)
+        from .ios.device import IOSDevice
+        from .profiles.ios import get_ios_build
 
-    from .android.client import AndroidClient
-    return AndroidClient(device, signer=signer, proxy=proxy, proxies=proxies,
-                        proxy_rotate=proxy_rotate, rate_limit=rate_limit, timeout=timeout)
+        if device is None:
+            if session is not None:
+                device = SessionBundle.from_any(session).to_device("ios", build=build, region=region)
+            else:
+                b = get_ios_build(build)
+                reg = (region or "US").upper()
+                device = IOSDevice(
+                    app_version=b.app_version,
+                    version_code=b.app_version,
+                    build_number=b.build_number,
+                    os_api=b.os_api,
+                    region=reg,
+                    store_country_code=reg,
+                )
+        elif session is not None:
+            SessionBundle.from_any(session).apply_to(device)
 
-__all__ = ["TikTokAPI", "TikTokError", "AuthError", "RateLimitError", "InvalidRequest", "ServerError"]
+        client = IOSClient(
+            device,
+            signer=signer,
+            proxy=proxy,
+            proxies=proxies,
+            proxy_rotate=proxy_rotate,
+            rate_limit=rate_limit,
+            timeout=timeout,
+        )
+    else:
+        from .android.client import AndroidClient
+        from .android.device import Device
+        from .profiles.android import get_android_build
+
+        if device is None:
+            if session is not None:
+                device = SessionBundle.from_any(session).to_device("android", build=build, region=region)
+            else:
+                ab = get_android_build(build)
+                reg = (region or "US").upper()
+                device = Device(
+                    app_version=ab.app_version,
+                    version_code=ab.version_code,
+                    manifest_version_code=ab.manifest_version_code,
+                    channel=ab.channel,
+                    region=reg,
+                    store_country_code=reg,
+                )
+        elif session is not None:
+            SessionBundle.from_any(session).apply_to(device)
+
+        client = AndroidClient(
+            device,
+            signer=signer,
+            proxy=proxy,
+            proxies=proxies,
+            proxy_rotate=proxy_rotate,
+            rate_limit=rate_limit,
+            timeout=timeout,
+        )
+
+    if strict_audit:
+        errors = [
+            i
+            for i in audit_device(client.device, base_url=client.transport.base_url)
+            if i.severity == "error"
+        ]
+        if errors:
+            raise InvalidRequest("; ".join(f"{i.code}: {i.message}" for i in errors))
+
+    return client
+
+
+__all__ = [
+    "AuditIssue",
+    "AuthError",
+    "CapabilityMatrix",
+    "DEFAULT_SIGNING_SERVER",
+    "ExecutionMode",
+    "InvalidRequest",
+    "PlatformKind",
+    "RateLimitError",
+    "SIGNING_SERVER_ENV",
+    "ServerError",
+    "SessionBundle",
+    "TikTokAPI",
+    "TikTokError",
+    "WebClient",
+    "audit_device",
+]

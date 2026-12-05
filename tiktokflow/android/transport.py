@@ -26,6 +26,7 @@ import httpx
 from ..errors import (AuthError, InvalidRequest, RateLimitError, ServerError,
                       TikTokError)
 from .device import API_BASE, YCRU_BASE, Device
+from ..core.region import resolve_idc_base_url
 from .ratelimit import RateLimiter
 
 DEFAULT_TIMEOUT = 30.0
@@ -85,8 +86,9 @@ class AndroidTransport:
             )
         self.device = device
         self._remote_signer = signer
-        if base_url == API_BASE and device.is_authenticated:
-            base_url = YCRU_BASE
+        if base_url == API_BASE:
+            default_url = YCRU_BASE if device.is_authenticated else API_BASE
+            base_url = resolve_idc_base_url(getattr(device, "store_idc", ""), default=default_url)
         self.base_url = base_url.rstrip("/")
         self._impersonate = "chrome_android"
         self.max_retries = max_retries

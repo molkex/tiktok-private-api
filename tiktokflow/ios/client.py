@@ -112,6 +112,14 @@ class IOSClient:
         return cls(IOSDevice.load(path), **kwargs)
 
     @classmethod
+    def from_session(cls, session: Any, *, build: str | None = None, **kwargs) -> "IOSClient":
+        """Build an IOSClient directly from a SessionBundle, dict, file path, or cookie string."""
+        from ..core.session import SessionBundle
+
+        device = SessionBundle.from_any(session).to_device("ios", build=build)
+        return cls(device, **kwargs)
+
+    @classmethod
     def from_session_env(cls, path: str = "~/.secrets.env", **kwargs) -> "IOSClient":
         """Build a pure-HTTP iOS client from a captured session in an env file.
 

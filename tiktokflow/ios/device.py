@@ -31,37 +31,16 @@ from ..android.device import (
     SEARCH_BASE,
     DEVICE_REGISTER_URL,
 )
+from ..core.region import resolve_region
+from ..profiles.ios import (
+    IOS_APP_VERSION,
+    IOS_BUILD_NUMBER,
+    IPHONE_MODELS,
+    OS_VERSIONS,
+    get_ios_build,
+)
 
 TIKTOK_CHANNEL = "App Store"
-IOS_APP_VERSION = "47.1.0"
-IOS_BUILD_NUMBER = "471044"
-
-# device_type -> (resolution, dpi). Covers the Pro Max / Pro / non-Pro tiers
-# named in the task brief.
-IPHONE_MODELS: dict[str, tuple[str, int]] = {
-    "iPhone16,2": ("1290x2796", 460),  # iPhone 15 Pro Max
-    "iPhone15,3": ("1290x2796", 460),  # iPhone 14 Pro Max
-    "iPhone15,2": ("1179x2556", 460),  # iPhone 14 Pro
-    "iPhone14,5": ("1170x2532", 460),  # iPhone 13
-}
-OS_VERSIONS = ["18.1", "17.6", "18.0"]
-
-REGION_DEFAULTS: dict[str, tuple[str, str, str, str, str]] = {
-    "US": ("en", "en-US", "America/New_York", "-14400", "US|6252001"),
-    "UA": ("ru", "ru-RU", "Europe/Kyiv", "7200", "UA|690791|703446"),
-    "RU": ("ru", "ru-RU", "Europe/Moscow", "10800", "RU|2017370"),
-    "GB": ("en", "en-GB", "Europe/London", "0", "GB|2635167"),
-    "DE": ("de", "de-DE", "Europe/Berlin", "3600", "DE|2921044"),
-    "PL": ("pl", "pl-PL", "Europe/Warsaw", "3600", "PL|798544"),
-    "FR": ("fr", "fr-FR", "Europe/Paris", "3600", "FR|3017382"),
-    "ES": ("es", "es-ES", "Europe/Madrid", "3600", "ES|2510769"),
-    "IT": ("it", "it-IT", "Europe/Rome", "3600", "IT|3175395"),
-    "TR": ("tr", "tr-TR", "Europe/Istanbul", "10800", "TR|298795"),
-    "BR": ("pt", "pt-BR", "America/Sao_Paulo", "-10800", "BR|3469034"),
-    "KZ": ("ru", "ru-KZ", "Asia/Almaty", "18000", "KZ|1522867"),
-    "CA": ("en", "en-CA", "America/Toronto", "-18000", "CA|6251999"),
-    "AU": ("en", "en-AU", "Australia/Sydney", "36000", "AU|2077456"),
-}
 
 
 def _random_hex(length: int) -> str:
@@ -119,18 +98,15 @@ class IOSDevice:
     _raw_cookies: str = ""
 
     def _apply_region_defaults(self, *, force: bool = False) -> None:
-        lang, loc, tz_name, tz_off, _ = REGION_DEFAULTS.get(
-            self.region.upper(),
-            ("en", f"en-{self.region.upper()}", "UTC", "0", self.region.upper()),
-        )
+        prof = resolve_region(self.region)
         if force or not self.language:
-            self.language = lang
+            self.language = prof.language
         if force or not self.locale:
-            self.locale = loc
+            self.locale = prof.locale
         if force or not self.timezone_name:
-            self.timezone_name = tz_name
+            self.timezone_name = prof.tz_name
         if force or not self.timezone_offset:
-            self.timezone_offset = tz_off
+            self.timezone_offset = prof.tz_offset
 
     def __post_init__(self):
         if not self.device_id:
@@ -282,17 +258,19 @@ class IOSDevice:
 
     def headers(self, *, method: str = "GET") -> dict[str, str]:
         ts_ms = str(int(time.time() * 1000))
+        build = get_ios_build(self.app_version)
+        prof = resolve_region(self.region)
         hdrs = {
             "User-Agent": self.user_agent,
             "Accept-Encoding": "gzip, deflate, br",
             "X-SS-REQ-TICKET": ts_ms,
             "x-ss-dp": TIKTOK_AID,
             "x-bd-kmsv": "0",
-            "x-tt-pba-encode": "4020",
-            "x-vc-bdturing-sdk-version": "2.4.4",
-            "oec-cs-sdk-version": "v10.03.00_V65",
-            "oec-vc-sdk-version": "3.2.7.i18n",
-            "passport-sdk-version": "5.12.1",
+            "x-tt-pba-encode": build.pba_encode,
+            "x-vc-bdturing-sdk-version": build.bdturing_sdk_version,
+            "oec-cs-sdk-version": build.oec_cs_sdk_version,
+            "oec-vc-sdk-version": build.oec_vc_sdk_version,
+            "passport-sdk-version": build.passport_sdk_version,
             "sdk-version": "2",
             "pns-att-enable": "0",
             "x-tt-request-tag": "n=0;s=0",
@@ -305,10 +283,7 @@ class IOSDevice:
         if method == "POST":
             hdrs["content-type"] = "application/x-www-form-urlencoded"
 
-        pns_region = REGION_DEFAULTS.get(
-            self.region.upper(),
-            ("", "", "", "", self.region.upper()),
-        )[4]
+        pns_region = prof.pns_region
         hdrs["rpc-persist-pns-region-1"] = pns_region
         hdrs["rpc-persist-pns-region-2"] = pns_region
         hdrs["rpc-persist-pns-region-3"] = pns_region

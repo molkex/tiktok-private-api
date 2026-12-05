@@ -1,0 +1,306 @@
+"""Unified SessionBundle that normalizes cookies, tokens, and device bindings."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .region import resolve_region
+
+
+def _parse_cookie_header(cookie_string: str) -> dict[str, str]:
+    cookies: dict[str, str] = {}
+    for part in (cookie_string or "").split(";"):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        k, _, v = part.partition("=")
+        k = k.strip()
+        v = v.strip()
+        if k:
+            cookies[k] = v
+    return cookies
+
+
+@dataclass
+class SessionBundle:
+    """Platform-agnostic container for an authenticated TikTok session."""
+
+    device_id: str = ""
+    install_id: str = ""
+    cookies: dict[str, str] = field(default_factory=dict)
+    raw_cookie_header: str = ""
+    region: str = ""
+    store_idc: str = ""
+    token: str = ""
+    ts_sign: str = ""
+    device_token: str = ""
+    dtoken_sign: str = ""
+    platform: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.cookies and self.raw_cookie_header:
+            self.cookies = _parse_cookie_header(self.raw_cookie_header)
+        if not self.install_id and self.cookies.get("install_id"):
+            self.install_id = str(self.cookies["install_id"])
+        if not self.region and self.cookies.get("store-country-code"):
+            self.region = str(self.cookies["store-country-code"]).upper()
+        if self.region:
+            self.region = self.region.upper()
+        if not self.store_idc:
+            self.store_idc = str(
+                self.cookies.get("store-idc")
+                or self.cookies.get("tt-target-idc")
+                or ""
+            ).lower()
+        else:
+            self.store_idc = self.store_idc.lower()
+
+    @classmethod
+    def from_cookies(
+        cls,
+        cookie_string: str,
+        *,
+        device_id: str = "",
+        install_id: str = "",
+        platform: str = "",
+    ) -> "SessionBundle":
+        cookies = _parse_cookie_header(cookie_string)
+        return cls(
+            device_id=device_id,
+            install_id=install_id or cookies.get("install_id", ""),
+            cookies=cookies,
+            raw_cookie_header=cookie_string.strip(),
+            platform=platform,
+        )
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SessionBundle":
+        """Build from either `{device_id, install_id, cookies: {...}}` or flat `Device.to_dict()`."""
+        raw_cookies_field = data.get("cookies")
+        raw_header = str(data.get("_raw_cookies") or data.get("cookie_string") or "")
+        cookies: dict[str, str] = {}
+        if isinstance(raw_cookies_field, dict):
+            cookies = {str(k): str(v) for k, v in raw_cookies_field.items() if v is not None and v != ""}
+        elif isinstance(raw_cookies_field, str):
+            cookies = _parse_cookie_header(raw_cookies_field)
+            if not raw_header:
+                raw_header = raw_cookies_field
+        elif raw_header:
+            cookies = _parse_cookie_header(raw_header)
+
+        # Support flat Device.to_dict() JSON exports
+        flat_cookie_map = {
+            "session_id": "sessionid",
+            "sessionid": "sessionid",
+            "sid_tt": "sid_tt",
+            "uid_tt": "uid_tt",
+            "multi_sids": "multi_sids",
+            "ttreq": "ttreq",
+            "odin_tt": "odin_tt",
+            "msToken": "msToken",
+            "d_ticket": "d_ticket",
+            "cmpl_token": "cmpl_token",
+            "sid_guard": "sid_guard",
+            "ttwid": "ttwid",
+            "passport_csrf_token": "passport_csrf_token",
+        }
+        for src_key, ck_name in flat_cookie_map.items():
+            if ck_name not in cookies and data.get(src_key):
+                cookies[ck_name] = str(data[src_key])
+
+        store_cc = str(
+            cookies.get("store-country-code")
+            or data.get("store_country_code")
+            or data.get("region")
+            or ""
+        ).upper()
+        if store_cc and "store-country-code" not in cookies:
+            cookies["store-country-code"] = store_cc.lower()
+
+        store_idc = str(
+            cookies.get("store-idc")
+            or cookies.get("tt-target-idc")
+            or data.get("store_idc")
+            or ""
+        ).lower()
+        install_id = str(
+            data.get("install_id")
+            or data.get("iid")
+            or cookies.get("install_id")
+            or ""
+        )
+        device_id = str(data.get("device_id") or "")
+        platform = str(data.get("platform") or data.get("device_platform") or "")
+        if platform == "iphone":
+            platform = "ios"
+
+        return cls(
+            device_id=device_id,
+            install_id=install_id,
+            cookies=cookies,
+            raw_cookie_header=raw_header,
+            region=store_cc,
+            store_idc=store_idc,
+            token=str(data.get("token") or data.get("x_tt_token") or ""),
+            ts_sign=str(data.get("ts_sign") or ""),
+            device_token=str(data.get("device_token") or ""),
+            dtoken_sign=str(data.get("dtoken_sign") or ""),
+            platform=platform,
+        )
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> "SessionBundle":
+        p = Path(path).expanduser()
+        if p.name.endswith(".env") or p.suffix == ".env":
+            secrets: dict[str, str] = {}
+            for line in p.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                v = v.strip()
+                if (v.startswith("'") and v.endswith("'")) or (v.startswith('"') and v.endswith('"')):
+                    v = v[1:-1]
+                secrets[k.strip()] = v
+            cookie_str = secrets.get("TIKTOK_IOS_COOKIE_STRING") or secrets.get("TIKTOK_COOKIE_STRING") or ""
+            if not cookie_str and secrets.get("TIKTOK_IOS_SESSIONID"):
+                kv = {
+                    "sessionid": secrets.get("TIKTOK_IOS_SESSIONID"),
+                    "sessionid_ss": secrets.get("TIKTOK_IOS_SESSIONID_SS"),
+                    "sid_tt": secrets.get("TIKTOK_IOS_SID_TT"),
+                    "sid_guard": secrets.get("TIKTOK_IOS_SID_GUARD"),
+                    "uid_tt": secrets.get("TIKTOK_IOS_UID_TT"),
+                    "odin_tt": secrets.get("TIKTOK_IOS_ODIN_TT"),
+                    "install_id": secrets.get("TIKTOK_IOS_INSTALL_ID"),
+                    "store-idc": secrets.get("TIKTOK_IOS_STORE_IDC"),
+                    "ttreq": secrets.get("TIKTOK_IOS_TTREQ"),
+                    "cmpl_token": secrets.get("TIKTOK_IOS_CMPL_TOKEN"),
+                    "msToken": secrets.get("TIKTOK_IOS_MSTOKEN"),
+                }
+                cookie_str = "; ".join(f"{k}={v}" for k, v in kv.items() if v)
+            did = (
+                secrets.get("TIKTOK_IOS_SAFEMODE_CACHE_DEVICE_ID")
+                or secrets.get("TIKTOK_IOS_DEVICE_ID")
+                or secrets.get("TK_IOS_DEVICE_ID")
+                or secrets.get("TK_DEVICE_ID")
+                or ""
+            )
+            iid = (
+                secrets.get("TIKTOK_IOS_INSTALL_ID")
+                or secrets.get("TK_IOS_INSTALL_ID")
+                or secrets.get("TK_INSTALL_ID")
+                or ""
+            )
+            bundle = cls.from_cookies(cookie_str, device_id=did, install_id=iid)
+            bundle.token = secrets.get("TIKTOK_IOS_GUARD_TICKET") or secrets.get("TIKTOK_IOS_X_TT_TOKEN") or secrets.get("TIKTOK_X_TT_TOKEN") or ""
+            bundle.ts_sign = secrets.get("TIKTOK_IOS_GUARD_TS_SIGN") or secrets.get("TIKTOK_IOS_TS_SIGN") or secrets.get("TIKTOK_TS_SIGN") or ""
+            bundle.device_token = secrets.get("TIKTOK_IOS_DEVICE_TOKEN") or secrets.get("TIKTOK_DEVICE_TOKEN") or ""
+            bundle.dtoken_sign = secrets.get("TIKTOK_IOS_DTOKEN_SIGN") or secrets.get("TIKTOK_DTOKEN_SIGN") or ""
+            return bundle
+
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return cls.from_dict(data)
+
+    @classmethod
+    def from_any(cls, source: Any) -> "SessionBundle":
+        if isinstance(source, SessionBundle):
+            return source
+        if isinstance(source, dict):
+            return cls.from_dict(source)
+        if isinstance(source, Path):
+            return cls.from_file(source)
+        if isinstance(source, str):
+            candidate = source.strip()
+            if "=" in candidate and not Path(candidate).expanduser().exists():
+                return cls.from_cookies(candidate)
+            return cls.from_file(candidate)
+        raise TypeError(f"Unsupported session source type: {type(source).__name__}")
+
+    def cookie_header(self) -> str:
+        if self.cookies:
+            return "; ".join(f"{k}={v}" for k, v in self.cookies.items() if v)
+        return self.raw_cookie_header
+
+    def apply_to(self, device: Any) -> Any:
+        """Apply identifiers, region/IDC, cookies, and guard tokens to a Device/IOSDevice."""
+        if self.device_id:
+            device.device_id = self.device_id
+        if self.install_id:
+            device.install_id = self.install_id
+            device.iid = self.install_id
+        if self.store_idc and hasattr(device, "store_idc"):
+            device.store_idc = self.store_idc
+        if self.region:
+            device.store_country_code = self.region.upper()
+            device.region = self.region.upper()
+        header = self.cookie_header()
+        if header and hasattr(device, "import_cookies"):
+            device.import_cookies(header)
+        if self.region:
+            prof = resolve_region(self.region)
+            device.region = prof.code
+            device.store_country_code = prof.code
+            if hasattr(device, "_apply_region_defaults"):
+                device._apply_region_defaults(force=True)
+            else:
+                device.language = prof.language
+                device.timezone_name = prof.tz_name
+                device.timezone_offset = int(prof.tz_offset)
+        if self.token:
+            device.token = self.token
+        if self.ts_sign and hasattr(device, "ts_sign"):
+            device.ts_sign = self.ts_sign
+        if self.device_token and hasattr(device, "device_token"):
+            device.device_token = self.device_token
+        if self.dtoken_sign and hasattr(device, "dtoken_sign"):
+            device.dtoken_sign = self.dtoken_sign
+        return device
+
+    def to_device(
+        self,
+        platform: str = "ios",
+        *,
+        build: str | None = None,
+        region: str | None = None,
+    ) -> Any:
+        """Instantiate the proper platform Device/IOSDevice and hydrate it from this bundle."""
+        plat = (platform or self.platform or "ios").lower()
+        reg = (region or self.region or "US").upper()
+        if plat == "ios":
+            from ..ios.device import IOSDevice
+            from ..profiles.ios import get_ios_build
+
+            b = get_ios_build(build)
+            device = IOSDevice(
+                device_id=self.device_id,
+                install_id=self.install_id,
+                iid=self.install_id,
+                app_version=b.app_version,
+                version_code=b.app_version,
+                build_number=b.build_number,
+                os_api=b.os_api,
+                region=reg,
+                store_country_code=reg,
+                store_idc=self.store_idc,
+            )
+            return self.apply_to(device)
+
+        from ..android.device import Device
+        from ..profiles.android import get_android_build
+
+        ab = get_android_build(build)
+        device = Device(
+            device_id=self.device_id,
+            install_id=self.install_id,
+            iid=self.install_id,
+            app_version=ab.app_version,
+            version_code=ab.version_code,
+            manifest_version_code=ab.manifest_version_code,
+            channel=ab.channel,
+            region=reg,
+            store_country_code=reg,
+            store_idc=self.store_idc,
+        )
+        return self.apply_to(device)
