@@ -33,15 +33,35 @@ from ..android.device import (
 )
 
 TIKTOK_CHANNEL = "App Store"
+IOS_APP_VERSION = "47.1.0"
+IOS_BUILD_NUMBER = "471044"
 
 # device_type -> (resolution, dpi). Covers the Pro Max / Pro / non-Pro tiers
 # named in the task brief.
 IPHONE_MODELS: dict[str, tuple[str, int]] = {
     "iPhone16,2": ("1290x2796", 460),  # iPhone 15 Pro Max
     "iPhone15,3": ("1290x2796", 460),  # iPhone 14 Pro Max
+    "iPhone15,2": ("1179x2556", 460),  # iPhone 14 Pro
     "iPhone14,5": ("1170x2532", 460),  # iPhone 13
 }
 OS_VERSIONS = ["18.1", "17.6", "18.0"]
+
+REGION_DEFAULTS: dict[str, tuple[str, str, str, str, str]] = {
+    "US": ("en", "en-US", "America/New_York", "-14400", "US|6252001"),
+    "UA": ("ru", "ru-RU", "Europe/Kyiv", "7200", "UA|690791|703446"),
+    "RU": ("ru", "ru-RU", "Europe/Moscow", "10800", "RU|2017370"),
+    "GB": ("en", "en-GB", "Europe/London", "0", "GB|2635167"),
+    "DE": ("de", "de-DE", "Europe/Berlin", "3600", "DE|2921044"),
+    "PL": ("pl", "pl-PL", "Europe/Warsaw", "3600", "PL|798544"),
+    "FR": ("fr", "fr-FR", "Europe/Paris", "3600", "FR|3017382"),
+    "ES": ("es", "es-ES", "Europe/Madrid", "3600", "ES|2510769"),
+    "IT": ("it", "it-IT", "Europe/Rome", "3600", "IT|3175395"),
+    "TR": ("tr", "tr-TR", "Europe/Istanbul", "10800", "TR|298795"),
+    "BR": ("pt", "pt-BR", "America/Sao_Paulo", "-10800", "BR|3469034"),
+    "KZ": ("ru", "ru-KZ", "Asia/Almaty", "18000", "KZ|1522867"),
+    "CA": ("en", "en-CA", "America/Toronto", "-18000", "CA|6251999"),
+    "AU": ("en", "en-AU", "Australia/Sydney", "36000", "AU|2077456"),
+}
 
 
 def _random_hex(length: int) -> str:
@@ -64,15 +84,19 @@ class IOSDevice:
     device_brand: str = "Apple"
     device_platform: str = "iphone"
     os_version: str = ""
-    os_api: str = ""  # unused on iOS, kept for field parity with Device
-    app_version: str = TIKTOK_APP_VERSION
-    version_code: str = TIKTOK_VERSION_CODE
+    os_api: str = "18"  # iOS API tier
+    app_version: str = IOS_APP_VERSION
+    version_code: str = IOS_APP_VERSION
+    build_number: str = IOS_BUILD_NUMBER
     manifest_version_code: str = TIKTOK_MANIFEST_VERSION_CODE
     channel: str = TIKTOK_CHANNEL
     resolution: str = ""
     dpi: int = 460
-    language: str = "en"
-    region: str = "US"
+    language: str = ""
+    region: str = ""
+    locale: str = ""
+    timezone_name: str = ""
+    timezone_offset: str = ""
     carrier: str = ""
     session_id: str = ""
     sid_tt: str = ""
@@ -88,10 +112,25 @@ class IOSDevice:
     cmpl_token: str = ""
     sid_guard: str = ""
     store_country_code: str = "US"
+    store_idc: str = ""
     dtoken_sign: str = ""
     ts_sign: str = ""
     opti_ut: str = ""
     _raw_cookies: str = ""
+
+    def _apply_region_defaults(self, *, force: bool = False) -> None:
+        lang, loc, tz_name, tz_off, _ = REGION_DEFAULTS.get(
+            self.region.upper(),
+            ("en", f"en-{self.region.upper()}", "UTC", "0", self.region.upper()),
+        )
+        if force or not self.language:
+            self.language = lang
+        if force or not self.locale:
+            self.locale = loc
+        if force or not self.timezone_name:
+            self.timezone_name = tz_name
+        if force or not self.timezone_offset:
+            self.timezone_offset = tz_off
 
     def __post_init__(self):
         if not self.device_id:
@@ -115,15 +154,19 @@ class IOSDevice:
             self.resolution = res
             if self.dpi == 460:  # only fill in if left at the dataclass default
                 self.dpi = dpi
+        if not self.region:
+            self.region = (self.store_country_code or "US").upper()
+        else:
+            self.region = self.region.upper()
+        self.store_country_code = (self.store_country_code or self.region).upper()
+        self._apply_region_defaults(force=False)
 
     @property
     def user_agent(self) -> str:
         locale_tag = f"{self.language}_{self.region}"
         return (
-            f"com.zhiliaoapp.musically/{self.manifest_version_code} "
-            f"(Linux; U; iPhone OS {self.os_version}; {locale_tag}; "
-            f"{self.device_type}; Build/UE1A.230829.050; "
-            f"Cronet/TTNetVersion:45466851 2026-07-20 QuicVersion:c3b23989 2026-06-25)"
+            f"TikTok {self.app_version} rv:{self.build_number} "
+            f"(iPhone; iOS {self.os_version}; {locale_tag}) Cronet"
         )
 
     def cookie_string(self) -> str:
@@ -152,10 +195,11 @@ class IOSDevice:
             parts.append(f"cmpl_token={self.cmpl_token}")
         if self.msToken:
             parts.append(f"msToken={self.msToken}")
-        parts.append(f"store-country-code={self.store_country_code}")
+        idc = self.store_idc or "alisg"
+        parts.append(f"store-country-code={self.store_country_code.lower()}")
         parts.append("store-country-code-src=uid")
-        parts.append("store-idc=alisg")
-        parts.append("tt-target-idc=alisg")
+        parts.append(f"store-idc={idc}")
+        parts.append(f"tt-target-idc={idc}")
         return "; ".join(parts)
 
     @property
@@ -191,41 +235,45 @@ class IOSDevice:
         now = time.time()
         ts_ms = str(int(now * 1000))
         ts_s = str(int(now))
+        screen_width = self.resolution.split("x")[0] if "x" in self.resolution else "1179"
         return {
             "device_platform": "iphone",
             "os": "iOS",
+            "os_version": self.os_version,
+            "os_api": self.os_api or "18",
             "ssmix": "a",
             "_rticket": ts_ms,
             "cdid": self.cdid,
             "channel": self.channel,
             "aid": TIKTOK_AID,
             "app_name": TIKTOK_APP_NAME,
-            "version_code": self.version_code,
-            "version_name": self.app_version,
-            "manifest_version_code": self.manifest_version_code,
-            "update_version_code": self.manifest_version_code,
-            "ab_version": self.app_version,
+            "app_version": self.app_version,
+            "version_code": self.version_code or self.app_version,
+            "build_number": self.build_number or IOS_BUILD_NUMBER,
             "resolution": self.resolution,
+            "screen_width": screen_width,
             "dpi": str(self.dpi),
             "device_type": self.device_type,
             "device_brand": self.device_brand,
             "language": self.language,
-            "os_version": self.os_version,
-            "ac": "wifi",
+            "app_language": self.language,
+            "content_language": self.language,
+            "locale": self.locale,
+            "ac": "WIFI",
             "is_pad": "0",
             "app_type": "normal",
+            "residence": self.region,
             "sys_region": self.region,
-            "last_install_time": str(int(now) - 60),
-            "timezone_name": "America/New_York",
-            "app_language": self.language,
-            "carrier_region": self.region,
-            "timezone_offset": "-14400",
-            "locale": self.language,
-            "ac2": "wifi",
-            "uoo": "1",
             "op_region": self.region,
-            "build_number": self.app_version,
+            "current_region": self.region,
             "region": self.region,
+            "account_region": self.store_country_code.lower(),
+            "carrier_region": "",
+            "carrier_region1": "",
+            "mcc_mnc": "",
+            "tz_name": self.timezone_name,
+            "tz_offset": self.timezone_offset,
+            "uoo": "1",
             "ts": ts_s,
             "device_id": self.device_id,
             "iid": self.iid,
@@ -240,23 +288,30 @@ class IOSDevice:
             "X-SS-REQ-TICKET": ts_ms,
             "x-ss-dp": TIKTOK_AID,
             "x-bd-kmsv": "0",
-            "x-tt-pba-encode": "0020",
-            "x-vc-bdturing-sdk-version": "2.4.2.i18n",
-            "oec-cs-si-a": "2",
-            "oec-cs-sdk-version": "v10.02.11-ov-android_V34",
-            "x-tt-request-tag": "n=0;nr=011;bg=0;s=-1;p=0",
+            "x-tt-pba-encode": "4020",
+            "x-vc-bdturing-sdk-version": "2.4.4",
+            "oec-cs-sdk-version": "v10.03.00_V65",
+            "oec-vc-sdk-version": "3.2.7.i18n",
+            "passport-sdk-version": "5.12.1",
+            "sdk-version": "2",
+            "pns-att-enable": "0",
+            "x-tt-request-tag": "n=0;s=0",
             "rpc-persist-pyxis-policy-v-tnc": "1",
-            "get-svc": "1",
             "x-tt-store-region": self.store_country_code.lower(),
             "x-tt-store-region-src": "uid",
         }
+        if self.is_authenticated:
+            hdrs["x-tt-dm-status"] = "login=1;ct=1;rt=0"
         if method == "POST":
-            hdrs["content-type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+            hdrs["content-type"] = "application/x-www-form-urlencoded"
 
-        region_code = f"{self.region}|6252001"
-        hdrs["rpc-persist-pns-region-1"] = region_code
-        hdrs["rpc-persist-pns-region-2"] = region_code
-        hdrs["rpc-persist-pns-region-3"] = region_code
+        pns_region = REGION_DEFAULTS.get(
+            self.region.upper(),
+            ("", "", "", "", self.region.upper()),
+        )[4]
+        hdrs["rpc-persist-pns-region-1"] = pns_region
+        hdrs["rpc-persist-pns-region-2"] = pns_region
+        hdrs["rpc-persist-pns-region-3"] = pns_region
 
         trace_hex = _random_hex(32)
         hdrs["x-tt-trace-id"] = f"00-{trace_hex}-{trace_hex[:16]}-01"
@@ -413,10 +468,21 @@ class IOSDevice:
                 "install_id": "install_id",
                 "ttreq": "ttreq",
                 "store-country-code": "store_country_code",
+                "store-idc": "store_idc",
             }
+            if key == "tt-target-idc" and value and not self.store_idc:
+                self.store_idc = value
+                continue
             attr = mapping.get(key)
             if attr and value:
-                setattr(self, attr, value)
+                if attr == "store_country_code":
+                    cc = value.upper()
+                    self.store_country_code = cc
+                    if not self.region or (self.region == "US" and cc != "US"):
+                        self.region = cc
+                        self._apply_region_defaults(force=True)
+                else:
+                    setattr(self, attr, value)
 
     def save_session_env(self, path: str = "~/.secrets.env") -> None:
         """Persist current session credentials to env file under TIKTOK_IOS_*

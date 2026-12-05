@@ -17,7 +17,7 @@ import uuid
 import zlib
 from datetime import datetime, timezone
 from typing import Any, Iterable
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from ..errors import InvalidRequest, TikTokError
 from .transport import AndroidTransport
@@ -212,60 +212,154 @@ class UploadAPI:
             "cover": cover_item,
         }
 
+        dev = self._t.device
+        did = str(getattr(dev, "device_id", "") or "")
+        platform = getattr(dev, "device_platform", "android") or "android"
+        creation_id = (
+            f"{did}{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+            if platform == "iphone" and did.isdigit()
+            else str(uuid.uuid4())
+        )
+
         caption = _build_text(title, hashtags)
         text_extra: list[dict[str, Any]] = []
+        markup_parts: list[str] = []
         search_from = 0
-        for tag in hashtags:
+        for idx, tag in enumerate(hashtags):
             clean_tag = str(tag).lstrip("#").strip()
             if not clean_tag:
                 continue
             token = f"#{clean_tag}"
             pos = caption.find(token, search_from)
             if pos != -1:
+                tag_id = str(130 + idx)
+                markup_parts.append(caption[search_from:pos])
+                markup_parts.append(f'<h id="{tag_id}">{token}</h>')
                 text_extra.append({
                     "sub_type": 0,
                     "start": pos,
                     "end": pos + len(token),
                     "hashtag_name": clean_tag,
                     "type": 1,
+                    "line_idx": 0,
+                    "should_append_emoji": False,
                     "is_commerce": False,
+                    "tag_id": tag_id,
+                    "extra_id": tag_id,
+                    "product_id": 0,
+                    "isVoiceEffectHashtag": False,
+                    "is_third_party_highlight": False,
+                    "group_id": 0,
+                    "isPreset": False,
+                    "is_verified_tako": 0,
+                    "comment_id": 0,
+                    "is_tako_user": False,
+                    "isBlackTitle": False,
                 })
                 search_from = pos + len(token)
+        markup_parts.append(caption[search_from:])
+        markup_text = "".join(markup_parts)
 
         is_priv = 0 if int(privacy) == 0 else 1
+        c2pa_info = json.dumps({
+            "c2pa_extra_data": '{"aigc_percentage_type":0}',
+            "first_aigc_src": "",
+            "total_err": 0,
+            "total_img": 0,
+            "is_tiktok": False,
+            "upload_dur": 0,
+            "dedup_src": "",
+            "first_src": "",
+            "last_src": "",
+            "dedup_err": "",
+            "last_aigc_src": "",
+            "total_src": 0,
+            "aigc_src": "",
+            "is_capcut": False,
+            "total_vid": 0,
+            "total_audio": 0,
+        }, separators=(",", ":"))
+        tracking_events = json.dumps({
+            "record_result": "video",
+            "content_source": "upload",
+            "from_item_id": "-1",
+            "follow_up_last_item_id": "",
+        }, separators=(",", ":"))
         data_params: dict[str, Any] = {
+            "add_yours_info": "{}",
+            "ai_style_info": '{"task_id":""}',
+            "aigc_info": '{"aigc_label_type":0}',
+            "all_creation_used_functions": "select_music,high_quality_upload" if music_id else "high_quality_upload",
+            "allow_adding_to_story": 1,
+            "allow_create_sticker": 1,
+            "anchors": "[]",
             "aweme_type": 150,
+            "beautify_used": 0,
+            "brand_organic_type": 0,
+            "branded_content_type": 0,
+            "c2pa_info": c2pa_info,
+            "caption_word_cnt": len(caption),
+            "channel_id": 0,
+            "content_reuse_permission": 1,
             "content_type": "multi_photo",
-            "mix_type": "photo",
-            "tab_name": "photo",
-            "now_media_type": "post",
-            "image_content_type": 4,
-            "image_cnt": len(image_items),
-            "pic_cnt": len(image_items),
-            "video_cnt": 0,
-            "is_multi_content": 1 if len(image_items) > 1 else 0,
-            "is_private": is_priv,
-            "initial_privacy_status": "public" if is_priv == 0 else "private",
-            "item_comment": 3 if disable_comment else 0,
-            "item_duet": 0,
-            "item_stitch": 0,
-            "item_download": 0,
-            "item_react": 0,
-            "new_sdk": 1,
-            "shoot_way": "direct_shoot",
-            "creation_id": str(uuid.uuid4()),
-            "story_type": 1,
+            "cover_tsp": 0,
+            "create_template": 0,
+            "creation_id": creation_id,
             "duration": "0.5",
+            "effect_states": "[]",
+            "enable_visual_search_entry": 1,
+            "file_fps": "30.00",
+            "filter_value": 1,
+            "follow_up_publish_from_id": -1,
+            "has_original_audio": 0,
+            "has_original_vframe": 1,
+            "has_text": 0,
+            "image_cnt": len(image_items),
+            "image_content_type": 4,
+            "image_post_content": json.dumps(image_post_content, ensure_ascii=False, separators=(",", ":")),
+            "initial_privacy_status": "public" if is_priv == 0 else "private",
+            "is_composer": 0,
+            "is_draft": 0,
+            "is_hash_tag": 1 if text_extra else 0,
+            "is_long_video": 0,
+            "is_multi_content": 1 if len(image_items) > 1 else 0,
+            "is_original_filter": 1,
+            "is_pgc": 1,
+            "is_private": is_priv,
+            "is_tiktok_story": 0,
+            "item_comment": 3 if disable_comment else 0,
+            "item_download": 0,
+            "item_duet": 0,
+            "item_react": 0,
+            "item_stitch": 0,
+            "long_video": 0,
+            "low_light_opt": 1,
+            "markup_text": markup_text,
+            "mix_type": "photo",
+            "new_sdk": 1,
+            "now_media_type": "post",
+            "origin_volume": 0,
+            "original": 0,
+            "panel_sticker_detail": "{}",
+            "pic_cnt": len(image_items),
+            "reference_voice_filter_ids": "[]",
+            "retry_type": 0,
             "segment_count": 1,
             "segment_durations": "0.500",
-            "cover_tsp": 0,
-            "video_width": 1080,
+            "shoot_way": "direct_shoot",
+            "story_type": 1,
+            "tab_name": "photo",
+            "text_added": 0,
+            "text_extra": json.dumps(text_extra, ensure_ascii=False, separators=(",", ":")),
+            "tone_list": "default",
+            "tracking_events": tracking_events,
+            "tts_voice_attr": "[]",
+            "vc_filter_attr": "[]",
+            "video_cnt": 0,
             "video_height": 1920,
-            "markup_text": caption,
-            "text": caption,
-            "text_extra": json.dumps(text_extra, ensure_ascii=False),
-            "is_hash_tag": 1 if text_extra else 0,
-            "image_post_content": json.dumps(image_post_content, ensure_ascii=False),
+            "video_type": 0,
+            "video_width": 1080,
+            "voice_filter_ids": "[]",
         }
         if music_id:
             data_params.update({
@@ -341,17 +435,35 @@ class UploadAPI:
         body: bytes = b"",
     ) -> dict[str, Any]:
         """AWS-SigV4-signed call to the TOP gateway VOD/ImageX control-plane."""
+        dev = self._t.device
         space = auth2.get("space_name", "")
-        did = getattr(self._t.device, "device_id", "") or "0"
+        did = str(getattr(dev, "device_id", "") or "0")
+        platform = getattr(dev, "device_platform", "android") or "android"
+        region = (getattr(dev, "region", "") or getattr(dev, "store_country_code", "") or "US").upper()
+        app_ver = getattr(dev, "app_version", "46.7.3")
+        build_num = getattr(dev, "build_number", None) or getattr(dev, "manifest_version_code", "2024607030")
         if service == VOD_SERVICE_IMAGEX:
+            host = urlparse(getattr(self._t, "base_url", "") or "").hostname or VOD_HOST
+            path = "/top/v1" if host == VOD_HOST else "/top/photo/v1"
             query = {
                 "Action": action,
                 "Version": VOD_VERSION_BY_SERVICE.get(service, VOD_VERSION),
                 "ServiceId": space,
+                "FileType": file_type,
+                "aid": "1233",
+                "appid": "1233",
+                "device_platform": platform,
+                "did": did,
+                "net_type": "wifi",
+                "region": region,
+                "version_code": app_ver if platform == "iphone" else str(build_num),
+                "update_version_code": str(build_num),
             }
             if action == "ApplyImageUpload":
                 query["UploadNum"] = "1"
         else:
+            host = VOD_HOST
+            path = VOD_PATH
             query = {
                 "Action": action,
                 "Version": VOD_VERSION_BY_SERVICE.get(service, VOD_VERSION),
@@ -361,15 +473,15 @@ class UploadAPI:
                 "UseQuic": "false",
                 "aid": "1233",
                 "appid": "1233",
-                "device_platform": "android",
-                "did": str(did),
+                "device_platform": platform,
+                "did": did,
                 "net_type": "wifi",
-                "version_code": "2024607030",
-                "update_version_code": "2024607030",
-                "carrier_region": "US",
+                "version_code": str(build_num),
+                "update_version_code": str(build_num),
+                "carrier_region": region,
             }
         headers = _sigv4_sign(
-            method, VOD_HOST, VOD_PATH, query, body,
+            method, host, path, query, body,
             auth2.get("access_key_id", ""), auth2.get("secret_access_key", ""),
             auth2.get("session_token", ""), VOD_REGION, service,
         )
@@ -379,10 +491,23 @@ class UploadAPI:
             "X-TT-Vod-File-Type": file_type,
             "X-TT-Vod-Space-Name": space,
         })
+        if service == VOD_SERVICE_IMAGEX:
+            headers.update({
+                "x-context": json.dumps({
+                    "aweme_type": 150,
+                    "shoot_way": "direct_shoot",
+                    "is_story": 0,
+                    "privacy_type": 0,
+                    "is_retry": 0,
+                    "content_type": "multi_photo",
+                }, separators=(",", ":")),
+                "x-tt-store-region": region.lower(),
+                "x-tt-store-region-src": "uid",
+            })
         if body:
             headers["Content-Type"] = "application/json"
         cqs = _canonical_query(query)
-        full_url = f"https://{VOD_HOST}{VOD_PATH}?{cqs}"
+        full_url = f"https://{host}{path}?{cqs}"
         try:
             raw = self._t.request(
                 method, full_url, bare=True, raw=True,

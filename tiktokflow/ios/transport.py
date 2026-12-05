@@ -16,11 +16,21 @@ from ..android.transport import AndroidTransport
 from .device import API_BASE, IOSDevice
 
 IOS_IMPERSONATE = "safari18_0_ios"
+IDC_BASE_URLS: dict[str, str] = {
+    "alisg": "https://api32-core-alisg.tiktokv.com",
+    "maliva": "https://api16-normal-c-useast2a.tiktokv.com",
+    "useast5": "https://api16-normal-c-useast2a.tiktokv.com",
+    "useast2a": "https://api16-normal-c-useast2a.tiktokv.com",
+}
 
 
 class IOSTransport(AndroidTransport):
     """AndroidTransport configured for an IOSDevice + Safari TLS impersonation."""
 
-    def __init__(self, device: IOSDevice, *, base_url: str = API_BASE, **kwargs):
-        super().__init__(device, base_url=base_url, **kwargs)
+    def __init__(self, device: IOSDevice, *, base_url: str = "", **kwargs):
+        resolved_base_url = base_url or IDC_BASE_URLS.get(
+            (getattr(device, "store_idc", "") or "").lower(),
+            API_BASE,
+        )
+        super().__init__(device, base_url=resolved_base_url, **kwargs)
         self._impersonate = IOS_IMPERSONATE
