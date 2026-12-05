@@ -22,6 +22,7 @@ from tiktokflow.android.device import Device
 from tiktokflow.core.region import live_utc_offset_seconds, resolve_region
 from tiktokflow.ios.client import IOSClient
 from tiktokflow.ios.device import IOSDevice
+from tiktokflow.profiles.ios import DEFAULT_RANDOM_IPHONE_MODELS
 
 
 class TestAdaptiveMagic(unittest.TestCase):
@@ -283,6 +284,47 @@ class TestAdaptiveMagic(unittest.TestCase):
             self.assertEqual(override.device.device_type, "iPhone15,2")
             self.assertEqual(override.device.resolution, "1179x2556")
             self.assertIsNone(override.detected_hardware)
+
+    def test_tiktokapi_explicit_device_model_and_random_override(self):
+        c_ios = TikTokAPI(
+            "sk_test",
+            platform="ios",
+            device_model="iPhone10,1",
+            os_version="16.7.10",
+            strict_audit=True,
+        )
+        self.assertEqual(c_ios.device.device_type, "iPhone10,1")
+        self.assertEqual(c_ios.device.resolution, "750x1334")
+        self.assertEqual(c_ios.device.dpi, 326)
+        self.assertEqual(c_ios.device.os_version, "16.7.10")
+
+        iphone8_session = {
+            "device_id": "7715287549640263188",
+            "install_id": "7715288732475377429",
+            "device_type": "iPhone10,1",
+            "os_version": "16.7.10",
+            "cookies": {"sessionid": "abc", "store-country-code": "ua", "store-idc": "alisg"},
+        }
+        c_rand = TikTokAPI(
+            "sk_test",
+            platform="ios",
+            session=iphone8_session,
+            device_model="random",
+            strict_audit=True,
+        )
+        self.assertIn(c_rand.device.device_type, DEFAULT_RANDOM_IPHONE_MODELS)
+        self.assertNotEqual(c_rand.device.device_type, "iPhone10,1")
+
+        c_and = TikTokAPI(
+            "sk_test",
+            platform="android",
+            device_model="Pixel 9 Pro",
+            os_version="15",
+            strict_audit=True,
+        )
+        self.assertEqual(c_and.device.device_type, "Pixel 9 Pro")
+        self.assertEqual(c_and.device.device_brand, "google")
+        self.assertEqual(c_and.device.os_version, "15")
 
 
 if __name__ == "__main__":

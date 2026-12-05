@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import random
 from typing import Any
 
 from .core import (
@@ -53,6 +54,8 @@ def TikTokAPI(
     strict_audit: bool = False,
     auto_geo: bool = False,
     auto_device: bool = False,
+    device_model: str | None = None,
+    os_version: str | None = None,
 ):
     """Create a TikTok API client for Android, iOS, or Web (desktop/mobile_ios/mobile_android)."""
     plat = (platform or "android").strip().lower()
@@ -100,13 +103,13 @@ def TikTokAPI(
         probe = _geo.detect_geo_from_proxy(eff_proxy)
 
     detected_hw: HardwareInfo | None = None
-    if auto_device and not device_provided and not (bundle and bundle.device_type):
+    if auto_device and not device_provided and not device_model and not (bundle and bundle.device_type):
         detected_hw = _hardware.detect_connected_device(plat)
 
     if plat == "ios":
         from .ios.client import IOSClient
         from .ios.device import IOSDevice
-        from .profiles.ios import get_ios_build
+        from .profiles.ios import DEFAULT_RANDOM_IPHONE_MODELS, get_ios_build
 
         if device is None:
             if bundle is not None:
@@ -128,6 +131,16 @@ def TikTokAPI(
         if detected_hw is not None:
             apply_hardware_to_device(device, detected_hw, overwrite=True)
 
+        if device_model:
+            target_model = (
+                random.choice(DEFAULT_RANDOM_IPHONE_MODELS)
+                if device_model.strip().lower() == "random"
+                else device_model.strip()
+            )
+            device.set_hardware(device_type=target_model, os_version=os_version or "")
+        elif os_version:
+            device.set_hardware(os_version=os_version)
+
         if probe is not None and not device_provided and session is None and not explicit_region:
             device.region = probe.country_code
             device.store_country_code = probe.country_code
@@ -146,7 +159,7 @@ def TikTokAPI(
         )
     else:
         from .android.client import AndroidClient
-        from .android.device import Device
+        from .android.device import DEVICE_MODELS, DEVICE_PROFILES, OS_VERSION_MAP, Device
         from .profiles.android import get_android_build
 
         if device is None:
@@ -168,6 +181,25 @@ def TikTokAPI(
 
         if detected_hw is not None:
             apply_hardware_to_device(device, detected_hw, overwrite=True)
+
+        if device_model:
+            chosen = (
+                random.choice(DEVICE_MODELS)
+                if device_model.strip().lower() == "random"
+                else device_model.strip()
+            )
+            device.device_type = chosen
+            prof = DEVICE_PROFILES.get(chosen)
+            if prof:
+                device.device_brand = prof.get("brand", device.device_brand)
+                if prof.get("res"):
+                    device.resolution = prof["res"]
+                if prof.get("dpi"):
+                    device.dpi = int(prof["dpi"])
+        if os_version:
+            device.os_version = os_version
+            if os_version in OS_VERSION_MAP:
+                device.os_api, device.build_id = OS_VERSION_MAP[os_version]
 
         if probe is not None and not device_provided and session is None and not explicit_region:
             device.region = probe.country_code
