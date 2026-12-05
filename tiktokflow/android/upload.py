@@ -185,30 +185,97 @@ class UploadAPI:
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing photo_upload_config.authorization2: {creds}")
 
-        image_refs: list[str] = []
+        image_items: list[dict[str, Any]] = []
         for p in paths:
             with open(p, "rb") as f:
                 data = f.read()
-            ref, _meta = self._vod_upload_file(
+            ref, meta = self._vod_upload_file(
                 data, auth2, service=VOD_SERVICE_IMAGEX, file_type="image",
                 apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
             )
-            image_refs.append(ref)
+            w = int(meta.get("ImageWidth") or meta.get("Width") or 1080)
+            h = int(meta.get("ImageHeight") or meta.get("Height") or 1920)
+            image_items.append({
+                "height_px": h,
+                "width_px": w,
+                "alternate_text": "",
+                "uri": ref,
+                "subscription_info": {"is_preview": False},
+            })
+
+        cover_idx = min(max(int(cover_index), 0), len(image_items) - 1)
+        cover_item = dict(image_items[cover_idx])
+        image_post_content = {
+            "music_volume": 0.5,
+            "title": "",
+            "images": image_items,
+            "cover": cover_item,
+        }
 
         caption = _build_text(title, hashtags)
+        text_extra: list[dict[str, Any]] = []
+        search_from = 0
+        for tag in hashtags:
+            clean_tag = str(tag).lstrip("#").strip()
+            if not clean_tag:
+                continue
+            token = f"#{clean_tag}"
+            pos = caption.find(token, search_from)
+            if pos != -1:
+                text_extra.append({
+                    "sub_type": 0,
+                    "start": pos,
+                    "end": pos + len(token),
+                    "hashtag_name": clean_tag,
+                    "type": 1,
+                    "is_commerce": False,
+                })
+                search_from = pos + len(token)
+
+        is_priv = 0 if int(privacy) == 0 else 1
         data_params: dict[str, Any] = {
+            "aweme_type": 150,
+            "content_type": "multi_photo",
+            "mix_type": "photo",
+            "tab_name": "photo",
+            "now_media_type": "post",
+            "image_content_type": 4,
+            "image_cnt": len(image_items),
+            "pic_cnt": len(image_items),
+            "video_cnt": 0,
+            "is_multi_content": 1 if len(image_items) > 1 else 0,
+            "is_private": is_priv,
+            "initial_privacy_status": "public" if is_priv == 0 else "private",
+            "item_comment": 3 if disable_comment else 0,
+            "item_duet": 0,
+            "item_stitch": 0,
+            "item_download": 0,
+            "item_react": 0,
+            "new_sdk": 1,
+            "shoot_way": "direct_shoot",
+            "creation_id": str(uuid.uuid4()),
+            "story_type": 1,
+            "duration": "0.5",
+            "segment_count": 1,
+            "segment_durations": "0.500",
+            "cover_tsp": 0,
+            "video_width": 1080,
+            "video_height": 1920,
             "markup_text": caption,
             "text": caption,
-            "text_extra": "[]",
-            "image_ids": ",".join(image_refs),
-            "is_private": 0 if int(privacy) == 0 else 1,
-            "photo_cover_index": cover_index,
-            "item_comment": 3 if disable_comment else 0,
-            "creation_id": str(uuid.uuid4()),
-            "new_sdk": 1,
+            "text_extra": json.dumps(text_extra, ensure_ascii=False),
+            "is_hash_tag": 1 if text_extra else 0,
+            "image_post_content": json.dumps(image_post_content, ensure_ascii=False),
         }
         if music_id:
-            data_params["music_id"] = music_id
+            data_params.update({
+                "music_id": music_id,
+                "music_volume": 50,
+                "music_selected_from": "edit_page_search",
+                "music_begin_time": 0,
+                "music_end_time": 500,
+                "is_upload_audio_track": 1,
+            })
 
         return self._t.post(CREATE_PHOTO, data=data_params)
 
@@ -425,6 +492,10 @@ def _extract_vod_ref(commit_result: dict[str, Any]) -> tuple[str, str, dict[str,
         first = results[0]
         vid = str(first.get("Vid", "") or "")
         meta = first.get("VideoMeta") or first.get("ImageMeta") or {}
+        if not meta:
+            plugin_results = result.get("PluginResult") or []
+            if plugin_results and isinstance(plugin_results, list) and isinstance(plugin_results[0], dict):
+                meta = plugin_results[0]
         uri = str(first.get("Uri", "") or meta.get("Uri", "") or "")
         return vid, uri, meta
     return str(result.get("Vid", "") or ""), str(result.get("Uri", "") or ""), {}
