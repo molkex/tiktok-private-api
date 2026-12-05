@@ -98,6 +98,7 @@ class IOSDevice:
     dtoken_sign: str = ""
     ts_sign: str = ""
     opti_ut: str = ""
+    custom_user_agent: str = ""
     _raw_cookies: str = ""
 
     def _apply_region_defaults(self, *, force: bool = False) -> None:
@@ -164,6 +165,8 @@ class IOSDevice:
 
     @property
     def user_agent(self) -> str:
+        if self.custom_user_agent:
+            return self.custom_user_agent
         locale_tag = f"{self.language}_{self.region}"
         return (
             f"TikTok {self.app_version} rv:{self.build_number} "

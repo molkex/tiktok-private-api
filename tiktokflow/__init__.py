@@ -20,11 +20,14 @@ from .core import (
     detect_geo_from_proxy,
     geo as _geo,
     hardware as _hardware,
+    live_utc_offset_seconds,
+    merge_raw_cookies,
+    resolve_region,
 )
 from .errors import AuthError, InvalidRequest, RateLimitError, ServerError, TikTokError
 from .web import WebClient
 
-__version__ = "0.4.5"
+__version__ = "0.4.6"
 
 SIGNING_SERVER_ENV = "TIKTOKFLOW_SIGNING_SERVER"
 DEFAULT_SIGNING_SERVER = "https://sign.54-38-243-162.nip.io"
@@ -56,6 +59,10 @@ def TikTokAPI(
     auto_device: bool = False,
     device_model: str | None = None,
     os_version: str | None = None,
+    language: str | None = None,
+    locale: str | None = None,
+    timezone: str | None = None,
+    user_agent: str | None = None,
 ):
     """Create a TikTok API client for Android, iOS, or Web (desktop/mobile_ios/mobile_android)."""
     plat = (platform or "android").strip().lower()
@@ -65,6 +72,10 @@ def TikTokAPI(
         client = WebClient(
             variant=variant,
             region=region or "",
+            language=language,
+            locale=locale,
+            timezone=timezone,
+            user_agent=user_agent,
             proxy=proxy,
             proxies=proxies,
             session=session,
@@ -109,7 +120,13 @@ def TikTokAPI(
     if plat == "ios":
         from .ios.client import IOSClient
         from .ios.device import IOSDevice
-        from .profiles.ios import DEFAULT_RANDOM_IPHONE_MODELS, get_ios_build
+        from .profiles.ios import DEFAULT_RANDOM_IPHONE_MODELS, OS_VERSIONS, get_ios_build
+
+        eff_os_ver = (
+            random.choice(OS_VERSIONS)
+            if (os_version and os_version.strip().lower() == "random")
+            else (os_version or "").strip()
+        )
 
         if device is None:
             if bundle is not None:
@@ -137,9 +154,9 @@ def TikTokAPI(
                 if device_model.strip().lower() == "random"
                 else device_model.strip()
             )
-            device.set_hardware(device_type=target_model, os_version=os_version or "")
-        elif os_version:
-            device.set_hardware(os_version=os_version)
+            device.set_hardware(device_type=target_model, os_version=eff_os_ver)
+        elif eff_os_ver:
+            device.set_hardware(os_version=eff_os_ver)
 
         if probe is not None and not device_provided and session is None and not explicit_region:
             device.region = probe.country_code
@@ -147,6 +164,15 @@ def TikTokAPI(
             device._apply_region_defaults(force=True)
             device.timezone_name = probe.tz_name
             device.timezone_offset = probe.tz_offset
+
+        if explicit_region and (session is not None or device_provided):
+            device.region = explicit_region
+            device.store_country_code = explicit_region
+            if getattr(device, "_raw_cookies", ""):
+                device._raw_cookies = merge_raw_cookies(
+                    device._raw_cookies, {"store-country-code": explicit_region.lower()}
+                )
+            device._apply_region_defaults(force=True)
 
         client = IOSClient(
             device,
@@ -161,6 +187,12 @@ def TikTokAPI(
         from .android.client import AndroidClient
         from .android.device import DEVICE_MODELS, DEVICE_PROFILES, OS_VERSION_MAP, Device
         from .profiles.android import get_android_build
+
+        eff_os_ver = (
+            random.choice(["14", "15", "16"])
+            if (os_version and os_version.strip().lower() == "random")
+            else (os_version or "").strip()
+        )
 
         if device is None:
             if bundle is not None:
@@ -196,10 +228,10 @@ def TikTokAPI(
                     device.resolution = prof["res"]
                 if prof.get("dpi"):
                     device.dpi = int(prof["dpi"])
-        if os_version:
-            device.os_version = os_version
-            if os_version in OS_VERSION_MAP:
-                device.os_api, device.build_id = OS_VERSION_MAP[os_version]
+        if eff_os_ver:
+            device.os_version = eff_os_ver
+            if eff_os_ver in OS_VERSION_MAP:
+                device.os_api, device.build_id = OS_VERSION_MAP[eff_os_ver]
 
         if probe is not None and not device_provided and session is None and not explicit_region:
             device.region = probe.country_code
@@ -207,6 +239,19 @@ def TikTokAPI(
             device.language = probe.region_profile.language
             device.timezone_name = probe.tz_name
             device.timezone_offset = int(probe.tz_offset)
+
+        if explicit_region and (session is not None or device_provided):
+            device.region = explicit_region
+            device.store_country_code = explicit_region
+            if getattr(device, "_raw_cookies", ""):
+                device._raw_cookies = merge_raw_cookies(
+                    device._raw_cookies, {"store-country-code": explicit_region.lower()}
+                )
+            reg_prof = resolve_region(explicit_region)
+            device.language = reg_prof.language
+            device.locale = reg_prof.locale
+            device.timezone_name = reg_prof.tz_name
+            device.timezone_offset = int(reg_prof.tz_offset)
 
         client = AndroidClient(
             device,
@@ -217,6 +262,24 @@ def TikTokAPI(
             rate_limit=rate_limit,
             timeout=timeout,
         )
+
+    if language and language.strip():
+        lang = language.strip()
+        device.language = lang
+        if not (locale and locale.strip()):
+            device.locale = resolve_region(device.region, language=lang).locale
+    if locale and locale.strip():
+        device.locale = locale.strip()
+    if timezone and timezone.strip():
+        tz = timezone.strip()
+        device.timezone_name = tz
+        off = live_utc_offset_seconds(tz, fallback="0")
+        if isinstance(getattr(device, "timezone_offset", ""), int):
+            device.timezone_offset = int(off)
+        else:
+            device.timezone_offset = str(off)
+    if user_agent and user_agent.strip():
+        device.custom_user_agent = user_agent.strip()
 
     client.geo_probe = probe
     client.detected_hardware = detected_hw

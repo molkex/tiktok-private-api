@@ -46,6 +46,21 @@ def audit_device(device: Any, *, base_url: str = "") -> list[AuditIssue]:
                     f"Android device leaked iOS marker '{bad}' in UA/headers/params",
                 ))
 
+    if getattr(device, "custom_user_agent", ""):
+        ua_low = ua.lower()
+        if platform == "iphone" and ("tiktok " not in ua_low or "iphone" not in ua_low):
+            issues.append(AuditIssue(
+                "warning",
+                "custom_ua_format",
+                "Custom iOS User-Agent does not match TikTok iOS Cronet format",
+            ))
+        elif platform == "android" and ("com.zhiliaoapp.musically" not in ua_low or "android" not in ua_low):
+            issues.append(AuditIssue(
+                "warning",
+                "custom_ua_format",
+                "Custom Android User-Agent does not match TikTok Android format",
+            ))
+
     if region and store_cc and region != store_cc:
         issues.append(AuditIssue(
             "error",
@@ -82,7 +97,13 @@ def audit_device(device: Any, *, base_url: str = "") -> list[AuditIssue]:
     return issues
 
 
-def audit_web_headers(headers: dict[str, str], *, variant: str, region: str = "US") -> list[AuditIssue]:
+def audit_web_headers(
+    headers: dict[str, str],
+    *,
+    variant: str,
+    region: str = "US",
+    language: str | None = None,
+) -> list[AuditIssue]:
     """Verify WebClient headers match the selected variant and region without mobile leaks."""
     issues: list[AuditIssue] = []
     lowered = {k.lower(): v for k, v in headers.items()}
@@ -108,7 +129,7 @@ def audit_web_headers(headers: dict[str, str], *, variant: str, region: str = "U
         if "android" not in ua or "iphone" in ua:
             issues.append(AuditIssue("error", "web_ua_mismatch", f"mobile_android UA invalid: {ua}"))
 
-    prof = resolve_region(region)
+    prof = resolve_region(region, language=language)
     accept_lang = lowered.get("accept-language", "")
     if prof.language and prof.language not in accept_lang.lower():
         issues.append(AuditIssue(

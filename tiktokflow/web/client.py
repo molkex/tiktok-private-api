@@ -21,6 +21,10 @@ class WebClient:
         *,
         variant: str = "desktop",
         region: str = "US",
+        language: str | None = None,
+        locale: str | None = None,
+        timezone: str | None = None,
+        user_agent: str | None = None,
         proxy: str | None = None,
         proxies: list[str] | None = None,
         session: Any | None = None,
@@ -53,8 +57,23 @@ class WebClient:
                         f"but session/region is {effective_region}"
                     )
 
-        self.region_profile: RegionProfile = resolve_region(effective_region, tz_name=effective_tz)
+        eff_tz_override = (timezone or "").strip() or effective_tz
+        eff_lang_override = (language or "").strip() or (
+            self.session.language if self.session and self.session.language else ""
+        ) or None
+        self.region_profile: RegionProfile = resolve_region(
+            effective_region,
+            tz_name=eff_tz_override,
+            language=eff_lang_override,
+        )
         self.region: str = self.region_profile.code
+        self.custom_user_agent: str = (user_agent or "").strip()
+        eff_locale = (locale or "").strip()
+        if eff_locale:
+            lang_part = self.region_profile.language or eff_locale.split("-")[0]
+            self.accept_language: str = f"{eff_locale},{lang_part};q=0.9,en;q=0.7"
+        else:
+            self.accept_language = self.region_profile.accept_language
         self.timeout: float = float(timeout)
         self._proxy_iter = itertools.cycle(self._proxies) if self._proxies else None
         self._http: Any = None
@@ -66,9 +85,9 @@ class WebClient:
 
     def headers(self) -> dict[str, str]:
         hdrs: dict[str, str] = {
-            "User-Agent": self.profile.user_agent,
+            "User-Agent": self.custom_user_agent or self.profile.user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": self.region_profile.accept_language,
+            "Accept-Language": self.accept_language,
         }
         if self.profile.sec_ch_ua:
             hdrs["sec-ch-ua"] = self.profile.sec_ch_ua
@@ -81,7 +100,12 @@ class WebClient:
         return hdrs
 
     def audit(self) -> list[AuditIssue]:
-        return audit_web_headers(self.headers(), variant=self.profile.variant, region=self.region)
+        return audit_web_headers(
+            self.headers(),
+            variant=self.profile.variant,
+            region=self.region,
+            language=self.region_profile.language,
+        )
 
     def fetch_page(self, url: str) -> str:
         proxy = self._next_proxy()

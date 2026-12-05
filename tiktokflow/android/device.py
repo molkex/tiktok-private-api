@@ -179,6 +179,7 @@ class Device:
     dpi: int = 420
     language: str = "en"
     region: str = "US"
+    locale: str = ""
     carrier: str = ""
     mcc_mnc: str = ""
     timezone_name: str = ""
@@ -214,6 +215,7 @@ class Device:
     bd_client_key: str = ""
     last_install_time: int = 0
     mssdk_seed: str = ""
+    custom_user_agent: str = ""
     _raw_cookies: str = ""
 
     def __post_init__(self):
@@ -306,6 +308,8 @@ class Device:
 
     @property
     def user_agent(self) -> str:
+        if self.custom_user_agent:
+            return self.custom_user_agent
         # Format matches a real captured genuine-app UA (tests/test_real_url.py
         # REAL_UA / frida/startup_capture.log), which previously diverged in
         # several ways: it used manifest_version_code (a 10-digit build
@@ -491,7 +495,7 @@ class Device:
             "carrier_region": self.region,
             "timezone_offset": str(self._timezone_offset),
             "host_abi": "arm64-v8a",
-            "locale": self.language,
+            "locale": self.locale or self.language,
             "ac2": "unknown",
             "uoo": "1",
             "op_region": self.region,

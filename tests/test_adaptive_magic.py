@@ -326,6 +326,100 @@ class TestAdaptiveMagic(unittest.TestCase):
         self.assertEqual(c_and.device.device_brand, "google")
         self.assertEqual(c_and.device.os_version, "15")
 
+    def test_region_language_locale_timezone_and_random_os_overrides(self):
+        c_ios = TikTokAPI(
+            "sk_test",
+            platform="ios",
+            region="US",
+            language="ru",
+            os_version="random",
+            strict_audit=True,
+        )
+        self.assertEqual(c_ios.device.region, "US")
+        self.assertEqual(c_ios.device.language, "ru")
+        self.assertEqual(c_ios.device.locale, "ru-US")
+        self.assertIn("; ru_US) Cronet", c_ios.device.user_agent)
+        self.assertEqual(audit_device(c_ios.device, base_url=c_ios.transport.base_url), [])
+
+        c_and = TikTokAPI(
+            "sk_test",
+            platform="android",
+            region="US",
+            language="ru",
+            timezone="America/Los_Angeles",
+            os_version="random",
+            strict_audit=True,
+        )
+        self.assertEqual(c_and.device.region, "US")
+        self.assertEqual(c_and.device.language, "ru")
+        self.assertEqual(c_and.device.locale, "ru-US")
+        self.assertEqual(c_and.device.common_params()["locale"], "ru-US")
+        self.assertEqual(c_and.device.timezone_name, "America/Los_Angeles")
+        self.assertIsInstance(c_and.device.timezone_offset, int)
+        self.assertEqual(
+            str(c_and.device.timezone_offset),
+            live_utc_offset_seconds("America/Los_Angeles"),
+        )
+        self.assertEqual(audit_device(c_and.device, base_url=c_and.transport.base_url), [])
+
+        c_web = TikTokAPI(
+            platform="web",
+            region="US",
+            language="ru",
+            locale="ru-RU",
+            timezone="America/Chicago",
+            user_agent="CustomDesktopUA/1.0",
+            strict_audit=True,
+        )
+        self.assertEqual(c_web.region, "US")
+        self.assertEqual(c_web.region_profile.language, "ru")
+        self.assertEqual(c_web.region_profile.tz_name, "America/Chicago")
+        hdrs = c_web.headers()
+        self.assertEqual(hdrs["User-Agent"], "CustomDesktopUA/1.0")
+        self.assertTrue(hdrs["Accept-Language"].startswith("ru-RU,ru;q=0.9"))
+        self.assertEqual(c_web.audit(), [])
+
+    def test_custom_user_agent_audit_and_session_region_override(self):
+        with self.assertRaises(InvalidRequest) as ctx:
+            TikTokAPI(
+                "sk_test",
+                platform="ios",
+                user_agent="Mozilla/5.0 (Linux; Android 14)",
+                strict_audit=True,
+            )
+        self.assertIn("ios_android_leak", str(ctx.exception))
+
+        weird_ios = TikTokAPI(
+            "sk_test",
+            platform="ios",
+            user_agent="CustomApp/1.0 (iPhone; iOS 18.1)",
+            strict_audit=True,
+        )
+        issues = audit_device(weird_ios.device, base_url=weird_ios.transport.base_url)
+        self.assertEqual([i.code for i in issues], ["custom_ua_format"])
+        self.assertEqual(issues[0].severity, "warning")
+
+        ua_session = {
+            "device_id": "7715287549640263188",
+            "install_id": "7715288732475377429",
+            "_raw_cookies": "sessionid=abc; store-country-code=ua; store-idc=alisg",
+        }
+        overridden = TikTokAPI(
+            "sk_test",
+            platform="ios",
+            session=ua_session,
+            region="US",
+            language="ru",
+            strict_audit=True,
+        )
+        self.assertEqual(overridden.device.region, "US")
+        self.assertEqual(overridden.device.store_country_code, "US")
+        self.assertEqual(overridden.device.language, "ru")
+        self.assertEqual(overridden.device.locale, "ru-US")
+        self.assertIn("store-country-code=us", overridden.device.cookie_string())
+        self.assertNotIn("store-country-code=ua", overridden.device.cookie_string())
+        self.assertEqual(audit_device(overridden.device, base_url=overridden.transport.base_url), [])
+
 
 if __name__ == "__main__":
     unittest.main()

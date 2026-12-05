@@ -78,6 +78,7 @@ class SessionBundle:
     cdid: str = ""
     app_version: str = ""
     build_number: str = ""
+    user_agent: str = ""
 
     def __post_init__(self) -> None:
         if not self.cookies and self.raw_cookie_header:
@@ -198,6 +199,7 @@ class SessionBundle:
             cdid=str(data.get("cdid") or ""),
             app_version=str(data.get("app_version") or ""),
             build_number=str(data.get("build_number") or ""),
+            user_agent=str(data.get("user_agent") or data.get("custom_user_agent") or ""),
         )
 
     @classmethod
@@ -325,6 +327,8 @@ class SessionBundle:
                 device.version_code = self.app_version
         if self.build_number and hasattr(device, "build_number"):
             device.build_number = self.build_number
+        if self.user_agent and hasattr(device, "custom_user_agent"):
+            device.custom_user_agent = self.user_agent
         if self.device_type or self.os_version or self.resolution or self.dpi:
             if hasattr(device, "set_hardware"):
                 device.set_hardware(
