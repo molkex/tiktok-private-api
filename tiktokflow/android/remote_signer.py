@@ -64,6 +64,7 @@ class RemoteSigner:
         dtoken_sign: str = "",
         token: str = "",
         ts_sign: str = "",
+        guard_priv_d: str = "",
     ) -> tuple[dict[str, str], int]:
         """Request signed headers from the signing server.
 
@@ -94,6 +95,8 @@ class RemoteSigner:
             payload["device_platform"] = device_platform
         if os_version:
             payload["os_version"] = os_version
+        if guard_priv_d:
+            payload["guard_priv_d"] = guard_priv_d
         resp = self._client.post(f"{self._url}/v1/sign", json=payload)
         _handle_error(resp)
         data = resp.json()
@@ -174,6 +177,7 @@ class AsyncRemoteSigner:
         dtoken_sign: str = "",
         token: str = "",
         ts_sign: str = "",
+        guard_priv_d: str = "",
     ) -> tuple[dict[str, str], int]:
         payload = {
             "query_string": query_string,
@@ -200,6 +204,8 @@ class AsyncRemoteSigner:
             payload["device_platform"] = device_platform
         if os_version:
             payload["os_version"] = os_version
+        if guard_priv_d:
+            payload["guard_priv_d"] = guard_priv_d
         resp = await self._client.post(f"{self._url}/v1/sign", json=payload)
         _handle_error(resp)
         data = resp.json()

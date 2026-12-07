@@ -102,6 +102,7 @@ class IOSDevice:
     store_idc: str = ""
     dtoken_sign: str = ""
     ts_sign: str = ""
+    guard_priv_d: str = ""
     opti_ut: str = ""
     custom_user_agent: str = ""
     _raw_cookies: str = ""
@@ -492,6 +493,14 @@ class IOSDevice:
         dtoken_sign = pick_tok("TIKTOK_IOS_DTOKEN_SIGN", "TIKTOK_DTOKEN_SIGN")
         if dtoken_sign:
             self.dtoken_sign = dtoken_sign
+        guard_priv_d = (
+            secrets.get("TIKTOK_IOS_BDTG_PRIV_D")
+            or secrets.get("TIKTOK_IOS_REE_PRIV_D")
+            or secrets.get("TIKTOK_IOS_GUARD_PRIV_D")
+            or ""
+        )
+        if guard_priv_d:
+            self.guard_priv_d = guard_priv_d
         # TK_* device fallback — only when an iOS session device wasn't already
         # loaded above (TK_DEVICE_ID may belong to a different, e.g. Android,
         # device and would break a TIKTOK_IOS_* session bound to its own device).

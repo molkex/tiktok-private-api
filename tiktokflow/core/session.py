@@ -66,6 +66,7 @@ class SessionBundle:
     ts_sign: str = ""
     device_token: str = ""
     dtoken_sign: str = ""
+    guard_priv_d: str = ""
     platform: str = ""
     tz_name: str = ""
     locale: str = ""
@@ -190,6 +191,7 @@ class SessionBundle:
             ts_sign=str(data.get("ts_sign") or ""),
             device_token=str(data.get("device_token") or ""),
             dtoken_sign=str(data.get("dtoken_sign") or ""),
+            guard_priv_d=str(data.get("guard_priv_d") or ""),
             platform=platform,
             tz_name=str(data.get("tz_name") or data.get("timezone_name") or ""),
             locale=str(data.get("locale") or ""),
@@ -256,6 +258,12 @@ class SessionBundle:
             bundle.ts_sign = secrets.get("TIKTOK_IOS_GUARD_TS_SIGN") or secrets.get("TIKTOK_IOS_TS_SIGN") or secrets.get("TIKTOK_TS_SIGN") or ""
             bundle.device_token = secrets.get("TIKTOK_IOS_DEVICE_TOKEN") or secrets.get("TIKTOK_DEVICE_TOKEN") or ""
             bundle.dtoken_sign = secrets.get("TIKTOK_IOS_DTOKEN_SIGN") or secrets.get("TIKTOK_DTOKEN_SIGN") or ""
+            bundle.guard_priv_d = (
+                secrets.get("TIKTOK_IOS_BDTG_PRIV_D")
+                or secrets.get("TIKTOK_IOS_REE_PRIV_D")
+                or secrets.get("TIKTOK_IOS_GUARD_PRIV_D")
+                or ""
+            )
             return bundle
 
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -369,6 +377,8 @@ class SessionBundle:
             device.device_token = self.device_token
         if self.dtoken_sign and hasattr(device, "dtoken_sign"):
             device.dtoken_sign = self.dtoken_sign
+        if self.guard_priv_d and hasattr(device, "guard_priv_d"):
+            device.guard_priv_d = self.guard_priv_d
         return device
 
     def to_device(

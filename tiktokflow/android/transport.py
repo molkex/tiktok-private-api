@@ -261,6 +261,7 @@ class AndroidTransport:
             dtoken_sign=self.device.dtoken_sign,
             token=self.device.token,
             ts_sign=self.device.ts_sign,
+            guard_priv_d=getattr(self.device, "guard_priv_d", ""),
         )
         return hdrs, ts
 

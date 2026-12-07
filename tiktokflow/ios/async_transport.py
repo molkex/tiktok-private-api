@@ -193,6 +193,7 @@ class AsyncIOSTransport:
             dtoken_sign=self.device.dtoken_sign,
             token=self.device.token,
             ts_sign=self.device.ts_sign,
+            guard_priv_d=getattr(self.device, "guard_priv_d", ""),
         )
         if inspect.iscoroutinefunction(self._remote_signer.sign):
             return await self._remote_signer.sign(**sign_kwargs)
