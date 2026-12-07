@@ -52,7 +52,7 @@ def detect_connected_ios(*, timeout: float = 2.0) -> HardwareInfo | None:
     if not product_type:
         return None
     resolution, dpi = resolve_iphone_hardware(product_type)
-    os_api = os_version.split(".")[0] if os_version else "18"
+    os_api = "18"
     return HardwareInfo(
         platform="ios",
         device_type=product_type,

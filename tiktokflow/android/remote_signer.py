@@ -54,6 +54,8 @@ class RemoteSigner:
         install_id: str = "",
         device_type: str = "",
         device_brand: str = "",
+        device_platform: str = "",
+        os_version: str = "",
         channel: str = "googleplay",
         app_version: str = "",
         version_code: str = "",
@@ -88,6 +90,10 @@ class RemoteSigner:
             "token": token,
             "ts_sign": ts_sign,
         }
+        if device_platform:
+            payload["device_platform"] = device_platform
+        if os_version:
+            payload["os_version"] = os_version
         resp = self._client.post(f"{self._url}/v1/sign", json=payload)
         _handle_error(resp)
         data = resp.json()

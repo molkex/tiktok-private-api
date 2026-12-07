@@ -55,7 +55,7 @@ def TikTokAPI(
     region: str | None = None,
     web_variant: str = "desktop",
     strict_audit: bool = False,
-    auto_geo: bool = False,
+    auto_geo: bool | None = None,
     auto_device: bool = False,
     device_model: str | None = None,
     os_version: str | None = None,
@@ -109,8 +109,18 @@ def TikTokAPI(
     device_provided = device is not None
     bundle = SessionBundle.from_any(session) if session is not None else None
 
-    if auto_geo:
-        eff_proxy = proxy or (proxies[0] if proxies else None)
+    eff_proxy = proxy or (proxies[0] if proxies else None)
+    should_probe_geo = (
+        auto_geo is True
+        or (
+            auto_geo is None
+            and bool(eff_proxy)
+            and not device_provided
+            and bundle is None
+            and not explicit_region
+        )
+    )
+    if should_probe_geo:
         probe = _geo.detect_geo_from_proxy(eff_proxy)
 
     detected_hw: HardwareInfo | None = None
@@ -133,11 +143,12 @@ def TikTokAPI(
                 device = bundle.to_device("ios", build=build, region=region)
             else:
                 b = get_ios_build(build)
-                reg = explicit_region or (probe.country_code if probe else "US")
+                reg = explicit_region or (probe.country_code if probe else "")
                 device = IOSDevice(
                     app_version=b.app_version,
                     version_code=b.app_version,
                     build_number=b.build_number,
+                    manifest_version_code=b.build_number,
                     os_api=b.os_api,
                     region=reg,
                     store_country_code=reg,
@@ -164,6 +175,12 @@ def TikTokAPI(
             device._apply_region_defaults(force=True)
             device.timezone_name = probe.tz_name
             device.timezone_offset = probe.tz_offset
+            if probe.carrier:
+                device.carrier = probe.carrier
+            if probe.mcc_mnc:
+                device.mcc_mnc = probe.mcc_mnc
+            if probe.region_profile.default_idc:
+                device.store_idc = probe.region_profile.default_idc
 
         if explicit_region and (session is not None or device_provided):
             device.region = explicit_region
@@ -199,7 +216,7 @@ def TikTokAPI(
                 device = bundle.to_device("android", build=build, region=region)
             else:
                 ab = get_android_build(build)
-                reg = explicit_region or (probe.country_code if probe else "US")
+                reg = explicit_region or (probe.country_code if probe else "")
                 device = Device(
                     app_version=ab.app_version,
                     version_code=ab.version_code,
@@ -239,6 +256,12 @@ def TikTokAPI(
             device.language = probe.region_profile.language
             device.timezone_name = probe.tz_name
             device.timezone_offset = int(probe.tz_offset)
+            if probe.carrier:
+                device.carrier = probe.carrier
+            if probe.mcc_mnc:
+                device.mcc_mnc = probe.mcc_mnc
+            if probe.region_profile.default_idc:
+                device.store_idc = probe.region_profile.default_idc
 
         if explicit_region and (session is not None or device_provided):
             device.region = explicit_region

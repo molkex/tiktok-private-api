@@ -37,6 +37,27 @@ def audit_device(device: Any, *, base_url: str = "") -> list[AuditIssue]:
                     "ios_android_leak",
                     f"iOS device leaked Android/Linux marker '{bad}' in UA/headers/params",
                 ))
+        mvc = str(getattr(device, "manifest_version_code", "") or "")
+        if len(mvc) >= 10 and mvc.isdigit():
+            issues.append(AuditIssue(
+                "error",
+                "ios_android_manifest_leak",
+                f"iOS device carries Android-style manifest_version_code={mvc!r}",
+            ))
+        openudid = str(params.get("openudid") or "")
+        if openudid and len(openudid) != 40:
+            issues.append(AuditIssue(
+                "warning",
+                "ios_openudid_length",
+                f"iOS openudid length is {len(openudid)} (real iOS uses 40 hex chars)",
+            ))
+        cdid = str(params.get("cdid") or "")
+        if cdid and len(cdid) != 36:
+            issues.append(AuditIssue(
+                "warning",
+                "ios_cdid_format",
+                f"iOS cdid {cdid!r} is not UUID4 format (36 chars)",
+            ))
     elif platform == "android":
         for bad in ("iphone", "ios", "app store"):
             if bad in ua.lower() or bad in blob_headers or bad in blob_params:
@@ -60,6 +81,13 @@ def audit_device(device: Any, *, base_url: str = "") -> list[AuditIssue]:
                 "custom_ua_format",
                 "Custom Android User-Agent does not match TikTok Android format",
             ))
+
+    if not region:
+        issues.append(AuditIssue(
+            "warning",
+            "missing_region",
+            "device.region is empty (bind via proxy/auto_geo, explicit region, or SessionBundle)",
+        ))
 
     if region and store_cc and region != store_cc:
         issues.append(AuditIssue(

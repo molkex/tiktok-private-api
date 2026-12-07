@@ -76,6 +76,9 @@ class SessionBundle:
     dpi: int = 0
     openudid: str = ""
     cdid: str = ""
+    idfv: str = ""
+    carrier_region: str = ""
+    mcc_mnc: str = ""
     app_version: str = ""
     build_number: str = ""
     user_agent: str = ""
@@ -197,6 +200,9 @@ class SessionBundle:
             dpi=int(data.get("dpi") or 0),
             openudid=str(data.get("openudid") or ""),
             cdid=str(data.get("cdid") or ""),
+            idfv=str(data.get("idfv") or ""),
+            carrier_region=str(data.get("carrier_region") or ""),
+            mcc_mnc=str(data.get("mcc_mnc") or ""),
             app_version=str(data.get("app_version") or ""),
             build_number=str(data.get("build_number") or ""),
             user_agent=str(data.get("user_agent") or data.get("custom_user_agent") or ""),
@@ -321,12 +327,20 @@ class SessionBundle:
             device.openudid = self.openudid
         if self.cdid:
             device.cdid = self.cdid
+        if self.idfv and hasattr(device, "idfv"):
+            device.idfv = self.idfv
+        if self.carrier_region and hasattr(device, "carrier_region"):
+            device.carrier_region = self.carrier_region
+        if self.mcc_mnc and hasattr(device, "mcc_mnc"):
+            device.mcc_mnc = self.mcc_mnc
         if self.app_version:
             device.app_version = self.app_version
             if getattr(device, "device_platform", "") == "iphone":
                 device.version_code = self.app_version
         if self.build_number and hasattr(device, "build_number"):
             device.build_number = self.build_number
+            if getattr(device, "device_platform", "") == "iphone":
+                device.manifest_version_code = self.build_number
         if self.user_agent and hasattr(device, "custom_user_agent"):
             device.custom_user_agent = self.user_agent
         if self.device_type or self.os_version or self.resolution or self.dpi:
@@ -371,7 +385,7 @@ class SessionBundle:
             from ..ios.device import IOSDevice
             from ..profiles.ios import get_ios_build
 
-            b = get_ios_build(build)
+            b = get_ios_build(build or self.app_version or None)
             device = IOSDevice(
                 device_id=self.device_id,
                 install_id=self.install_id,
@@ -379,6 +393,7 @@ class SessionBundle:
                 app_version=b.app_version,
                 version_code=b.app_version,
                 build_number=b.build_number,
+                manifest_version_code=b.build_number,
                 os_api=b.os_api,
                 region=reg,
                 store_country_code=reg,

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import random
 import time
+import uuid
 from dataclasses import dataclass, asdict
 from typing import Any
 
@@ -62,6 +63,8 @@ class IOSDevice:
     openudid: str = ""
     cdid: str = ""
     clientudid: str = ""
+    idfv: str = ""
+    idfa: str = "00000000-0000-0000-0000-000000000000"
     device_type: str = ""
     device_brand: str = "Apple"
     device_platform: str = "iphone"
@@ -70,7 +73,7 @@ class IOSDevice:
     app_version: str = IOS_APP_VERSION
     version_code: str = IOS_APP_VERSION
     build_number: str = IOS_BUILD_NUMBER
-    manifest_version_code: str = TIKTOK_MANIFEST_VERSION_CODE
+    manifest_version_code: str = ""
     channel: str = TIKTOK_CHANNEL
     resolution: str = ""
     dpi: int = 460
@@ -80,6 +83,8 @@ class IOSDevice:
     timezone_name: str = ""
     timezone_offset: str = ""
     carrier: str = ""
+    carrier_region: str = ""
+    mcc_mnc: str = ""
     session_id: str = ""
     sid_tt: str = ""
     uid_tt: str = ""
@@ -93,7 +98,7 @@ class IOSDevice:
     d_ticket: str = ""
     cmpl_token: str = ""
     sid_guard: str = ""
-    store_country_code: str = "US"
+    store_country_code: str = ""
     store_idc: str = ""
     dtoken_sign: str = ""
     ts_sign: str = ""
@@ -111,6 +116,14 @@ class IOSDevice:
             self.timezone_name = prof.tz_name
         if force or not self.timezone_offset:
             self.timezone_offset = prof.tz_offset
+        if force or not self.carrier_region:
+            self.carrier_region = prof.code
+        if force or not self.carrier:
+            self.carrier = prof.carrier
+        if force or not self.mcc_mnc:
+            self.mcc_mnc = prof.mcc_mnc
+        if force or not self.store_idc:
+            self.store_idc = prof.default_idc
 
     def __post_init__(self):
         if not self.device_id:
@@ -120,11 +133,15 @@ class IOSDevice:
         if not self.iid:
             self.iid = self.install_id
         if not self.openudid:
-            self.openudid = _random_hex(16)
+            self.openudid = _random_hex(40)
         if not self.cdid:
-            self.cdid = _random_hex(16)
+            self.cdid = str(uuid.uuid4()).upper()
         if not self.clientudid:
-            self.clientudid = _random_hex(20)
+            self.clientudid = str(uuid.uuid4()).upper()
+        if not self.idfv:
+            self.idfv = str(uuid.uuid4()).upper()
+        if not self.manifest_version_code:
+            self.manifest_version_code = self.build_number or IOS_BUILD_NUMBER
         if not self.device_type:
             self.device_type = random.choice(DEFAULT_RANDOM_IPHONE_MODELS)
         if not self.os_version:
@@ -134,12 +151,16 @@ class IOSDevice:
             self.resolution = res
             if self.dpi == 460:  # only fill in if left at the dataclass default
                 self.dpi = dpi
-        if not self.region:
-            self.region = (self.store_country_code or "US").upper()
-        else:
+        if not self.region and self.store_country_code:
+            self.region = self.store_country_code.upper()
+        elif self.region:
             self.region = self.region.upper()
-        self.store_country_code = (self.store_country_code or self.region).upper()
-        self._apply_region_defaults(force=False)
+        if not self.store_country_code and self.region:
+            self.store_country_code = self.region
+        elif self.store_country_code:
+            self.store_country_code = self.store_country_code.upper()
+        if self.region:
+            self._apply_region_defaults(force=False)
 
     def set_hardware(
         self,
@@ -199,11 +220,14 @@ class IOSDevice:
             parts.append(f"cmpl_token={self.cmpl_token}")
         if self.msToken:
             parts.append(f"msToken={self.msToken}")
-        idc = self.store_idc or "alisg"
-        parts.append(f"store-country-code={self.store_country_code.lower()}")
-        parts.append("store-country-code-src=uid")
-        parts.append(f"store-idc={idc}")
-        parts.append(f"tt-target-idc={idc}")
+        idc = self.store_idc or (resolve_region(self.region).default_idc if self.region else "")
+        region_src = "uid" if self.is_authenticated else "did"
+        if self.store_country_code:
+            parts.append(f"store-country-code={self.store_country_code.lower()}")
+            parts.append(f"store-country-code-src={region_src}")
+        if idc:
+            parts.append(f"store-idc={idc}")
+            parts.append(f"tt-target-idc={idc}")
         return "; ".join(parts)
 
     @property
@@ -263,7 +287,12 @@ class IOSDevice:
         now = time.time()
         ts_ms = str(int(now * 1000))
         ts_s = str(int(now))
-        screen_width = self.resolution.split("x")[0] if "x" in self.resolution else "1179"
+        if "x" in self.resolution:
+            screen_width = self.resolution.split("x")[0]
+        elif "*" in self.resolution:
+            screen_width = self.resolution.split("*")[0]
+        else:
+            screen_width = "1179"
         return {
             "device_platform": "iphone",
             "os": "iOS",
@@ -296,9 +325,9 @@ class IOSDevice:
             "current_region": self.region,
             "region": self.region,
             "account_region": self.store_country_code.lower(),
-            "carrier_region": "",
-            "carrier_region1": "",
-            "mcc_mnc": "",
+            "carrier_region": self.carrier_region,
+            "carrier_region1": self.carrier_region,
+            "mcc_mnc": self.mcc_mnc,
             "tz_name": self.timezone_name,
             "tz_offset": self.timezone_offset,
             "uoo": "1",
@@ -306,6 +335,8 @@ class IOSDevice:
             "device_id": self.device_id,
             "iid": self.iid,
             "openudid": self.openudid,
+            "idfa": self.idfa,
+            "idfv": self.idfv,
         }
 
     def headers(self, *, method: str = "GET") -> dict[str, str]:
@@ -327,18 +358,20 @@ class IOSDevice:
             "pns-att-enable": "0",
             "x-tt-request-tag": "n=0;s=0",
             "rpc-persist-pyxis-policy-v-tnc": "1",
-            "x-tt-store-region": self.store_country_code.lower(),
-            "x-tt-store-region-src": "uid",
         }
+        if self.store_country_code:
+            hdrs["x-tt-store-region"] = self.store_country_code.lower()
+            hdrs["x-tt-store-region-src"] = "uid" if self.is_authenticated else "did"
         if self.is_authenticated:
             hdrs["x-tt-dm-status"] = "login=1;ct=1;rt=0"
         if method == "POST":
             hdrs["content-type"] = "application/x-www-form-urlencoded"
 
         pns_region = prof.pns_region
-        hdrs["rpc-persist-pns-region-1"] = pns_region
-        hdrs["rpc-persist-pns-region-2"] = pns_region
-        hdrs["rpc-persist-pns-region-3"] = pns_region
+        if pns_region:
+            hdrs["rpc-persist-pns-region-1"] = pns_region
+            hdrs["rpc-persist-pns-region-2"] = pns_region
+            hdrs["rpc-persist-pns-region-3"] = pns_region
 
         trace_hex = _random_hex(32)
         hdrs["x-tt-trace-id"] = f"00-{trace_hex}-{trace_hex[:16]}-01"

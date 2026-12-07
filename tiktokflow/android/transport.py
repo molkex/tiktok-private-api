@@ -59,6 +59,23 @@ def _scrub_headers(headers: Mapping[str, str]) -> dict[str, str]:
     return out
 
 
+def _merge_headers(base: Mapping[str, str], *overlays: Mapping[str, str] | None) -> dict[str, str]:
+    """Case-insensitive header merge preventing duplicate HTTP/2 headers (e.g. content-type + Content-Type)."""
+    merged: dict[str, str] = {}
+    lower_to_key: dict[str, str] = {}
+    for src in (base, *overlays):
+        if not src:
+            continue
+        for k, v in src.items():
+            kl = k.lower()
+            prev = lower_to_key.get(kl)
+            if prev is not None and prev != k:
+                merged.pop(prev, None)
+            merged[k] = v
+            lower_to_key[kl] = k
+    return merged
+
+
 class AndroidTransport:
     def __init__(
         self,
@@ -113,16 +130,10 @@ class AndroidTransport:
             self._proxy_list = []
 
         self._clients: dict[str | None, httpx.Client] = {}
+        self._cffi_sessions: dict[str | None, Any] = {}
+        self._cffi_lock = threading.Lock()
         if client is not None:
             self._clients[None] = client
-        else:
-            base_hdrs = {"User-Agent": device.user_agent, "Accept-Encoding": "gzip, deflate"}
-            kw: dict[str, Any] = {"timeout": timeout, "headers": base_hdrs}
-            if len(self._proxy_list) == 1:
-                kw["proxy"] = self._proxy_list[0]
-                self._clients[self._proxy_list[0]] = httpx.Client(**kw)
-            else:
-                self._clients[None] = httpx.Client(**kw)
 
         if rate_limiter is not None:
             self.rate_limiter = rate_limiter
@@ -173,9 +184,38 @@ class AndroidTransport:
             return self._clients[None]
         return next(iter(self._clients.values()))
 
+    def _get_cffi_session(self, proxy: str | None) -> Any:
+        from curl_cffi.requests import Session as CffiSession
+
+        with self._cffi_lock:
+            sess = self._cffi_sessions.get(proxy)
+            if sess is None:
+                sess = CffiSession(impersonate=self._impersonate)
+                if proxy:
+                    sess.proxies = {"http": proxy, "https": proxy}
+                self._cffi_sessions[proxy] = sess
+            return sess
+
+    def _reset_cffi_session(self, proxy: str | None) -> None:
+        with self._cffi_lock:
+            sess = self._cffi_sessions.pop(proxy, None)
+        if sess is not None:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
     def close(self) -> None:
         for c in self._clients.values():
             c.close()
+        with self._cffi_lock:
+            sessions = list(self._cffi_sessions.values())
+            self._cffi_sessions.clear()
+        for s in sessions:
+            try:
+                s.close()
+            except Exception:
+                pass
 
     def __enter__(self):
         return self
@@ -211,6 +251,8 @@ class AndroidTransport:
             install_id=self.device.install_id,
             device_type=self.device.device_type,
             device_brand=self.device.device_brand,
+            device_platform=getattr(self.device, "device_platform", ""),
+            os_version=getattr(self.device, "os_version", ""),
             channel=self.device.channel,
             app_version=self.device.app_version,
             version_code=self.device.version_code,
@@ -265,22 +307,19 @@ class AndroidTransport:
     # ------------------------------------------------------------------
 
     def _cffi_read(self, method: str, url: str, hdrs: dict, body: bytes | None, json_data: Any = None):
-        from curl_cffi.requests import Session as CffiSession
-
         proxy = self._next_proxy()
-        sess = CffiSession(impersonate=self._impersonate)
+        sess = self._get_cffi_session(proxy)
+        content = body
+        if content is None and json_data is not None:
+            content = _json.dumps(json_data).encode()
+            hdrs = _merge_headers(hdrs, {"Content-Type": "application/json"})
         try:
-            if proxy:
-                sess.proxies = {"http": proxy, "https": proxy}
-            content = body
-            if content is None and json_data is not None:
-                content = _json.dumps(json_data).encode()
-                hdrs = {**hdrs, "Content-Type": "application/json"}
             resp = sess.request(method, url, headers=hdrs, content=content, timeout=self._timeout)
             self._harvest_cookies(resp.headers)
             return resp
-        finally:
-            sess.close()
+        except Exception:
+            self._reset_cffi_session(proxy)
+            raise
 
     # ------------------------------------------------------------------
     # Write path via curl_cffi (TLS impersonation)
@@ -323,20 +362,18 @@ class AndroidTransport:
                 query_string=qs, body=body, path=api_path,
                 method=method, use_full_sign=True, skip_app_id=skip_app_id,
             )
-            hdrs = dict(self.device.headers(method=method))
+            base_hdrs = dict(self.device.headers(method=method))
             if skip_app_id:
-                hdrs.pop("x-ss-dp", None)
-            hdrs.update(sign_hdrs)
+                base_hdrs.pop("x-ss-dp", None)
+            hdrs = _merge_headers(base_hdrs, sign_hdrs, extra_headers)
             if body is None:
-                hdrs.pop("x-ss-stub", None)
-            if extra_headers:
-                hdrs.update(extra_headers)
+                for k in list(hdrs.keys()):
+                    if k.lower() == "x-ss-stub":
+                        hdrs.pop(k, None)
 
-            sess = CffiSession(impersonate=self._impersonate)
+            _wproxy = self._next_proxy()
+            sess = self._get_cffi_session(_wproxy)
             try:
-                _wproxy = self._next_proxy()
-                if _wproxy:
-                    sess.proxies = {"http": _wproxy, "https": _wproxy}
                 write_timeout = min(self._timeout, 15.0)
                 if method.upper() == "POST":
                     resp = sess.post(full_url, headers=hdrs, content=body, timeout=write_timeout)
@@ -360,13 +397,9 @@ class AndroidTransport:
                 time.sleep(1.0 + random.random() * 0.5)
                 continue
             except Exception:
+                self._reset_cffi_session(_wproxy)
                 time.sleep(1.0)
                 continue
-            finally:
-                try:
-                    sess.close()
-                except Exception:
-                    pass
 
         if last_resp is not None and last_resp.content:
             if raw:
@@ -402,74 +435,18 @@ class AndroidTransport:
 
         url = path if path.startswith("http") else f"{self.base_url}{path}"
 
-        if bare:
-            merged_params: dict[str, str] = {}
-            if params:
-                merged_params.update({k: str(v) for k, v in params.items()})
-            query_string = urlencode(merged_params) if merged_params else ""
-            full_url = f"{url}?{query_string}" if query_string else url
-            body_bytes: bytes | None = None
-            if content is not None:
-                body_bytes = content
-            elif data is not None:
-                if isinstance(data, str):
-                    body_bytes = data.encode()
-                elif isinstance(data, bytes):
-                    body_bytes = data
-                else:
-                    body_bytes = urlencode(data).encode()
-            hdrs: dict[str, str] = {
-                "User-Agent": self.device.user_agent,
-                "Accept-Encoding": "gzip, deflate",
-            }
-            cookie = self.device.cookie_string()
-            if cookie:
-                hdrs["Cookie"] = cookie
-            if headers:
-                hdrs.update(headers)
-        else:
-            merged_params = dict(self.device.common_params())
-            if skip_app_id:
-                merged_params.pop("aid", None)
-                merged_params.pop("app_name", None)
-            if params:
-                merged_params.update({k: str(v) for k, v in params.items()})
-            query_string = urlencode(merged_params)
-            full_url = f"{url}?{query_string}"
+        body_bytes: bytes | None = None
+        if content is not None:
+            body_bytes = content
+        elif data is not None:
+            if isinstance(data, str):
+                body_bytes = data.encode()
+            elif isinstance(data, bytes):
+                body_bytes = data
+            else:
+                body_bytes = urlencode(data).encode()
 
-            body_bytes = None
-            if content is not None:
-                body_bytes = content
-            elif data is not None:
-                if isinstance(data, str):
-                    body_bytes = data.encode()
-                elif isinstance(data, bytes):
-                    body_bytes = data
-                else:
-                    body_bytes = urlencode(data).encode()
-
-            use_full_sign = self.full_sign if full_sign is None else full_sign
-            api_path = path.split("?")[0] if "?" in path else path
-            if not api_path.startswith("/"):
-                from urllib.parse import urlparse
-                api_path = urlparse(api_path).path
-            sign_headers, _ts = self._sign_and_guard(
-                query_string=query_string,
-                body=body_bytes,
-                path=api_path,
-                method=method,
-                use_full_sign=use_full_sign,
-                skip_app_id=skip_app_id,
-            )
-
-            hdrs = dict(self.device.headers(method=method))
-            if skip_app_id:
-                hdrs.pop("x-ss-dp", None)
-            hdrs.update(sign_headers)
-            if headers:
-                hdrs.update(headers)
-
-        if write and method.upper() == "POST":
+        if not bare and write and method.upper() == "POST":
             write_params: dict[str, str] = {}
             if params:
                 write_params.update({k: str(v) for k, v in params.items()})
@@ -483,8 +460,52 @@ class AndroidTransport:
                 raw=raw,
             )
 
+        use_full_sign = self.full_sign if full_sign is None else full_sign
+        api_path = path.split("?")[0] if "?" in path else path
+        if not api_path.startswith("/"):
+            from urllib.parse import urlparse
+            api_path = urlparse(api_path).path
+
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
+            if bare:
+                merged_params: dict[str, str] = {}
+                if params:
+                    merged_params.update({k: str(v) for k, v in params.items()})
+                query_string = urlencode(merged_params) if merged_params else ""
+                full_url = f"{url}?{query_string}" if query_string else url
+                base_hdrs: dict[str, str] = {
+                    "User-Agent": self.device.user_agent,
+                    "Accept-Encoding": "gzip, deflate",
+                }
+                cookie = self.device.cookie_string()
+                if cookie:
+                    base_hdrs["Cookie"] = cookie
+                hdrs = _merge_headers(base_hdrs, headers)
+            else:
+                merged_params = dict(self.device.common_params())
+                if skip_app_id:
+                    merged_params.pop("aid", None)
+                    merged_params.pop("app_name", None)
+                if params:
+                    merged_params.update({k: str(v) for k, v in params.items()})
+                query_string = urlencode(merged_params)
+                full_url = f"{url}?{query_string}"
+
+                sign_headers, _ts = self._sign_and_guard(
+                    query_string=query_string,
+                    body=body_bytes,
+                    path=api_path,
+                    method=method,
+                    use_full_sign=use_full_sign,
+                    skip_app_id=skip_app_id,
+                )
+
+                base_hdrs = dict(self.device.headers(method=method))
+                if skip_app_id:
+                    base_hdrs.pop("x-ss-dp", None)
+                hdrs = _merge_headers(base_hdrs, sign_headers, headers)
+
             try:
                 resp = self._cffi_read(method, full_url, hdrs, body_bytes, json)
             except Exception as e:

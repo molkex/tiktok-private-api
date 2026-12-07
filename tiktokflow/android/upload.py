@@ -155,7 +155,7 @@ class UploadAPI:
         if cover_ts_ms:
             data_params["cover_tsp"] = round(cover_ts_ms / 1000.0, 3)
 
-        return self._t.post(CREATE_AWEME, data=data_params)
+        return self._t.post(CREATE_AWEME, data=data_params, write=True, full_sign=True)
 
     def upload_photo(
         self,
@@ -371,7 +371,7 @@ class UploadAPI:
                 "is_upload_audio_track": 1,
             })
 
-        return self._t.post(CREATE_PHOTO, data=data_params)
+        return self._t.post(CREATE_PHOTO, data=data_params, write=True, full_sign=True)
 
     # ------------------------------------------------------------------
     # authkey
@@ -462,21 +462,21 @@ class UploadAPI:
             if action == "ApplyImageUpload":
                 query["UploadNum"] = "1"
         else:
-            host = VOD_HOST
+            host = urlparse(getattr(self._t, "base_url", "") or "").hostname or VOD_HOST
             path = VOD_PATH
             query = {
                 "Action": action,
                 "Version": VOD_VERSION_BY_SERVICE.get(service, VOD_VERSION),
-                "Region": VOD_REQ_REGION,
+                "Region": region,
                 "SpaceName": space,
-                "StoreRegion": VOD_STORE_REGION,
+                "StoreRegion": region,
                 "UseQuic": "false",
                 "aid": "1233",
                 "appid": "1233",
                 "device_platform": platform,
                 "did": did,
                 "net_type": "wifi",
-                "version_code": str(build_num),
+                "version_code": app_ver if platform == "iphone" else str(build_num),
                 "update_version_code": str(build_num),
                 "carrier_region": region,
             }

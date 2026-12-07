@@ -66,12 +66,12 @@ class TestAdaptiveMagic(unittest.TestCase):
         self.assertEqual(client.device.store_idc, "alisg")
         self.assertEqual(client.device.timezone_name, "Europe/Kyiv")
         self.assertEqual(client.device.timezone_offset, "7200")
-        self.assertEqual(client.device.language, "ru")
+        self.assertEqual(client.device.language, "uk")
         self.assertEqual(client.transport.base_url, "https://api32-core-alisg.tiktokv.com")
 
     def test_ios_fingerprint_audit_zero_leaks(self):
         for reg in ("US", "UA", "DE", "PL", "GB"):
-            for build in ("47.1.0", "47.9.0"):
+            for build in ("47.1.0", "47.9.0", "48.0.0"):
                 bundle = SessionBundle(
                     device_id="7715287549640263188",
                     install_id="7715288732475377429",
@@ -107,7 +107,7 @@ class TestAdaptiveMagic(unittest.TestCase):
             wc = TikTokAPI(platform="web", web_variant=variant, region="UA", strict_audit=True)
             self.assertEqual(wc.audit(), [])
             hdrs = wc.headers()
-            self.assertIn("ru", hdrs["Accept-Language"].lower())
+            self.assertIn("uk", hdrs["Accept-Language"].lower())
             if variant == "mobile_ios":
                 self.assertNotIn("sec-ch-ua", hdrs)
                 self.assertIn("iPhone", hdrs["User-Agent"])
@@ -392,6 +392,7 @@ class TestAdaptiveMagic(unittest.TestCase):
         weird_ios = TikTokAPI(
             "sk_test",
             platform="ios",
+            region="US",
             user_agent="CustomApp/1.0 (iPhone; iOS 18.1)",
             strict_audit=True,
         )
@@ -419,6 +420,141 @@ class TestAdaptiveMagic(unittest.TestCase):
         self.assertIn("store-country-code=us", overridden.device.cookie_string())
         self.assertNotIn("store-country-code=ua", overridden.device.cookie_string())
         self.assertEqual(audit_device(overridden.device, base_url=overridden.transport.base_url), [])
+
+    def test_ios_48_0_0_parity_with_iphone_export(self):
+        exported = {
+            "platform": "ios",
+            "device_id": "7716241106833147394",
+            "install_id": "7716242125883213570",
+            "cdid": "03CC079A-D7E5-4F27-9B83-BE5B7276EED8",
+            "openudid": "d317ede5a2482db10d0839f2ce5887ed8d429e7e",
+            "idfv": "E573DAF9-719C-41DE-95A8-C20CE34AC2C1",
+            "device_type": "iPhone9,4",
+            "os_version": "15.8.8",
+            "resolution": "1242*2208",
+            "dpi": 401,
+            "app_version": "48.0.0",
+            "build_number": "480032",
+            "region": "PL",
+            "language": "pl",
+            "locale": "pl-PL",
+            "tz_name": "Europe/Warsaw",
+            "carrier_region": "PL",
+            "mcc_mnc": "26003",
+            "store_idc": "maliva",
+            "cookies": {"store-country-code": "pl", "store-idc": "maliva"},
+        }
+        client = TikTokAPI("sk_test", platform="ios", session=exported, strict_audit=True)
+        dev = client.device
+        params = dev.common_params()
+        hdrs = dev.headers()
+
+        self.assertEqual(dev.app_version, "48.0.0")
+        self.assertEqual(dev.build_number, "480032")
+        self.assertEqual(dev.manifest_version_code, "480032")
+        self.assertEqual(params["os_api"], "18")
+        self.assertEqual(params["screen_width"], "1242")
+        self.assertEqual(params["carrier_region"], "PL")
+        self.assertEqual(params["mcc_mnc"], "26003")
+        self.assertEqual(params["idfv"], "E573DAF9-719C-41DE-95A8-C20CE34AC2C1")
+        self.assertEqual(params["cdid"], "03CC079A-D7E5-4F27-9B83-BE5B7276EED8")
+        self.assertEqual(len(params["openudid"]), 40)
+        self.assertEqual(hdrs["x-tt-store-region-src"], "did")
+        self.assertEqual(hdrs["x-vc-bdturing-sdk-version"], "2.4.4")
+
+        # Fresh IOSDevice defaults match real iOS UUID/40-hex formats
+        fresh = TikTokAPI("sk_test", platform="ios", build="48.0.0", strict_audit=True)
+        self.assertEqual(fresh.device.build_number, "480032")
+        self.assertEqual(fresh.device.manifest_version_code, "480032")
+        self.assertEqual(len(fresh.device.openudid), 40)
+        self.assertEqual(len(fresh.device.cdid), 36)
+        self.assertEqual(fresh.device.cdid, fresh.device.cdid.upper())
+        self.assertEqual(len(fresh.device.idfv), 36)
+        self.assertEqual(fresh.device.idfv, fresh.device.idfv.upper())
+
+    def test_no_silent_region_or_idc_defaults_and_header_dedup(self):
+        from tiktokflow.android.transport import _merge_headers
+
+        # Blank IOSDevice must not silently fake US / alisg
+        blank = IOSDevice()
+        self.assertEqual(blank.region, "")
+        self.assertEqual(blank.store_country_code, "")
+        self.assertNotIn("store-country-code=", blank.cookie_string())
+        self.assertNotIn("store-idc=", blank.cookie_string())
+        self.assertNotIn("x-tt-store-region", blank.headers())
+        self.assertNotIn("rpc-persist-pns-region-1", blank.headers())
+
+        # IOSDevice(region="PL") must sync store_country_code="PL" and maliva (not US / alisg)
+        pl = IOSDevice(region="PL")
+        self.assertEqual(pl.store_country_code, "PL")
+        self.assertIn("store-country-code=pl", pl.cookie_string())
+        self.assertIn("store-idc=maliva", pl.cookie_string())
+        self.assertNotIn("alisg", pl.cookie_string())
+
+        # Case-insensitive header merge prevents duplicate HTTP/2 headers on writes
+        merged = _merge_headers(
+            {"content-type": "application/x-www-form-urlencoded", "X-SS-REQ-TICKET": "1"},
+            {"x-ss-req-ticket": "2"},
+            {"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        lower_keys = [k.lower() for k in merged.keys()]
+        self.assertEqual(len(lower_keys), len(set(lower_keys)))
+        self.assertEqual(merged["Content-Type"], "application/x-www-form-urlencoded")
+        self.assertEqual(merged["x-ss-req-ticket"], "2")
+
+        # Audit catches Android manifest_version_code leaked onto iOS
+        leaked = IOSDevice(region="PL", manifest_version_code="2024607030")
+        codes = [i.code for i in audit_device(leaked)]
+        self.assertIn("ios_android_manifest_leak", codes)
+
+    def test_proxy_auto_binds_geo_carrier_idc_and_domain_selection(self):
+        from tiktokflow.core.geo import GeoProbeResult, match_carrier_from_isp
+        from tiktokflow.core.region import resolve_domain_selection
+
+        ua_prof = resolve_region("UA", tz_name="Europe/Kyiv")
+        carrier, mcc_mnc = match_carrier_from_isp("UA", 'PrJSC "VF UKRAINE" AS15895', ua_prof)
+        self.assertEqual(carrier, "Vodafone UA")
+        self.assertEqual(mcc_mnc, "25501")
+
+        fake_probe = GeoProbeResult(
+            ip="89.209.156.161",
+            country_code="UA",
+            tz_name="Europe/Kyiv",
+            tz_offset=ua_prof.tz_offset,
+            region_profile=ua_prof,
+            isp='PrJSC "VF UKRAINE"',
+            asn="AS15895",
+            carrier=carrier,
+            mcc_mnc=mcc_mnc,
+        )
+        with patch("tiktokflow.core.geo.detect_geo_from_proxy", return_value=fake_probe) as m_probe:
+            c = TikTokAPI(
+                "sk_test",
+                platform="ios",
+                build="48.0.0",
+                proxy="http://127.0.0.1:18888",
+                strict_audit=True,
+            )
+            m_probe.assert_called_once()
+            self.assertEqual(c.device.region, "UA")
+            self.assertEqual(c.device.store_country_code, "UA")
+            self.assertEqual(c.device.store_idc, "alisg")
+            self.assertEqual(c.device.language, "uk")
+            self.assertEqual(c.device.locale, "uk-UA")
+            self.assertEqual(c.device.carrier_region, "UA")
+            self.assertEqual(c.device.carrier, "Vodafone UA")
+            self.assertEqual(c.device.mcc_mnc, "25501")
+            self.assertEqual(c.transport.base_url, "https://api32-core-alisg.tiktokv.com")
+
+        domains = resolve_domain_selection("alisg")
+        self.assertIn("alisg", domains["normal"])
+        self.assertIn("alisg", domains["applog"])
+        self.assertIn("alisg", domains["mssdk"])
+
+        # Blank client without proxy/region/session warns missing_region instead of faking US
+        blank_c = TikTokAPI("sk_test", platform="ios")
+        self.assertEqual(blank_c.device.region, "")
+        self.assertIn("missing_region", [i.code for i in audit_device(blank_c.device)])
 
 
 if __name__ == "__main__":

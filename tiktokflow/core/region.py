@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 @dataclass(frozen=True)
 class RegionProfile:
-    """Immutable locale/timezone/routing metadata for an ISO country code."""
+    """Immutable locale/timezone/carrier/routing metadata for an ISO country code."""
 
     code: str
     language: str
@@ -18,6 +18,8 @@ class RegionProfile:
     tz_offset: str
     pns_region: str
     default_idc: str
+    carrier: str = ""
+    mcc_mnc: str = ""
 
 
 IDC_BASE_URLS: dict[str, str] = {
@@ -29,10 +31,101 @@ IDC_BASE_URLS: dict[str, str] = {
     "ycru": "https://api16-normal-ycru.tiktokv.com",
 }
 
+IDC_DOMAIN_SELECTION: dict[str, dict[str, str]] = {
+    "alisg": {
+        "normal": "https://api32-core-alisg.tiktokv.com",
+        "applog": "https://log16-normal-alisg.tiktokv.com",
+        "mssdk": "https://mssdk16-normal-alisg.tiktokv.com",
+        "webcast": "https://webcast19-normal-alisg.tiktokv.com",
+    },
+    "maliva": {
+        "normal": "https://api16-normal-c-useast2a.tiktokv.com",
+        "applog": "https://log16-normal-useast1a.tiktokv.com",
+        "mssdk": "https://mssdk16-normal-useast1a.tiktokv.com",
+        "webcast": "https://webcast16-normal-useast1a.tiktokv.com",
+    },
+    "useast2a": {
+        "normal": "https://api16-normal-c-useast2a.tiktokv.com",
+        "applog": "https://log16-normal-useast2a.tiktokv.com",
+        "mssdk": "https://mssdk16-normal-useast2a.tiktokv.com",
+        "webcast": "https://webcast16-normal-useast2a.tiktokv.com",
+    },
+    "useast5": {
+        "normal": "https://api16-normal-c-useast2a.tiktokv.com",
+        "applog": "https://log16-normal-useast5.tiktokv.com",
+        "mssdk": "https://mssdk16-normal-useast5.tiktokv.com",
+        "webcast": "https://webcast16-normal-useast5.tiktokv.com",
+    },
+    "eu-ttp": {
+        "normal": "https://api16-normal-c-useast2a.tiktokv.com",
+        "applog": "https://log16-normal-useast1a.tiktokv.com",
+        "mssdk": "https://mssdk16-normal-useast1a.tiktokv.com",
+        "webcast": "https://webcast16-normal-useast1a.tiktokv.com",
+    },
+    "ycru": {
+        "normal": "https://api16-normal-ycru.tiktokv.com",
+        "applog": "https://log16-normal-alisg.tiktokv.com",
+        "mssdk": "https://mssdk16-normal-alisg.tiktokv.com",
+        "webcast": "https://webcast19-normal-alisg.tiktokv.com",
+    },
+}
+
+DEFAULT_CARRIERS: dict[str, tuple[str, str]] = {
+    "US": ("T-Mobile", "310260"),
+    "UA": ("Kyivstar", "25503"),
+    "RU": ("MTS", "25001"),
+    "GB": ("EE", "23430"),
+    "DE": ("Telekom.de", "26201"),
+    "PL": ("Orange", "26003"),
+    "FR": ("Orange F", "20801"),
+    "ES": ("Movistar", "21407"),
+    "IT": ("TIM", "22201"),
+    "NL": ("KPN", "20408"),
+    "SE": ("Telia", "24001"),
+    "NO": ("Telenor", "24201"),
+    "FI": ("Elisa", "24405"),
+    "DK": ("TDC", "23801"),
+    "CH": ("Swisscom", "22801"),
+    "AT": ("A1", "23201"),
+    "BE": ("Proximus", "20601"),
+    "CZ": ("T-Mobile CZ", "23001"),
+    "RO": ("Orange RO", "22610"),
+    "HU": ("Telekom HU", "21630"),
+    "GR": ("COSMOTE", "20201"),
+    "PT": ("MEO", "26806"),
+    "IE": ("Vodafone IE", "27201"),
+    "TR": ("Turkcell", "28601"),
+    "BR": ("Vivo", "72406"),
+    "MX": ("Telcel", "334020"),
+    "AR": ("Personal", "722341"),
+    "CO": ("Claro", "732101"),
+    "CL": ("Entel", "73001"),
+    "CA": ("Rogers", "302720"),
+    "KZ": ("Kcell", "40102"),
+    "BY": ("MTS BY", "25702"),
+    "AU": ("Telstra", "50501"),
+    "JP": ("NTT DOCOMO", "44010"),
+    "KR": ("SKTelecom", "45005"),
+    "ID": ("Telkomsel", "51010"),
+    "VN": ("Viettel", "45204"),
+    "TH": ("AIS", "52001"),
+    "PH": ("Globe", "51502"),
+    "MY": ("Maxis", "50212"),
+    "SG": ("Singtel", "52501"),
+    "IN": ("Jio", "405854"),
+    "PK": ("Jazz", "41001"),
+    "SA": ("stc", "42001"),
+    "AE": ("Etisalat", "42402"),
+    "EG": ("Vodafone EG", "60202"),
+    "IL": ("Partner", "42501"),
+    "ZA": ("Vodacom", "65501"),
+    "NG": ("MTN NG", "62130"),
+}
+
 
 REGION_TABLE: dict[str, RegionProfile] = {
     "US": RegionProfile("US", "en", "en-US", "en-US,en;q=0.9", "America/New_York", "-18000", "US|6252001", "useast2a"),
-    "UA": RegionProfile("UA", "ru", "ru-RU", "ru-RU,ru;q=0.9,uk-UA;q=0.8,en;q=0.7", "Europe/Kyiv", "7200", "UA|690791|703446", "alisg"),
+    "UA": RegionProfile("UA", "uk", "uk-UA", "uk-UA,uk;q=0.9,en;q=0.8", "Europe/Kyiv", "7200", "UA|690791|703446", "alisg"),
     "RU": RegionProfile("RU", "ru", "ru-RU", "ru-RU,ru;q=0.9,en;q=0.8", "Europe/Moscow", "10800", "RU|2017370", "alisg"),
     "GB": RegionProfile("GB", "en", "en-GB", "en-GB,en;q=0.9", "Europe/London", "0", "GB|2635167", "maliva"),
     "DE": RegionProfile("DE", "de", "de-DE", "de-DE,de;q=0.9,en;q=0.8", "Europe/Berlin", "3600", "DE|2921044", "maliva"),
@@ -113,7 +206,21 @@ def resolve_region(
     now: datetime | None = None,
 ) -> RegionProfile:
     """Resolve an ISO country code into a RegionProfile with live DST-aware offset."""
-    c = (code or "US").strip().upper()
+    c = (code or "").strip().upper()
+    if not c:
+        eff_tz = (tz_name or "").strip()
+        eff_offset = live_utc_offset_seconds(eff_tz, now=now, fallback="") if eff_tz else ""
+        eff_lang = (language or "").strip()
+        return RegionProfile(
+            code="",
+            language=eff_lang,
+            locale=eff_lang,
+            accept_language=f"{eff_lang};q=0.9" if eff_lang else "",
+            tz_name=eff_tz,
+            tz_offset=eff_offset,
+            pns_region="",
+            default_idc="",
+        )
     base = REGION_TABLE.get(c) or RegionProfile(
         code=c,
         language="en",
@@ -135,6 +242,7 @@ def resolve_region(
         eff_locale = base.locale
         eff_accept = base.accept_language
 
+    eff_carrier, eff_mcc_mnc = DEFAULT_CARRIERS.get(base.code, (base.carrier, base.mcc_mnc))
     return RegionProfile(
         code=base.code,
         language=eff_lang,
@@ -144,6 +252,8 @@ def resolve_region(
         tz_offset=eff_offset,
         pns_region=base.pns_region,
         default_idc=base.default_idc,
+        carrier=eff_carrier,
+        mcc_mnc=eff_mcc_mnc,
     )
 
 
@@ -153,3 +263,11 @@ def resolve_idc_base_url(store_idc: str, *, default: str) -> str:
     if idc in IDC_BASE_URLS:
         return IDC_BASE_URLS[idc]
     return default
+
+
+def resolve_domain_selection(store_idc: str) -> dict[str, str]:
+    """Return consistent regional endpoints (normal/applog/mssdk/webcast) for an IDC."""
+    idc = (store_idc or "").strip().lower()
+    if idc in IDC_DOMAIN_SELECTION:
+        return dict(IDC_DOMAIN_SELECTION[idc])
+    return {}

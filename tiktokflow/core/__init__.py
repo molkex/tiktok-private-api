@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .audit import AuditIssue, audit_device, audit_web_headers
 from .capabilities import CapabilityMatrix, ExecutionMode, PlatformKind
-from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy
+from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy, match_carrier_from_isp
 from .hardware import (
     HardwareInfo,
     apply_hardware_to_device,
@@ -13,9 +13,11 @@ from .hardware import (
 )
 from .region import (
     IDC_BASE_URLS,
+    IDC_DOMAIN_SELECTION,
     REGION_TABLE,
     RegionProfile,
     live_utc_offset_seconds,
+    resolve_domain_selection,
     resolve_idc_base_url,
     resolve_region,
 )
@@ -28,6 +30,7 @@ __all__ = [
     "GeoProbeResult",
     "HardwareInfo",
     "IDC_BASE_URLS",
+    "IDC_DOMAIN_SELECTION",
     "PlatformKind",
     "REGION_TABLE",
     "RegionProfile",
@@ -41,7 +44,9 @@ __all__ = [
     "detect_connected_ios",
     "detect_geo_from_proxy",
     "live_utc_offset_seconds",
+    "match_carrier_from_isp",
     "merge_raw_cookies",
+    "resolve_domain_selection",
     "resolve_idc_base_url",
     "resolve_region",
 ]

@@ -21,6 +21,17 @@ IOS_APP_VERSION = "47.1.0"
 IOS_BUILD_NUMBER = "471044"
 
 IOS_BUILDS: dict[str, IOSBuild] = {
+    "48.0.0": IOSBuild(
+        app_version="48.0.0",
+        build_number="480032",
+        os_api="18",
+        oec_cs_sdk_version="v10.03.00_V65",
+        oec_vc_sdk_version="3.2.7.i18n",
+        bdturing_sdk_version="2.4.4",
+        passport_sdk_version="5.12.1",
+        pba_encode="4020",
+        impersonate="safari18_0_ios",
+    ),
     "47.1.0": IOSBuild(
         app_version="47.1.0",
         build_number="471044",
