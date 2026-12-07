@@ -131,3 +131,85 @@ class RemoteSigner:
 
     def __exit__(self, *exc):
         self.close()
+
+
+class AsyncRemoteSigner:
+    """Async counterpart of :class:`RemoteSigner` backed by ``httpx.AsyncClient``."""
+
+    def __init__(
+        self,
+        server_url: str,
+        api_key: str | None = None,
+        *,
+        timeout: float = 5.0,
+    ):
+        self._url = server_url.rstrip("/")
+        self._api_key = api_key
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["X-API-Key"] = api_key
+        self._client = httpx.AsyncClient(timeout=timeout, headers=headers)
+
+    async def sign(
+        self,
+        *,
+        query_string: str = "",
+        body: bytes | None = None,
+        cookie_string: str = "",
+        path: str = "/",
+        method: str = "GET",
+        full_sign: bool = True,
+        skip_app_id: bool = False,
+        device_id: str = "",
+        install_id: str = "",
+        device_type: str = "",
+        device_brand: str = "",
+        device_platform: str = "",
+        os_version: str = "",
+        channel: str = "App Store",
+        app_version: str = "",
+        version_code: str = "",
+        manifest_version_code: str = "",
+        device_token: str = "",
+        dtoken_sign: str = "",
+        token: str = "",
+        ts_sign: str = "",
+    ) -> tuple[dict[str, str], int]:
+        payload = {
+            "query_string": query_string,
+            "body_b64": base64.b64encode(body).decode() if body else None,
+            "cookie_string": cookie_string,
+            "path": path,
+            "method": method,
+            "full_sign": full_sign,
+            "skip_app_id": skip_app_id,
+            "device_id": device_id,
+            "install_id": install_id,
+            "device_type": device_type,
+            "device_brand": device_brand,
+            "channel": channel,
+            "app_version": app_version,
+            "version_code": version_code,
+            "manifest_version_code": manifest_version_code,
+            "device_token": device_token,
+            "dtoken_sign": dtoken_sign,
+            "token": token,
+            "ts_sign": ts_sign,
+        }
+        if device_platform:
+            payload["device_platform"] = device_platform
+        if os_version:
+            payload["os_version"] = os_version
+        resp = await self._client.post(f"{self._url}/v1/sign", json=payload)
+        _handle_error(resp)
+        data = resp.json()
+        return data["headers"], data["ts"]
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.aclose()

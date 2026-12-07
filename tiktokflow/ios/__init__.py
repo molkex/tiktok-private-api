@@ -8,5 +8,7 @@ Chrome's for the write-bypass path."""
 from .device import IOSDevice
 from .transport import IOSTransport
 from .client import IOSClient
+from .async_transport import AsyncIOSTransport
+from .async_client import AsyncIOSClient
 
-__all__ = ["IOSDevice", "IOSTransport", "IOSClient"]
+__all__ = ["IOSDevice", "IOSTransport", "IOSClient", "AsyncIOSTransport", "AsyncIOSClient"]

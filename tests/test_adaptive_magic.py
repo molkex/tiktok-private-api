@@ -556,6 +556,104 @@ class TestAdaptiveMagic(unittest.TestCase):
         self.assertEqual(blank_c.device.region, "")
         self.assertIn("missing_region", [i.code for i in audit_device(blank_c.device)])
 
+    def test_parallel_upload_photo_preserves_order_and_async_ios_client(self):
+        import asyncio
+        import json
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+        from tiktokflow.android.upload import UploadAPI
+        from tiktokflow.ios import AsyncIOSClient
+
+        # 1. Parallel upload_photo preserves input order even with staggered latencies
+        with tempfile.TemporaryDirectory() as td:
+            files = []
+            for idx in range(4):
+                p = Path(td) / f"img_{idx}.jpg"
+                p.write_bytes(f"img-{idx}".encode())
+                files.append(str(p))
+
+            posted = {}
+
+            class _FakeTransport:
+                device = IOSDevice(region="UA", app_version="48.0.0", build_number="480032")
+                base_url = "https://api32-core-alisg.tiktokv.com"
+
+                def get(self, path, **kw):
+                    return {"photo_upload_config": {"authorization2": {"space_name": "test"}}}
+
+                def post(self, path, **kw):
+                    posted["path"] = path
+                    posted["data"] = kw.get("data")
+                    posted["write"] = kw.get("write")
+                    return {"status_code": 0}
+
+            api = UploadAPI(_FakeTransport())
+
+            def _fake_vod(data, auth2, **kw):
+                idx = int(data.decode().split("-")[1])
+                time.sleep(0.03 * (3 - idx))  # reverse completion order
+                return f"tos-uri-{idx}", {"ImageWidth": 1080, "ImageHeight": 1920}
+
+            with patch.object(api, "_vod_upload_file", side_effect=_fake_vod):
+                res = api.upload_photo(files, title="test", max_workers=4)
+
+            self.assertEqual(res["status_code"], 0)
+            self.assertTrue(posted["write"])
+            ipc = json.loads(posted["data"]["image_post_content"])
+            self.assertEqual([img["uri"] for img in ipc["images"]], [f"tos-uri-{i}" for i in range(4)])
+
+        # 2. AsyncIOSClient hydrates from SessionBundle, deduplicates headers, and signs asynchronously
+        class _FakeAsyncSigner:
+            async def sign(self, **kw):
+                self.last_kw = kw
+                return {"X-Gorgon": "g1", "x-ss-req-ticket": "999"}, 1700000000
+
+        class _FakeAsyncSession:
+            def __init__(self):
+                self.calls = []
+
+            async def request(self, method, url, headers=None, content=None, timeout=None):
+                self.calls.append((method, url, headers))
+                return SimpleNamespace(
+                    status_code=200,
+                    content=b'{"status_code":0,"aweme_list":[{"aweme_id":"1"}]}',
+                    headers={"content-type": "application/json"},
+                )
+
+            async def close(self):
+                pass
+
+        async def _run_async():
+            signer = _FakeAsyncSigner()
+            fake_sess = _FakeAsyncSession()
+            session = {
+                "platform": "ios",
+                "device_id": "7716540429004539410",
+                "install_id": "7716541037158450952",
+                "app_version": "48.0.0",
+                "build_number": "480032",
+                "region": "UA",
+                "store_idc": "alisg",
+                "cookies": {"store-country-code": "ua", "store-idc": "alisg"},
+            }
+            async with AsyncIOSClient.from_session(session, signer=signer) as client:
+                client.transport._cffi_sessions[None] = fake_sess
+                r1, r2 = await asyncio.gather(
+                    client.feed.for_you(count=3),
+                    client.feed.for_you(count=3),
+                )
+                self.assertEqual(r1["status_code"], 0)
+                self.assertEqual(r2["status_code"], 0)
+                self.assertEqual(len(fake_sess.calls), 2)
+                self.assertEqual(signer.last_kw["device_platform"], "iphone")
+                hdrs = fake_sess.calls[0][2]
+                lower_keys = [k.lower() for k in hdrs.keys()]
+                self.assertEqual(len(lower_keys), len(set(lower_keys)))
+
+        asyncio.run(_run_async())
+
 
 if __name__ == "__main__":
     unittest.main()

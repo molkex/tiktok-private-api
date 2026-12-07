@@ -15,6 +15,7 @@ import json
 import os
 import uuid
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Iterable
 from urllib.parse import quote, urlparse
@@ -167,6 +168,7 @@ class UploadAPI:
         privacy: int = 0,
         cover_index: int = 0,
         disable_comment: bool = False,
+        max_workers: int = 4,
     ) -> dict[str, Any]:
         """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes ->
         ImageX CommitImageUpload per image, then POST /aweme/v1/create/photo/.
@@ -185,8 +187,7 @@ class UploadAPI:
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing photo_upload_config.authorization2: {creds}")
 
-        image_items: list[dict[str, Any]] = []
-        for p in paths:
+        def _upload_one(p: str) -> dict[str, Any]:
             with open(p, "rb") as f:
                 data = f.read()
             ref, meta = self._vod_upload_file(
@@ -195,13 +196,20 @@ class UploadAPI:
             )
             w = int(meta.get("ImageWidth") or meta.get("Width") or 1080)
             h = int(meta.get("ImageHeight") or meta.get("Height") or 1920)
-            image_items.append({
+            return {
                 "height_px": h,
                 "width_px": w,
                 "alternate_text": "",
                 "uri": ref,
                 "subscription_info": {"is_preview": False},
-            })
+            }
+
+        workers = max(1, min(int(max_workers or 1), len(paths)))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                image_items = list(pool.map(_upload_one, paths))
+        else:
+            image_items = [_upload_one(p) for p in paths]
 
         cover_idx = min(max(int(cover_index), 0), len(image_items) - 1)
         cover_item = dict(image_items[cover_idx])
