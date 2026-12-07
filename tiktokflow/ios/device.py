@@ -18,19 +18,16 @@ import uuid
 from dataclasses import dataclass, asdict
 from typing import Any
 
-from ..android.device import (
+from ..core.constants import (
+    API_BASE,
+    API_HOST,
+    DEVICE_REGISTER_URL,
+    SEARCH_BASE,
+    SEARCH_HOST,
     TIKTOK_AID,
     TIKTOK_APP_NAME,
-    TIKTOK_APP_VERSION,
-    TIKTOK_VERSION_CODE,
-    TIKTOK_MANIFEST_VERSION_CODE,
-    API_HOST,
-    API_BASE,
-    YCRU_HOST,
     YCRU_BASE,
-    SEARCH_HOST,
-    SEARCH_BASE,
-    DEVICE_REGISTER_URL,
+    YCRU_HOST,
 )
 from ..core.region import resolve_region
 from ..core.session import merge_raw_cookies
@@ -71,8 +68,8 @@ class IOSDevice:
     os_version: str = ""
     os_api: str = "18"  # iOS API tier
     app_version: str = IOS_APP_VERSION
-    version_code: str = IOS_APP_VERSION
-    build_number: str = IOS_BUILD_NUMBER
+    version_code: str = ""
+    build_number: str = ""
     manifest_version_code: str = ""
     channel: str = TIKTOK_CHANNEL
     resolution: str = ""
@@ -141,6 +138,11 @@ class IOSDevice:
             self.clientudid = str(uuid.uuid4()).upper()
         if not self.idfv:
             self.idfv = str(uuid.uuid4()).upper()
+        build = get_ios_build(self.app_version)
+        if not self.version_code:
+            self.version_code = self.app_version
+        if not self.build_number:
+            self.build_number = build.build_number
         if not self.manifest_version_code:
             self.manifest_version_code = self.build_number or IOS_BUILD_NUMBER
         if not self.device_type:

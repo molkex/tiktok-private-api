@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .async_endpoints import (
+from ..api.async_endpoints import (
     AsyncCommentAPI,
     AsyncDMAPI,
     AsyncFeedAPI,
@@ -27,9 +27,9 @@ from .async_endpoints import (
     AsyncUserAPI,
     AsyncVideoAPI,
 )
+from ..core.ratelimit import RateLimiter
 from .async_transport import AsyncAndroidTransport
 from .device import Device
-from .ratelimit import RateLimiter
 
 
 class AsyncAndroidClient:

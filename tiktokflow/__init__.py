@@ -25,7 +25,6 @@ from .core import (
     resolve_region,
 )
 from .errors import AuthError, InvalidRequest, RateLimitError, ServerError, TikTokError
-from .web import WebClient
 
 __version__ = "0.4.6"
 
@@ -68,6 +67,8 @@ def TikTokAPI(
     plat = (platform or "android").strip().lower()
 
     if plat == "web" or plat in _WEB_PLATFORM_VARIANTS:
+        from .web import WebClient
+
         variant = _WEB_PLATFORM_VARIANTS.get(plat, web_variant)
         client = WebClient(
             variant=variant,
@@ -95,7 +96,7 @@ def TikTokAPI(
             "'web', 'web_desktop', 'web_ios', or 'web_android'"
         )
 
-    from .android.remote_signer import RemoteSigner
+    from .transport.signer import RemoteSigner
 
     resolved_server = (
         signing_server
@@ -348,3 +349,11 @@ __all__ = [
     "detect_connected_device",
     "detect_geo_from_proxy",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "WebClient":
+        from .web import WebClient
+
+        return WebClient
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

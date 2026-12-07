@@ -12,24 +12,24 @@ import uuid
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
+from ..core.constants import (
+    API_BASE,
+    API_HOST,
+    DEVICE_REGISTER_URL,
+    SEARCH_BASE,
+    SEARCH_HOST,
+    TIKTOK_AID,
+    TIKTOK_APP_NAME,
+    YCRU_BASE,
+    YCRU_HOST,
+)
 from ..core.region import resolve_region
 from ..core.session import merge_raw_cookies
 
-TIKTOK_AID = "1233"
-TIKTOK_APP_NAME = "musical_ly"
 TIKTOK_APP_VERSION = "46.7.3"
 TIKTOK_VERSION_CODE = "460703"
 TIKTOK_MANIFEST_VERSION_CODE = "2024607030"
 TIKTOK_CHANNEL = "googleplay"
-
-API_HOST = "api16-normal-c-useast2a.tiktokv.com"
-API_BASE = f"https://{API_HOST}"
-YCRU_HOST = "api16-normal-ycru.tiktokv.com"
-YCRU_BASE = f"https://{YCRU_HOST}"
-SEARCH_HOST = "search.tiktokv.com"
-SEARCH_BASE = f"https://{SEARCH_HOST}"
-
-DEVICE_REGISTER_URL = "https://log.snssdk.com/service/2/device_register/"
 
 DEVICE_PROFILES: dict[str, dict] = {
     "SM-S928B":  {"brand": "samsung", "res": "1440x3120", "dpi": 510},

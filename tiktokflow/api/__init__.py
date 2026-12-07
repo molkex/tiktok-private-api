@@ -1,0 +1,58 @@
+"""Shared mobile API endpoint modules (transport-agnostic for Android & iOS)."""
+from __future__ import annotations
+
+from .async_endpoints import (
+    AsyncCommentAPI,
+    AsyncDMAPI,
+    AsyncFeedAPI,
+    AsyncLiveAPI,
+    AsyncMusicAPI,
+    AsyncNoticeAPI,
+    AsyncPassportAPI,
+    AsyncSearchAPI,
+    AsyncSocialAPI,
+    AsyncUploadAPI,
+    AsyncUserAPI,
+    AsyncVideoAPI,
+)
+from .comment import CommentAPI
+from .dm import DMAPI
+from .effect import EffectAPI
+from .feed import FeedAPI
+from .live import LiveAPI
+from .music import MusicAPI
+from .notice import NoticeAPI
+from .passport import PassportAPI
+from .search import SearchAPI
+from .social import SocialAPI
+from .upload import UploadAPI
+from .user import UserAPI
+from .video import VideoAPI
+
+__all__ = [
+    "FeedAPI",
+    "UserAPI",
+    "VideoAPI",
+    "UploadAPI",
+    "SearchAPI",
+    "CommentAPI",
+    "SocialAPI",
+    "MusicAPI",
+    "NoticeAPI",
+    "PassportAPI",
+    "LiveAPI",
+    "DMAPI",
+    "EffectAPI",
+    "AsyncFeedAPI",
+    "AsyncUserAPI",
+    "AsyncVideoAPI",
+    "AsyncUploadAPI",
+    "AsyncSearchAPI",
+    "AsyncCommentAPI",
+    "AsyncSocialAPI",
+    "AsyncMusicAPI",
+    "AsyncNoticeAPI",
+    "AsyncPassportAPI",
+    "AsyncLiveAPI",
+    "AsyncDMAPI",
+]

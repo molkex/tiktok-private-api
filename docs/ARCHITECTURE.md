@@ -8,18 +8,28 @@
 tiktokflow/
 ├── __init__.py          # TikTokAPI() unified factory (android / ios / web / strict_audit)
 ├── core/
-│   ├── region.py        # Single source of truth: RegionProfile, REGION_TABLE, IDC_BASE_URLS
-│   ├── session.py       # SessionBundle: normalizes dict / JSON / .env / raw cookies -> device
+│   ├── constants.py     # Shared mobile constants (TIKTOK_AID, API_BASE, SEARCH_BASE, DEVICE_REGISTER_URL)
+│   ├── region.py        # Single source of truth: RegionProfile, REGION_TABLE, DEFAULT_CARRIERS, IDC_BASE_URLS
+│   ├── geo.py           # detect_geo_from_proxy(), match_carrier_from_isp() (live IP -> geo + carrier/mcc_mnc)
+│   ├── hardware.py      # detect_connected_ios(), detect_connected_android()
+│   ├── session.py       # SessionBundle: normalizes dict / JSON / .env / raw cookies -> device (+ guard_priv_d)
 │   ├── capabilities.py  # CapabilityMatrix: (PlatformKind, action) -> ExecutionMode
-│   └── audit.py         # audit_device(), audit_web_headers() — zero-leak fingerprint linter
+│   ├── audit.py         # audit_device(), audit_web_headers() — zero-leak fingerprint linter
+│   ├── ratelimit.py     # Token-bucket RateLimiter (OS-agnostic)
+│   ├── proto_decode.py  # Response protobuf decoders (OS-agnostic)
+│   └── crypto/          # ProtoBuf wire encoder
 ├── profiles/
-│   ├── ios.py           # Versioned IOSBuild profiles (47.1.0, 47.9.0, 46.7.3) + hardware
+│   ├── ios.py           # Versioned IOSBuild profiles (48.0.0 / 480032, 47.1.0, 47.9.0, 46.7.3) + hardware
 │   ├── android.py       # Versioned AndroidBuild profiles (46.7.3)
 │   └── web.py           # 3 WebProfile variants: desktop, mobile_ios, mobile_android
-├── web/
-│   └── client.py        # WebClient for desktop / mobile_ios / mobile_android
-├── ios/                 # IOSDevice, IOSTransport, IOSClient (pure iOS fingerprint + IDC routing)
-└── android/             # Device, AndroidTransport, AndroidClient, UploadAPI, domain APIs
+├── transport/
+│   ├── base.py          # MobileTransport (HTTP/2, curl_cffi write bypass, IDC routing, header dedup)
+│   ├── async_base.py    # AsyncMobileTransport
+│   └── signer.py        # RemoteSigner, AsyncRemoteSigner
+├── api/                 # 13 shared transport-agnostic endpoint APIs + async_endpoints.py
+├── ios/                 # Pure iOS: IOSDevice, IOSTransport, IOSClient, AsyncIOSTransport, AsyncIOSClient (no android/web imports)
+├── android/             # Pure Android: Device, AndroidTransport, AndroidClient, AsyncAndroid*, register.py, fleet.py + compat shims
+└── web/                 # Pure Web: WebClient (desktop / mobile_ios / mobile_android) + scraper.py (no ios/android imports)
 ```
 
 ## Core Invariants

@@ -1,29 +1,28 @@
 """High-level iOS SDK client: one object, all APIs.
 
-Mirrors tiktokflow/android/client.py. Uses IOSDevice + IOSTransport but
-otherwise reuses every Android API module (feed, user, video, upload,
-search, comment, social, music, notice, passport, live, dm) as-is — they
-only talk to the transport's request()/get()/post(), which is
-transport-agnostic."""
+Uses :class:`IOSDevice` + :class:`IOSTransport` paired with the shared
+transport-agnostic endpoint modules in :mod:`tiktokflow.api`."""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from ..android.ratelimit import RateLimiter
-from ..android.feed import FeedAPI
-from ..android.user import UserAPI
-from ..android.video import VideoAPI
-from ..android.upload import UploadAPI
-from ..android.search import SearchAPI
-from ..android.comment import CommentAPI
-from ..android.social import SocialAPI
-from ..android.music import MusicAPI
-from ..android.notice import NoticeAPI
-from ..android.passport import PassportAPI
-from ..android.live import LiveAPI
-from ..android.dm import DMAPI
-from ..android.effect import EffectAPI
+from ..api import (
+    CommentAPI,
+    DMAPI,
+    EffectAPI,
+    FeedAPI,
+    LiveAPI,
+    MusicAPI,
+    NoticeAPI,
+    PassportAPI,
+    SearchAPI,
+    SocialAPI,
+    UploadAPI,
+    UserAPI,
+    VideoAPI,
+)
+from ..core.ratelimit import RateLimiter
 from .device import IOSDevice
 from .transport import IOSTransport
 

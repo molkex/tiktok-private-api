@@ -8,8 +8,11 @@ import random
 from typing import Any, Mapping
 from urllib.parse import urlencode, urlparse
 
-from ..android.ratelimit import RateLimiter
-from ..android.transport import (
+from ..core.ratelimit import RateLimiter
+from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
+from ..errors import RateLimitError, ServerError, TikTokError
+from ..profiles.ios import get_ios_build
+from ..transport.base import (
     DEFAULT_TIMEOUT,
     MAX_RETRIES,
     WRITE_MAX_RETRIES,
@@ -18,9 +21,6 @@ from ..android.transport import (
     _parse_aweme_envelope_raw,
     _parse_retry_after,
 )
-from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
-from ..errors import RateLimitError, ServerError, TikTokError
-from ..profiles.ios import get_ios_build
 from .device import API_BASE, IOSDevice
 
 

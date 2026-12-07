@@ -1,2 +1,12 @@
 __pycache__/
-*.pyc
+*.py[cod]
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+.env
+.env.*
+*.secrets.env*
+*session*.json

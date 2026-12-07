@@ -4,7 +4,7 @@ from __future__ import annotations
 import itertools
 from typing import Any
 
-from ..android.web_scraper import _extract_universal, _web_item_to_aweme
+from .scraper import _extract_universal, _web_item_to_aweme
 from ..core import geo as _geo
 from ..core.audit import AuditIssue, audit_web_headers
 from ..core.region import RegionProfile, resolve_region

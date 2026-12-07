@@ -26,12 +26,12 @@ from urllib.parse import urlencode
 
 import httpx
 
-from .device import (
-    Device,
+from ..core.constants import (
     DEVICE_REGISTER_URL,
     TIKTOK_AID,
     TIKTOK_APP_NAME,
 )
+from .device import Device
 
 TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
 _SIG_HASH = "aea615ab910015038f73c47e45d21466"

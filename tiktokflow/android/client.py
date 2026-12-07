@@ -9,21 +9,23 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ..api import (
+    CommentAPI,
+    DMAPI,
+    FeedAPI,
+    LiveAPI,
+    MusicAPI,
+    NoticeAPI,
+    PassportAPI,
+    SearchAPI,
+    SocialAPI,
+    UploadAPI,
+    UserAPI,
+    VideoAPI,
+)
+from ..core.ratelimit import RateLimiter
 from .device import Device
-from .ratelimit import RateLimiter
 from .transport import AndroidTransport
-from .feed import FeedAPI
-from .user import UserAPI
-from .video import VideoAPI
-from .upload import UploadAPI
-from .search import SearchAPI
-from .comment import CommentAPI
-from .social import SocialAPI
-from .music import MusicAPI
-from .notice import NoticeAPI
-from .passport import PassportAPI
-from .live import LiveAPI
-from .dm import DMAPI
 
 
 class AndroidClient:
