@@ -7,12 +7,58 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..errors import InvalidRequest
 from ..transport.base import MobileTransport
 
 
 class SocialAPI:
-    def __init__(self, transport: MobileTransport):
+    def __init__(
+        self,
+        transport: MobileTransport,
+        *,
+        oracle: Any | None = None,
+        oracle_account: str = "",
+    ):
         self._t = transport
+        self._oracle = oracle
+        self._oracle_account = oracle_account
+
+    def _should_use_oracle(self, via_oracle: bool | None) -> bool:
+        if via_oracle is True:
+            if self._oracle is None:
+                raise InvalidRequest(
+                    "via_oracle=True requested, but no HybridOracleClient is configured on this client"
+                )
+            return True
+        if via_oracle is False:
+            return False
+        return self._oracle is not None
+
+    def _run_oracle(
+        self,
+        action: str,
+        target: str,
+        *,
+        account_uid: str = "",
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        acct = str(account_uid or self._oracle_account or "default")
+        res = self._oracle.execute(
+            acct,
+            action,
+            str(target),
+            wait=wait,
+            timeout=timeout,
+        )
+        return {
+            "ok": bool(res.ok),
+            "status_code": 0 if res.ok else -1,
+            "via": "hybrid_oracle",
+            "job_id": res.job_id,
+            "status": res.status,
+            "result": dict(res.result),
+        }
 
     def follow(
         self,
@@ -24,11 +70,26 @@ class SocialAPI:
         from_page: int = 19,
         from_pre: int = 50,
         raw: bool = False,
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        username: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
     ) -> dict[str, Any]:
         """/aweme/v1/commit/follow/user/
         action: 1 = follow, 0 = unfollow."""
         if str(user_id) == "6971822573634978822":
             raise ValueError("Inviolable constraint: cannot modify relationship with @cnn (uid 6971822573634978822)")
+        if self._should_use_oracle(via_oracle):
+            oracle_action = "follow" if int(action) == 1 else "unfollow"
+            target = (username or str(user_id)).lstrip("@")
+            return self._run_oracle(
+                oracle_action,
+                target,
+                account_uid=account_uid,
+                wait=oracle_wait,
+                timeout=oracle_timeout,
+            )
         import time
         from urllib.parse import urlencode
 
@@ -56,21 +117,75 @@ class SocialAPI:
             raw=raw,
         )
 
-    def unfollow(self, user_id: str, *, sec_user_id: str = "", raw: bool = False) -> dict[str, Any]:
+    def unfollow(
+        self,
+        user_id: str,
+        *,
+        sec_user_id: str = "",
+        raw: bool = False,
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        username: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
+    ) -> dict[str, Any]:
         if str(user_id) == "6971822573634978822":
             raise ValueError("Inviolable constraint: cannot modify relationship with @cnn (uid 6971822573634978822)")
-        return self.follow(user_id, action=0, sec_user_id=sec_user_id, raw=raw)
+        return self.follow(
+            user_id,
+            action=0,
+            sec_user_id=sec_user_id,
+            raw=raw,
+            via_oracle=via_oracle,
+            account_uid=account_uid,
+            username=username,
+            oracle_wait=oracle_wait,
+            oracle_timeout=oracle_timeout,
+        )
 
-    def like(self, aweme_id: str, *, action: int = 1) -> dict[str, Any]:
+    def like(
+        self,
+        aweme_id: str,
+        *,
+        action: int = 1,
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
+    ) -> dict[str, Any]:
         """/aweme/v1/commit/item/digg/
         action: 1 = like, 0 = unlike."""
+        if self._should_use_oracle(via_oracle):
+            oracle_action = "like" if int(action) == 1 else "unlike"
+            return self._run_oracle(
+                oracle_action,
+                str(aweme_id),
+                account_uid=account_uid,
+                wait=oracle_wait,
+                timeout=oracle_timeout,
+            )
         return self._t.post("/aweme/v1/commit/item/digg/", params={
             "aweme_id": aweme_id,
             "type": action,
         }, write=True, full_sign=True)
 
-    def unlike(self, aweme_id: str) -> dict[str, Any]:
-        return self.like(aweme_id, action=0)
+    def unlike(
+        self,
+        aweme_id: str,
+        *,
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        return self.like(
+            aweme_id,
+            action=0,
+            via_oracle=via_oracle,
+            account_uid=account_uid,
+            oracle_wait=oracle_wait,
+            oracle_timeout=oracle_timeout,
+        )
 
     def dislike(self, aweme_id: str) -> dict[str, Any]:
         """/aweme/v1/commit/dislike/item/ — not interested."""

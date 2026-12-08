@@ -4,6 +4,8 @@ from __future__ import annotations
 import unittest
 from unittest.mock import MagicMock
 
+from tiktokflow import TikTokAPI
+from tiktokflow.api.social import SocialAPI
 from tiktokflow.core import CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
 from tiktokflow.errors import AuthError, InvalidRequest
 
@@ -39,7 +41,7 @@ class TestHybridOracleClient(unittest.TestCase):
         self.assertEqual(sent["auth"]["api_key"], "secret_123")
         client.close()
 
-    def test_wait_polls_until_done_and_execute_returns_result(self) -> None:
+    def test_wait_polls_claimed_until_done_and_execute_returns_result(self) -> None:
         with HybridOracleClient("http://127.0.0.1:8920") as client:
             client._client = MagicMock()
             client._client.post.return_value = self._mock_resp(
@@ -47,6 +49,7 @@ class TestHybridOracleClient(unittest.TestCase):
             )
             client._client.get.side_effect = [
                 self._mock_resp(200, {"job_id": 7, "status": "pending", "result": {}}),
+                self._mock_resp(200, {"job_id": 7, "status": "claimed", "result": {}}),
                 self._mock_resp(200, {"job_id": 7, "status": "done", "result": {"ok": True, "state": "liked"}}),
             ]
             res = client.execute("pixel4", "like", "123456", wait=True, poll_interval=0.01)
@@ -65,6 +68,69 @@ class TestHybridOracleClient(unittest.TestCase):
         client._client.get.return_value = self._mock_resp(404, {"detail": "Job not found"})
         with self.assertRaises(InvalidRequest):
             client.status(999)
+        client.close()
+
+
+class TestSocialAPIOracleRouting(unittest.TestCase):
+    def test_pure_http_when_oracle_not_configured(self) -> None:
+        transport = MagicMock()
+        transport.post.return_value = {"status_code": 0, "is_digg": 1}
+        social = SocialAPI(transport)
+
+        res = social.like("7053101596753825025")
+        self.assertEqual(res["status_code"], 0)
+        transport.post.assert_called_once()
+
+        with self.assertRaises(InvalidRequest):
+            social.like("7053101596753825025", via_oracle=True)
+
+    def test_oracle_routing_auto_and_bypass(self) -> None:
+        transport = MagicMock()
+        transport.post.return_value = {"status_code": 0, "is_digg": 1}
+        oracle = MagicMock()
+        oracle.execute.return_value = OracleJobResult(
+            job_id=99, status="done", result={"ok": True, "state": "liked"}
+        )
+        social = SocialAPI(transport, oracle=oracle, oracle_account="pixel4")
+
+        res = social.like("7053101596753825025")
+        self.assertEqual(res["via"], "hybrid_oracle")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["job_id"], 99)
+        oracle.execute.assert_called_once_with(
+            "pixel4", "like", "7053101596753825025", wait=True, timeout=60.0
+        )
+        transport.post.assert_not_called()
+
+        # Bypass oracle back to pure HTTP
+        http_res = social.like("7053101596753825025", via_oracle=False)
+        self.assertEqual(http_res["is_digg"], 1)
+        transport.post.assert_called_once()
+
+        # Inviolable @cnn guard still runs BEFORE oracle routing
+        with self.assertRaises(ValueError):
+            social.follow("6971822573634978822", username="cnn")
+        self.assertEqual(oracle.execute.call_count, 1)
+
+        # Follow/unfollow resolve username cleanly for oracle
+        social.follow("12345", username="@example_user")
+        oracle.execute.assert_called_with(
+            "pixel4", "follow", "example_user", wait=True, timeout=60.0
+        )
+
+    def test_tiktok_api_factory_wires_oracle(self) -> None:
+        client = TikTokAPI(
+            api_key="test_key",
+            platform="ios",
+            region="US",
+            oracle="http://127.0.0.1:8920",
+            oracle_api_key="ok_123",
+            oracle_account="pixel4",
+        )
+        self.assertIsInstance(client.oracle, HybridOracleClient)
+        self.assertIs(client.social._oracle, client.oracle)
+        self.assertEqual(client.social._oracle_account, "pixel4")
+        client.oracle.close()
         client.close()
 
 

@@ -52,6 +52,8 @@ class IOSClient:
         proxies: list[str] | None = None,
         proxy_rotate: str = "round_robin",
         signer: Any | None = None,
+        oracle: Any | None = None,
+        oracle_account: str = "",
     ):
         kwargs: dict[str, Any] = {"device": device, "timeout": timeout, "max_retries": max_retries, "full_sign": full_sign}
         self._signer = signer
@@ -78,7 +80,8 @@ class IOSClient:
         self.upload = UploadAPI(self.transport)
         self.search = SearchAPI(self.transport)
         self.comment = CommentAPI(self.transport)
-        self.social = SocialAPI(self.transport)
+        self.social = SocialAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
+        self.oracle = oracle
         self.music = MusicAPI(self.transport)
         self.notice = NoticeAPI(self.transport)
         self.passport = PassportAPI(self.transport)

@@ -11,6 +11,8 @@ from .core import (
     ExecutionMode,
     GeoProbeResult,
     HardwareInfo,
+    HybridOracleClient,
+    OracleJobResult,
     PlatformKind,
     SessionBundle,
     apply_hardware_to_device,
@@ -62,6 +64,9 @@ def TikTokAPI(
     locale: str | None = None,
     timezone: str | None = None,
     user_agent: str | None = None,
+    oracle: Any | None = None,
+    oracle_api_key: str = "",
+    oracle_account: str = "",
 ):
     """Create a TikTok API client for Android, iOS, or Web (desktop/mobile_ios/mobile_android)."""
     plat = (platform or "android").strip().lower()
@@ -127,6 +132,12 @@ def TikTokAPI(
     detected_hw: HardwareInfo | None = None
     if auto_device and not device_provided and not device_model and not (bundle and bundle.device_type):
         detected_hw = _hardware.detect_connected_device(plat)
+
+    resolved_oracle = (
+        HybridOracleClient(oracle, api_key=oracle_api_key)
+        if isinstance(oracle, str) and oracle.strip()
+        else oracle
+    )
 
     if plat == "ios":
         from .ios.client import IOSClient
@@ -200,6 +211,8 @@ def TikTokAPI(
             proxy_rotate=proxy_rotate,
             rate_limit=rate_limit,
             timeout=timeout,
+            oracle=resolved_oracle,
+            oracle_account=oracle_account,
         )
     else:
         from .android.client import AndroidClient
@@ -285,6 +298,8 @@ def TikTokAPI(
             proxy_rotate=proxy_rotate,
             rate_limit=rate_limit,
             timeout=timeout,
+            oracle=resolved_oracle,
+            oracle_account=oracle_account,
         )
 
     if language and language.strip():
@@ -335,7 +350,9 @@ __all__ = [
     "ExecutionMode",
     "GeoProbeResult",
     "HardwareInfo",
+    "HybridOracleClient",
     "InvalidRequest",
+    "OracleJobResult",
     "PlatformKind",
     "RateLimitError",
     "SIGNING_SERVER_ENV",
