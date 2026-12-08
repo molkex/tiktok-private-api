@@ -50,6 +50,7 @@ class TestHybridOracleClient(unittest.TestCase):
             client._client.get.side_effect = [
                 self._mock_resp(200, {"job_id": 7, "status": "pending", "result": {}}),
                 self._mock_resp(200, {"job_id": 7, "status": "claimed", "result": {}}),
+                self._mock_resp(200, {"job_id": 7, "status": "executing", "result": {}}),
                 self._mock_resp(200, {"job_id": 7, "status": "done", "result": {"ok": True, "state": "liked"}}),
             ]
             res = client.execute("pixel4", "like", "123456", wait=True, poll_interval=0.01)

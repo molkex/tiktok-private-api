@@ -101,7 +101,7 @@ class HybridOracleClient:
     ) -> OracleJobResult:
         deadline = time.monotonic() + timeout
         last = self.status(job_id)
-        while last.status in ("pending", "queued", "claimed", "running"):
+        while last.status in ("pending", "queued", "claimed", "executing", "running"):
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Hybrid oracle job {job_id} timed out (status={last.status})")
             time.sleep(poll_interval)
