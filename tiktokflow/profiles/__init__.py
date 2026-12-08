@@ -23,7 +23,16 @@ from .ios import (
     get_ios_build,
     resolve_iphone_hardware,
 )
-from .web import WEB_PROFILES, WebProfile, get_web_profile
+from .web import (
+    WEB_PROFILES,
+    WebDeviceContext,
+    WebGPUInfo,
+    WebMSSDKState,
+    WebNavigatorInfo,
+    WebProfile,
+    build_web_device,
+    get_web_profile,
+)
 
 __all__ = [
     "ANDROID_APP_VERSION",
@@ -40,9 +49,14 @@ __all__ = [
     "IPHONE_MODELS",
     "OS_VERSIONS",
     "WEB_PROFILES",
+    "WebDeviceContext",
+    "WebGPUInfo",
+    "WebMSSDKState",
+    "WebNavigatorInfo",
     "WebProfile",
     "build_android_telemetry",
     "build_ios_telemetry",
+    "build_web_device",
     "get_android_build",
     "get_ios_build",
     "get_web_profile",
