@@ -23,6 +23,7 @@ from .region import (
 )
 from .session import SessionBundle, merge_raw_cookies
 from .telemetry import (
+    DomainSelection,
     HardwareProfile,
     MSSDKState,
     NetworkProfile,
@@ -33,6 +34,7 @@ from .telemetry import (
 __all__ = [
     "AuditIssue",
     "CapabilityMatrix",
+    "DomainSelection",
     "ExecutionMode",
     "GeoProbeResult",
     "HardwareInfo",

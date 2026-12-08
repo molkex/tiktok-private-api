@@ -66,6 +66,8 @@ class RemoteSigner:
         ts_sign: str = "",
         guard_priv_d: str = "",
         mssdk: dict | None = None,
+        record: dict | None = None,
+        hw_model: str = "",
         sign_count: int = 0,
     ) -> tuple[dict[str, str], int]:
         """Request signed headers from the signing server.
@@ -101,6 +103,10 @@ class RemoteSigner:
             payload["guard_priv_d"] = guard_priv_d
         if mssdk:
             payload["mssdk"] = mssdk
+        if record:
+            payload["record"] = record
+        if hw_model:
+            payload["hw_model"] = hw_model
         if sign_count > 0:
             payload["sign_count"] = sign_count
         resp = self._client.post(f"{self._url}/v1/sign", json=payload)
@@ -185,6 +191,8 @@ class AsyncRemoteSigner:
         ts_sign: str = "",
         guard_priv_d: str = "",
         mssdk: dict | None = None,
+        record: dict | None = None,
+        hw_model: str = "",
         sign_count: int = 0,
     ) -> tuple[dict[str, str], int]:
         payload = {
@@ -216,6 +224,10 @@ class AsyncRemoteSigner:
             payload["guard_priv_d"] = guard_priv_d
         if mssdk:
             payload["mssdk"] = mssdk
+        if record:
+            payload["record"] = record
+        if hw_model:
+            payload["hw_model"] = hw_model
         if sign_count > 0:
             payload["sign_count"] = sign_count
         resp = await self._client.post(f"{self._url}/v1/sign", json=payload)

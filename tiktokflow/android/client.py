@@ -14,6 +14,7 @@ from ..api import (
     DMAPI,
     FeedAPI,
     LiveAPI,
+    MSSDKAPI,
     MusicAPI,
     NoticeAPI,
     PassportAPI,
@@ -96,6 +97,7 @@ class AndroidClient:
         self.passport = PassportAPI(self.transport)
         self.live = LiveAPI(self.transport)
         self.dm = DMAPI(self.transport)
+        self.mssdk = MSSDKAPI(self.transport)
 
     @property
     def is_authenticated(self) -> bool:

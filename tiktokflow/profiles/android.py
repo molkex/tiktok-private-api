@@ -25,11 +25,34 @@ class AndroidBuild:
     oec_cs_sdk_version: str
     bdturing_sdk_version: str
     impersonate: str = "chrome_android"
+    cronet_version: str = ""
+    ttnet_version: str = ""
+    quic_version: str = ""
+    mssdk_version: str = ""
+    passport_sdk_version: str = ""
+    h5_sdk_version: str = ""
+    release_build: str = ""
 
 
-ANDROID_APP_VERSION = "46.7.3"
+ANDROID_APP_VERSION = "47.4.3"
 
 ANDROID_BUILDS: dict[str, AndroidBuild] = {
+    "47.4.3": AndroidBuild(
+        app_version="47.4.3",
+        version_code="470403",
+        manifest_version_code="2024704030",
+        channel="googleplay",
+        oec_cs_sdk_version="v10.03.00-ov-android_V65",
+        bdturing_sdk_version="2.4.2.i18n",
+        impersonate="chrome_android",
+        cronet_version="eeeffe19_2026-08-31",
+        ttnet_version="4.2.243.64-tiktok",
+        quic_version="c3b23989_2026-06-25",
+        mssdk_version="v05.03.02-alpha.6-ov-android",
+        passport_sdk_version="6031790",
+        h5_sdk_version="2.33.8",
+        release_build="869be02_20261015",
+    ),
     "46.7.3": AndroidBuild(
         app_version="46.7.3",
         version_code="460703",
@@ -38,6 +61,13 @@ ANDROID_BUILDS: dict[str, AndroidBuild] = {
         oec_cs_sdk_version="v10.02.11-ov-android_V34",
         bdturing_sdk_version="2.4.2.i18n",
         impersonate="chrome_android",
+        cronet_version="b0471a77_2026-08-19",
+        ttnet_version="4.2.243.63-tiktok",
+        quic_version="c3b23989_2026-06-25",
+        mssdk_version="v05.02.09-alpha.6-ov-android",
+        passport_sdk_version="6031790",
+        h5_sdk_version="2.33.8",
+        release_build="970275b_20260903",
     ),
 }
 
@@ -184,6 +214,7 @@ def build_android_telemetry(
     resolution: str = "",
     dpi: int = 0,
     last_install_time: int = 0,
+    app_version: str | None = None,
 ) -> tuple[HardwareProfile, SystemProfile, NetworkProfile, MSSDKState, SessionRecord]:
     """Build coherent Android Hardware/System/Network telemetry, MSSDKState, and SessionRecord."""
     spec = ANDROID_HARDWARE_SPECS.get(device_type) or ANDROID_HARDWARE_SPECS["SM-S928B"]
@@ -256,9 +287,10 @@ def build_android_telemetry(
         carrier_region_v2=mcc_mnc[:3] if len(mcc_mnc) >= 3 else "",
     )
 
+    build_prof = get_android_build(app_version) if (not app_version or app_version in ANDROID_BUILDS) else ANDROID_BUILDS[ANDROID_APP_VERSION]
     mssdk = MSSDKState(
-        default_version="v04.04.00-ov-android",
-        version="v05.03.01-ov-android",
+        default_version="v04.04.00-alpha.6-ov-android",
+        version=build_prof.mssdk_version or "v05.03.02-alpha.6-ov-android",
         dynamic_version=4,
         mssdk_id=str(uuid.uuid4()),
     )
@@ -268,7 +300,7 @@ def build_android_telemetry(
 
 
 def get_android_build(version: str | None = None) -> AndroidBuild:
-    """Return the versioned AndroidBuild profile (defaults to 46.7.3)."""
+    """Return the versioned AndroidBuild profile (defaults to 47.4.3)."""
     if not version or version in ANDROID_BUILDS:
         return ANDROID_BUILDS[version or ANDROID_APP_VERSION]
     raise ValueError(f"Unknown Android build {version!r}; available: {sorted(ANDROID_BUILDS)}")

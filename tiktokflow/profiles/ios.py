@@ -27,6 +27,11 @@ class IOSBuild:
     passport_sdk_version: str
     pba_encode: str
     impersonate: str = "safari18_0_ios"
+    cronet_version: str = ""
+    ttnet_version: str = ""
+    mssdk_version: str = ""
+    h5_sdk_version: str = ""
+    release_build: str = ""
 
 
 IOS_APP_VERSION = "48.0.0"
@@ -43,6 +48,11 @@ IOS_BUILDS: dict[str, IOSBuild] = {
         passport_sdk_version="5.12.1",
         pba_encode="4020",
         impersonate="safari18_0_ios",
+        cronet_version="0a4e76a8_2026-11-10",
+        ttnet_version="4.2.243.30-tiktok",
+        mssdk_version="v05.03.03-alpha.1-ov-iOS",
+        h5_sdk_version="2.40.0",
+        release_build="ec632cf_20243030",
     ),
     "47.1.0": IOSBuild(
         app_version="47.1.0",
@@ -54,6 +64,11 @@ IOS_BUILDS: dict[str, IOSBuild] = {
         passport_sdk_version="5.12.1",
         pba_encode="4020",
         impersonate="safari18_0_ios",
+        cronet_version="b0471a77_2026-08-19",
+        ttnet_version="4.2.243.27-tiktok",
+        mssdk_version="v05.02.09-alpha.6-ov-iOS",
+        h5_sdk_version="2.40.0",
+        release_build="ec632cf_20243030",
     ),
     "47.9.0": IOSBuild(
         app_version="47.9.0",
@@ -65,6 +80,11 @@ IOS_BUILDS: dict[str, IOSBuild] = {
         passport_sdk_version="5.12.1",
         pba_encode="4020",
         impersonate="safari18_0_ios",
+        cronet_version="0a4e76a8_2026-11-10",
+        ttnet_version="4.2.243.30-tiktok",
+        mssdk_version="v05.03.03-alpha.1-ov-iOS",
+        h5_sdk_version="2.40.0",
+        release_build="ec632cf_20243030",
     ),
     "46.7.3": IOSBuild(
         app_version="46.7.3",
@@ -76,6 +96,11 @@ IOS_BUILDS: dict[str, IOSBuild] = {
         passport_sdk_version="5.12.1",
         pba_encode="0020",
         impersonate="safari18_0_ios",
+        cronet_version="3a9f3ddf_2026-06-25",
+        ttnet_version="4.2.243.24-tiktok",
+        mssdk_version="v05.02.09-alpha.6-ov-iOS",
+        h5_sdk_version="2.40.0",
+        release_build="ec632cf_20243030",
     ),
 }
 
@@ -324,6 +349,8 @@ def build_ios_telemetry(
     region: str = "",
     carrier: str = "",
     mcc_mnc: str = "",
+    *,
+    app_version: str | None = None,
 ) -> tuple[HardwareProfile, SystemProfile, NetworkProfile, MSSDKState, SessionRecord]:
     """Build coherent iOS Hardware/System/Network telemetry, MSSDKState, and SessionRecord."""
     res, dpi = resolve_iphone_hardware(device_type)
@@ -391,9 +418,10 @@ def build_ios_telemetry(
         carrier_region_v2=mcc_mnc[:3] if len(mcc_mnc) >= 3 else "",
     )
 
+    build_prof = get_ios_build(app_version)
     mssdk = MSSDKState(
         default_version="v04.04.00-alpha.6-ov-iOS",
-        version="v05.03.03-alpha.1-ov-iOS",
+        version=build_prof.mssdk_version or "v05.03.03-alpha.1-ov-iOS",
         dynamic_version=4,
         mssdk_id=str(uuid.uuid4()),
     )
@@ -420,4 +448,9 @@ def get_ios_build(version: str | None = None) -> IOSBuild:
         passport_sdk_version=default.passport_sdk_version,
         pba_encode=default.pba_encode,
         impersonate=default.impersonate,
+        cronet_version=default.cronet_version,
+        ttnet_version=default.ttnet_version,
+        mssdk_version=default.mssdk_version,
+        h5_sdk_version=default.h5_sdk_version,
+        release_build=default.release_build,
     )

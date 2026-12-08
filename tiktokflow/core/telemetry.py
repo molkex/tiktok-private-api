@@ -5,6 +5,8 @@ import time
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 
+from .region import resolve_domain_selection
+
 
 def _from_dict(cls: type, data: Any) -> Any:
     if isinstance(data, cls):
@@ -156,12 +158,50 @@ class SessionRecord:
         else:
             self.report_fail_count += 1
 
+    def bump_setting(self, n: int = 1) -> None:
+        self.setting_count += n
+
+    def to_sign_dict(self) -> dict[str, int]:
+        return {
+            "signCount": self.sign_count,
+            "reportCount": self.report_count,
+            "settingCount": self.setting_count,
+            "reportFailCount": self.report_fail_count,
+            "reportSuccessCount": self.report_success_count,
+            "actionIncremental": self.action_incremental,
+            "appLaunchTime": self.app_launch_time,
+            "appUsage": self.app_usage,
+        }
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: Any) -> "SessionRecord":
         return _from_dict(cls, data)
+
+
+@dataclass
+class DomainSelection:
+    """Regional service endpoints per IDC (normal, applog, mssdk, webcast, captcha)."""
+
+    normal: str = ""
+    applog: str = ""
+    mssdk: str = ""
+    webcast: str = ""
+    captcha: str = ""
+
+    def to_dict(self) -> dict[str, str]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "DomainSelection":
+        return _from_dict(cls, data)
+
+    @classmethod
+    def for_idc(cls, store_idc: str) -> "DomainSelection":
+        urls = resolve_domain_selection(store_idc)
+        return cls(**{k: v for k, v in urls.items() if k in cls.__dataclass_fields__})
 
 
 __all__ = [

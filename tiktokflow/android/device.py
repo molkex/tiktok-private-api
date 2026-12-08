@@ -26,17 +26,18 @@ from ..core.constants import (
 from ..core.region import resolve_region
 from ..core.session import merge_raw_cookies
 from ..core.telemetry import (
+    DomainSelection,
     HardwareProfile,
     MSSDKState,
     NetworkProfile,
     SessionRecord,
     SystemProfile,
 )
-from ..profiles.android import build_android_telemetry
+from ..profiles.android import ANDROID_BUILDS, build_android_telemetry, get_android_build
 
-TIKTOK_APP_VERSION = "46.7.3"
-TIKTOK_VERSION_CODE = "460703"
-TIKTOK_MANIFEST_VERSION_CODE = "2024607030"
+TIKTOK_APP_VERSION = "47.4.3"
+TIKTOK_VERSION_CODE = "470403"
+TIKTOK_MANIFEST_VERSION_CODE = "2024704030"
 TIKTOK_CHANNEL = "googleplay"
 
 DEVICE_PROFILES: dict[str, dict] = {
@@ -229,6 +230,7 @@ class Device:
     network_info: NetworkProfile | None = None
     mssdk: MSSDKState | None = None
     record: SessionRecord | None = None
+    domain_selection: DomainSelection | None = None
     _raw_cookies: str = ""
 
     def __post_init__(self):
@@ -311,6 +313,16 @@ class Device:
             self.mssdk = MSSDKState.from_dict(self.mssdk)
         if isinstance(self.record, dict):
             self.record = SessionRecord.from_dict(self.record)
+        if isinstance(self.domain_selection, dict):
+            self.domain_selection = DomainSelection.from_dict(self.domain_selection)
+        if self.app_version in ANDROID_BUILDS:
+            build = get_android_build(self.app_version)
+            if not self.version_code or (self.version_code == TIKTOK_VERSION_CODE and build.app_version != TIKTOK_APP_VERSION):
+                self.version_code = build.version_code
+            if not self.manifest_version_code or (self.manifest_version_code == TIKTOK_MANIFEST_VERSION_CODE and build.app_version != TIKTOK_APP_VERSION):
+                self.manifest_version_code = build.manifest_version_code
+        if self.domain_selection is None:
+            self.domain_selection = DomainSelection.for_idc(self.store_idc or reg_prof.default_idc)
         if any(x is None for x in (self.hardware_info, self.system_info, self.network_info, self.mssdk, self.record)):
             hw_p, sys_p, net_p, mssdk_p, rec_p = build_android_telemetry(
                 self.device_type,
@@ -324,6 +336,7 @@ class Device:
                 resolution=self.resolution,
                 dpi=self.dpi,
                 last_install_time=self.last_install_time,
+                app_version=self.app_version,
             )
             if self.hardware_info is None:
                 self.hardware_info = hw_p
@@ -618,6 +631,8 @@ class Device:
             kwargs["mssdk"] = MSSDKState.from_dict(kwargs["mssdk"])
         if isinstance(kwargs.get("record"), dict):
             kwargs["record"] = SessionRecord.from_dict(kwargs["record"])
+        if isinstance(kwargs.get("domain_selection"), dict):
+            kwargs["domain_selection"] = DomainSelection.from_dict(kwargs["domain_selection"])
         return cls(**kwargs)
 
     def save(self, path: str) -> None:

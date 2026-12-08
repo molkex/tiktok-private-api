@@ -20,6 +20,7 @@ from .dm import DMAPI
 from .effect import EffectAPI
 from .feed import FeedAPI
 from .live import LiveAPI
+from .mssdk import AsyncMSSDKAPI, MSSDKAPI
 from .music import MusicAPI
 from .notice import NoticeAPI
 from .passport import PassportAPI
@@ -40,6 +41,7 @@ __all__ = [
     "MusicAPI",
     "NoticeAPI",
     "PassportAPI",
+    "MSSDKAPI",
     "LiveAPI",
     "DMAPI",
     "EffectAPI",
@@ -53,6 +55,7 @@ __all__ = [
     "AsyncMusicAPI",
     "AsyncNoticeAPI",
     "AsyncPassportAPI",
+    "AsyncMSSDKAPI",
     "AsyncLiveAPI",
     "AsyncDMAPI",
 ]

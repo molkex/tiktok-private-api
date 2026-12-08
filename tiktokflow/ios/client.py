@@ -13,6 +13,7 @@ from ..api import (
     EffectAPI,
     FeedAPI,
     LiveAPI,
+    MSSDKAPI,
     MusicAPI,
     NoticeAPI,
     PassportAPI,
@@ -84,6 +85,7 @@ class IOSClient:
         self.live = LiveAPI(self.transport)
         self.dm = DMAPI(self.transport)
         self.effect = EffectAPI(self.transport)
+        self.mssdk = MSSDKAPI(self.transport)
 
     @property
     def is_authenticated(self) -> bool:

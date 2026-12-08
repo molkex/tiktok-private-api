@@ -162,6 +162,12 @@ class AsyncMobileTransport:
         )
         rec = getattr(self.device, "record", None)
         sign_count = getattr(rec, "sign_count", 0) if rec is not None else 0
+        record_payload = (
+            rec.to_sign_dict()
+            if rec is not None and hasattr(rec, "to_sign_dict")
+            else (rec if isinstance(rec, dict) else None)
+        )
+        hw_model = getattr(getattr(self.device, "hardware_info", None), "hw_model", "") or ""
 
         def _call() -> tuple[dict[str, str], int]:
             return self._remote_signer.sign(
@@ -187,6 +193,8 @@ class AsyncMobileTransport:
                 ts_sign=self.device.ts_sign,
                 guard_priv_d=getattr(self.device, "guard_priv_d", ""),
                 mssdk=mssdk_payload,
+                record=record_payload,
+                hw_model=hw_model,
                 sign_count=sign_count,
             )
 

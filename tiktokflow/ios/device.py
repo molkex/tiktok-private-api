@@ -32,6 +32,7 @@ from ..core.constants import (
 from ..core.region import resolve_region
 from ..core.session import merge_raw_cookies
 from ..core.telemetry import (
+    DomainSelection,
     HardwareProfile,
     MSSDKState,
     NetworkProfile,
@@ -115,6 +116,7 @@ class IOSDevice:
     network_info: NetworkProfile | None = None
     mssdk: MSSDKState | None = None
     record: SessionRecord | None = None
+    domain_selection: DomainSelection | None = None
     _raw_cookies: str = ""
 
     def _sync_network_info(self) -> None:
@@ -198,6 +200,11 @@ class IOSDevice:
             self.mssdk = MSSDKState.from_dict(self.mssdk)
         if isinstance(self.record, dict):
             self.record = SessionRecord.from_dict(self.record)
+        if isinstance(self.domain_selection, dict):
+            self.domain_selection = DomainSelection.from_dict(self.domain_selection)
+        if self.domain_selection is None:
+            idc = self.store_idc or (resolve_region(self.region).default_idc if self.region else "")
+            self.domain_selection = DomainSelection.for_idc(idc)
 
         if any(x is None for x in (self.hardware_info, self.system_info, self.network_info, self.mssdk, self.record)):
             hw, sys_p, net_p, mssdk_p, rec_p = build_ios_telemetry(
@@ -206,6 +213,7 @@ class IOSDevice:
                 region=self.region,
                 carrier=self.carrier,
                 mcc_mnc=self.mcc_mnc,
+                app_version=self.app_version,
             )
             if self.hardware_info is None:
                 self.hardware_info = hw
@@ -471,6 +479,8 @@ class IOSDevice:
             kwargs["mssdk"] = MSSDKState.from_dict(kwargs["mssdk"])
         if isinstance(kwargs.get("record"), dict):
             kwargs["record"] = SessionRecord.from_dict(kwargs["record"])
+        if isinstance(kwargs.get("domain_selection"), dict):
+            kwargs["domain_selection"] = DomainSelection.from_dict(kwargs["domain_selection"])
         return cls(**kwargs)
 
     def save(self, path: str) -> None:

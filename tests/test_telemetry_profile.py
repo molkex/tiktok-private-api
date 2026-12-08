@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import unittest
+from unittest.mock import MagicMock
 
-from tiktokflow.android import Device
+from tiktokflow.android import AndroidClient, Device
+from tiktokflow.api import AsyncMSSDKAPI, MSSDKAPI
 from tiktokflow.core import (
+    DomainSelection,
     HardwareProfile,
     MSSDKState,
     NetworkProfile,
@@ -13,7 +17,9 @@ from tiktokflow.core import (
     SystemProfile,
     audit_device,
 )
-from tiktokflow.ios import AsyncIOSClient, IOSDevice, IOSTransport
+from tiktokflow.ios import AsyncIOSClient, IOSClient, IOSDevice, IOSTransport
+from tiktokflow.profiles import get_android_build, get_ios_build
+from tiktokflow.transport import RemoteSigner
 
 
 class _DummySigner:
@@ -78,7 +84,12 @@ class TestTelemetryProfile(unittest.TestCase):
             self.assertEqual(dev.system_info.os_name, "Android")
             self.assertEqual(dev.system_info.coreml, 0)
             self.assertEqual(dev.network_info.interface, "wlan0")
-            self.assertEqual(dev.mssdk.version, "v05.03.01-ov-android")
+            self.assertEqual(dev.app_version, "47.4.3")
+            self.assertEqual(dev.version_code, "470403")
+            self.assertEqual(dev.manifest_version_code, "2024704030")
+            self.assertEqual(dev.mssdk.version, "v05.03.02-alpha.6-ov-android")
+            self.assertIsInstance(dev.domain_selection, DomainSelection)
+            self.assertTrue(dev.domain_selection.mssdk)
             self.assertEqual(audit_device(dev), [])
 
     def test_roundtrip_serialization_and_legacy_flat_dict_hydration(self) -> None:
@@ -145,6 +156,132 @@ class TestTelemetryProfile(unittest.TestCase):
         for c in signer.calls:
             self.assertEqual(c["mssdk"]["version"], "v05.03.03-alpha.1-ov-iOS")
             self.assertEqual(c["mssdk"]["f16_token"], "CustomF16Token1234567890")
+            self.assertEqual(c["hw_model"], "D73AP")
+            self.assertIn("signCount", c["record"])
+            self.assertIn("appLaunchTime", c["record"])
+
+    def test_build_metadata_and_domain_selection_roundtrip(self) -> None:
+        and_latest = get_android_build("47.4.3")
+        and_prev = get_android_build("46.7.3")
+        ios_latest = get_ios_build("48.0.0")
+
+        self.assertEqual(and_latest.cronet_version, "eeeffe19_2026-08-31")
+        self.assertEqual(and_latest.ttnet_version, "4.2.243.64-tiktok")
+        self.assertEqual(and_latest.mssdk_version, "v05.03.02-alpha.6-ov-android")
+        self.assertEqual(and_prev.version_code, "460703")
+        self.assertEqual(ios_latest.cronet_version, "0a4e76a8_2026-11-10")
+        self.assertEqual(ios_latest.ttnet_version, "4.2.243.30-tiktok")
+        self.assertEqual(ios_latest.mssdk_version, "v05.03.03-alpha.1-ov-iOS")
+
+        dom = DomainSelection.for_idc("alisg")
+        self.assertEqual(dom.mssdk, "https://mssdk16-normal-alisg.tiktokv.com")
+
+        dev_and_46 = Device(app_version="46.7.3", store_idc="maliva")
+        self.assertEqual(dev_and_46.version_code, "460703")
+        self.assertEqual(dev_and_46.manifest_version_code, "2024607030")
+        self.assertEqual(dev_and_46.mssdk.version, "v05.02.09-alpha.6-ov-android")
+        restored = Device.from_dict(dev_and_46.to_dict())
+        self.assertEqual(restored.domain_selection.mssdk, "https://mssdk16-normal-useast1a.tiktokv.com")
+
+    def test_remote_signer_forwards_record_and_hw_model(self) -> None:
+        signer = RemoteSigner("https://sign.example.com", "sk_test")
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {"headers": {"X-Argus": "ok"}, "ts": 1700000000}
+        signer._client = MagicMock()
+        signer._client.post.return_value = fake_resp
+
+        rec = SessionRecord(sign_count=4, report_count=1, setting_count=2)
+        hdrs, ts = signer.sign(
+            query_string="aid=1233",
+            mssdk={"version": "v05.03.03-alpha.1-ov-iOS"},
+            record=rec.to_sign_dict(),
+            hw_model="D84AP",
+            sign_count=4,
+        )
+        self.assertEqual(hdrs["X-Argus"], "ok")
+        self.assertEqual(ts, 1700000000)
+        sent_json = signer._client.post.call_args.kwargs["json"]
+        self.assertEqual(sent_json["hw_model"], "D84AP")
+        self.assertEqual(sent_json["record"]["signCount"], 4)
+        self.assertEqual(sent_json["record"]["settingCount"], 2)
+
+    def test_mssdk_lifecycle_sync_and_async(self) -> None:
+        dev = IOSDevice(device_type="iPhone16,2", region="US", store_idc="maliva")
+        client = IOSClient(dev, signer=_DummySigner())
+        self.assertIsInstance(client.mssdk, MSSDKAPI)
+
+        calls: list[tuple[str, str]] = []
+
+        class _MockTransport:
+            def __init__(self, device) -> None:
+                self.device = device
+
+            def post(self, path: str, **kw):
+                calls.append(("POST", path))
+                if path.endswith("/ms/get_seed"):
+                    return {"status_code": 0, "data": {"dynamic_seed": "seed_abc", "dynamic_version": 6}}
+                if path.endswith("/sdi/get_token"):
+                    return {"status_code": 0, "data": {"token": "AF_NEW_TOKEN_123"}}
+                if path.endswith("/ri/report"):
+                    return {"status_code": 0, "ms_token": "ms_tok_xyz"}
+                return {"status_code": 0}
+
+            def get(self, path: str, **kw):
+                calls.append(("GET", path))
+                return {"status_code": 0, "cert": "ok"}
+
+        api = MSSDKAPI(_MockTransport(dev))
+        boot = api.bootstrap(include_did_cert=True)
+        api.common_setting()
+
+        self.assertEqual(dev.mssdk.dynamic_seed, "seed_abc")
+        self.assertEqual(dev.mssdk.dynamic_version, 6)
+        self.assertEqual(dev.mssdk.token, "AF_NEW_TOKEN_123")
+        self.assertEqual(dev.mssdk.f16_token, "AF_NEW_TOKEN_123")
+        self.assertEqual(dev.msToken, "ms_tok_xyz")
+        self.assertEqual(dev.record.setting_count, 3)
+        self.assertEqual(dev.record.report_count, 1)
+        self.assertEqual(dev.record.report_success_count, 1)
+        self.assertEqual(dev.record.action_incremental, 1)
+        self.assertIn("did_cert", boot)
+        self.assertTrue(any(p.startswith("https://mssdk16-normal-useast1a.tiktokv.com/ms/get_seed") for _, p in calls))
+        client.close()
+
+        # Verify AndroidClient also wires MSSDKAPI
+        and_dev = Device(region="US")
+        and_client = AndroidClient(and_dev, signer=_DummySigner())
+        self.assertIsInstance(and_client.mssdk, MSSDKAPI)
+        and_client.close()
+
+        class _AsyncMockTransport:
+            def __init__(self, device) -> None:
+                self.device = device
+
+            async def post(self, path: str, **kw):
+                if path.endswith("/ms/get_seed"):
+                    return {"status_code": 0, "dynamic_seed": "async_seed", "dynamic_version": 7}
+                if path.endswith("/sdi/get_token"):
+                    return {"status_code": 0, "token": "AF_ASYNC_TOK"}
+                return {"status_code": 0}
+
+            async def get(self, path: str, **kw):
+                return {"status_code": 0}
+
+        async def _check_async_mssdk() -> None:
+            a_dev = IOSDevice(device_type="iPhone15,2", region="UA", store_idc="alisg")
+            a_client = AsyncIOSClient(a_dev, signer=_DummySigner())
+            self.assertIsInstance(a_client.mssdk, AsyncMSSDKAPI)
+            a_api = AsyncMSSDKAPI(_AsyncMockTransport(a_dev))
+            await a_api.bootstrap(include_did_cert=True)
+            self.assertEqual(a_dev.mssdk.dynamic_seed, "async_seed")
+            self.assertEqual(a_dev.mssdk.token, "AF_ASYNC_TOK")
+            self.assertEqual(a_dev.record.setting_count, 2)
+            self.assertEqual(a_dev.record.report_success_count, 1)
+            self.assertEqual(a_dev.record.action_incremental, 1)
+            await a_client.close()
+
+        asyncio.run(_check_async_mssdk())
 
 
 if __name__ == "__main__":

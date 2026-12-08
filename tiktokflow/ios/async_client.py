@@ -18,6 +18,7 @@ from ..api.async_endpoints import (
     AsyncUserAPI,
     AsyncVideoAPI,
 )
+from ..api.mssdk import AsyncMSSDKAPI
 from ..core.ratelimit import RateLimiter
 from .async_transport import AsyncIOSTransport
 from .device import IOSDevice
@@ -76,6 +77,7 @@ class AsyncIOSClient:
         self.passport = AsyncPassportAPI(self.transport)
         self.live = AsyncLiveAPI(self.transport)
         self.dm = AsyncDMAPI(self.transport)
+        self.mssdk = AsyncMSSDKAPI(self.transport)
 
     @property
     def is_authenticated(self) -> bool:
