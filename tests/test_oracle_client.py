@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import MagicMock
 
 from tiktokflow import TikTokAPI
+from tiktokflow.api.comment import CommentAPI
 from tiktokflow.api.social import SocialAPI
 from tiktokflow.core import CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
 from tiktokflow.errors import AuthError, InvalidRequest
@@ -130,9 +131,41 @@ class TestSocialAPIOracleRouting(unittest.TestCase):
         )
         self.assertIsInstance(client.oracle, HybridOracleClient)
         self.assertIs(client.social._oracle, client.oracle)
+        self.assertIs(client.comment._oracle, client.oracle)
         self.assertEqual(client.social._oracle_account, "pixel4")
+        self.assertEqual(client.comment._oracle_account, "pixel4")
         client.oracle.close()
         client.close()
+
+
+class TestCommentAPIOracleRouting(unittest.TestCase):
+    def test_comment_publish_http_and_oracle_routing(self) -> None:
+        transport = MagicMock()
+        transport.post.return_value = {"status_code": 0}
+        c_http = CommentAPI(transport)
+
+        res = c_http.publish("7053101596753825025", "hello")
+        self.assertEqual(res["status_code"], 0)
+        transport.post.assert_called_once()
+
+        with self.assertRaises(InvalidRequest):
+            c_http.publish("7053101596753825025", "hello", via_oracle=True)
+
+        oracle = MagicMock()
+        oracle.execute.return_value = OracleJobResult(
+            job_id=101, status="done", result={"ok": True, "state": "commented"}
+        )
+        c_oracle = CommentAPI(transport, oracle=oracle, oracle_account="pixel4")
+        res_o = c_oracle.publish("7053101596753825025", "nice!")
+        self.assertTrue(res_o["ok"])
+        self.assertEqual(res_o["via"], "hybrid_oracle")
+        self.assertEqual(res_o["job_id"], 101)
+        oracle.execute.assert_called_once_with(
+            "pixel4", "comment", "7053101596753825025|nice!", wait=True, timeout=60.0
+        )
+
+        c_oracle.publish("7053101596753825025", "bypass", via_oracle=False)
+        self.assertEqual(transport.post.call_count, 2)
 
 
 if __name__ == "__main__":

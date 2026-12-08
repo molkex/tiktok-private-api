@@ -9,12 +9,52 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..errors import InvalidRequest
 from ..transport.base import MobileTransport
 
 
 class CommentAPI:
-    def __init__(self, transport: MobileTransport):
+    def __init__(
+        self,
+        transport: MobileTransport,
+        *,
+        oracle: Any | None = None,
+        oracle_account: str = "",
+    ):
         self._t = transport
+        self._oracle = oracle
+        self._oracle_account = oracle_account
+
+    def _should_use_oracle(self, via_oracle: bool | None) -> bool:
+        if via_oracle is True:
+            if self._oracle is None:
+                raise InvalidRequest(
+                    "via_oracle=True requested, but no HybridOracleClient is configured on this client"
+                )
+            return True
+        if via_oracle is False:
+            return False
+        return self._oracle is not None
+
+    def _run_oracle(
+        self,
+        action: str,
+        target: str,
+        *,
+        account_uid: str = "",
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        acct = str(account_uid or self._oracle_account or "default")
+        res = self._oracle.execute(acct, action, str(target), wait=wait, timeout=timeout)
+        return {
+            "ok": bool(res.ok),
+            "status_code": 0 if res.ok else -1,
+            "via": "hybrid_oracle",
+            "job_id": res.job_id,
+            "status": res.status,
+            "result": dict(res.result),
+        }
 
     def list(
         self,
@@ -60,9 +100,21 @@ class CommentAPI:
         text: str,
         *,
         reply_id: str = "",
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
     ) -> dict[str, Any]:
         """/aweme/v1/comment/publish/ — post a comment (or reply).
-        Uses curl_cffi write bypass for Envoy SC."""
+        Uses curl_cffi write bypass for Envoy SC, or HybridOracleClient when configured."""
+        if self._should_use_oracle(via_oracle):
+            return self._run_oracle(
+                "comment",
+                f"{aweme_id}|{text}",
+                account_uid=account_uid,
+                wait=oracle_wait,
+                timeout=oracle_timeout,
+            )
         params: dict[str, Any] = {"aweme_id": aweme_id}
         if reply_id:
             params["reply_id"] = reply_id

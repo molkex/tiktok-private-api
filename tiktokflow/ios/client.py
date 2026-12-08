@@ -79,7 +79,7 @@ class IOSClient:
         self.video = VideoAPI(self.transport)
         self.upload = UploadAPI(self.transport)
         self.search = SearchAPI(self.transport)
-        self.comment = CommentAPI(self.transport)
+        self.comment = CommentAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
         self.social = SocialAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
         self.oracle = oracle
         self.music = MusicAPI(self.transport)
