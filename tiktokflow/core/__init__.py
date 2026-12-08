@@ -4,6 +4,7 @@ from __future__ import annotations
 from .audit import AuditIssue, audit_device, audit_web_headers
 from .capabilities import CapabilityMatrix, ExecutionMode, PlatformKind
 from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy, match_carrier_from_isp
+from .oracle import CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
 from .hardware import (
     HardwareInfo,
     apply_hardware_to_device,
@@ -33,16 +34,19 @@ from .telemetry import (
 
 __all__ = [
     "AuditIssue",
+    "CONFIRM_TOKEN",
     "CapabilityMatrix",
     "DomainSelection",
     "ExecutionMode",
     "GeoProbeResult",
     "HardwareInfo",
     "HardwareProfile",
+    "HybridOracleClient",
     "IDC_BASE_URLS",
     "IDC_DOMAIN_SELECTION",
     "MSSDKState",
     "NetworkProfile",
+    "OracleJobResult",
     "PlatformKind",
     "REGION_TABLE",
     "RegionProfile",
