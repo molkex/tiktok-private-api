@@ -67,7 +67,7 @@ class TestAdaptiveMagic(unittest.TestCase):
         self.assertEqual(client.device.timezone_name, "Europe/Kyiv")
         self.assertEqual(client.device.timezone_offset, "7200")
         self.assertEqual(client.device.language, "uk")
-        self.assertEqual(client.transport.base_url, "https://api32-core-alisg.tiktokv.com")
+        self.assertEqual(client.transport.base_url, "https://api16-normal-c-alisg.tiktokv.com")
 
     def test_ios_fingerprint_audit_zero_leaks(self):
         for reg in ("US", "UA", "DE", "PL", "GB"):
@@ -100,7 +100,7 @@ class TestAdaptiveMagic(unittest.TestCase):
             if reg != "US":
                 self.assertNotIn("6252001", client.device.headers()["rpc-persist-pns-region-1"])
             if idc == "alisg":
-                self.assertEqual(client.transport.base_url, "https://api32-core-alisg.tiktokv.com")
+                self.assertEqual(client.transport.base_url, "https://api16-normal-c-alisg.tiktokv.com")
 
     def test_web_client_three_variants_headers_and_audit(self):
         for variant in ("desktop", "mobile_ios", "mobile_android"):
@@ -169,7 +169,7 @@ class TestAdaptiveMagic(unittest.TestCase):
         ios_client.transport._harvest_cookies(FakeHeaders())
         self.assertEqual(ios_client.device.region, "UA")
         self.assertEqual(ios_client.device.store_idc, "alisg")
-        self.assertEqual(ios_client.transport.base_url, "https://api32-core-alisg.tiktokv.com")
+        self.assertEqual(ios_client.transport.base_url, "https://api16-normal-c-alisg.tiktokv.com")
         self.assertIn("msToken=fresh_tok", ios_client.device.cookie_string())
         self.assertNotIn("msToken=stale_tok", ios_client.device.cookie_string())
 
@@ -181,7 +181,7 @@ class TestAdaptiveMagic(unittest.TestCase):
         android_client.transport._harvest_cookies(FakeHeaders())
         self.assertEqual(android_client.device.region, "UA")
         self.assertEqual(android_client.device.store_idc, "alisg")
-        self.assertEqual(android_client.transport.base_url, "https://api32-core-alisg.tiktokv.com")
+        self.assertEqual(android_client.transport.base_url, "https://api16-normal-c-alisg.tiktokv.com")
         self.assertIn("msToken=fresh_tok", android_client.device.cookie_string())
 
     def test_auto_geo_adapts_fresh_device_and_blocks_proxy_mismatch_under_strict_audit(self):
@@ -544,7 +544,7 @@ class TestAdaptiveMagic(unittest.TestCase):
             self.assertEqual(c.device.carrier_region, "UA")
             self.assertEqual(c.device.carrier, "Vodafone UA")
             self.assertEqual(c.device.mcc_mnc, "25501")
-            self.assertEqual(c.transport.base_url, "https://api32-core-alisg.tiktokv.com")
+            self.assertEqual(c.transport.base_url, "https://api16-normal-c-alisg.tiktokv.com")
 
         domains = resolve_domain_selection("alisg")
         self.assertIn("alisg", domains["normal"])
@@ -578,7 +578,7 @@ class TestAdaptiveMagic(unittest.TestCase):
 
             class _FakeTransport:
                 device = IOSDevice(region="UA", app_version="48.0.0", build_number="480032")
-                base_url = "https://api32-core-alisg.tiktokv.com"
+                base_url = "https://api16-normal-c-alisg.tiktokv.com"
 
                 def get(self, path, **kw):
                     return {"photo_upload_config": {"authorization2": {"space_name": "test"}}}

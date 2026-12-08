@@ -103,7 +103,7 @@ class VideoAPI:
             params["user_id"] = user_id
         if sec_user_id:
             params["sec_user_id"] = sec_user_id
-        result = self._t.get("/aweme/v1/aweme/favorite/", params=params, bare=True)
+        result = self._t.get("/aweme/v1/aweme/favorite/", params=params, bare=False)
         if result.get("_empty") and web_fallback and sec_user_id:
             from ..web.scraper import user_favorites_web
             web = user_favorites_web(sec_user_id, cursor=max_cursor, count=count)

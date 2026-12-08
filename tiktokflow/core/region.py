@@ -23,7 +23,7 @@ class RegionProfile:
 
 
 IDC_BASE_URLS: dict[str, str] = {
-    "alisg": "https://api32-core-alisg.tiktokv.com",
+    "alisg": "https://api16-normal-c-alisg.tiktokv.com",
     "maliva": "https://api16-normal-c-useast2a.tiktokv.com",
     "useast2a": "https://api16-normal-c-useast2a.tiktokv.com",
     "useast5": "https://api16-normal-c-useast2a.tiktokv.com",
@@ -33,7 +33,7 @@ IDC_BASE_URLS: dict[str, str] = {
 
 IDC_DOMAIN_SELECTION: dict[str, dict[str, str]] = {
     "alisg": {
-        "normal": "https://api32-core-alisg.tiktokv.com",
+        "normal": "https://api16-normal-c-alisg.tiktokv.com",
         "applog": "https://log16-normal-alisg.tiktokv.com",
         "mssdk": "https://mssdk16-normal-alisg.tiktokv.com",
         "webcast": "https://webcast19-normal-alisg.tiktokv.com",
