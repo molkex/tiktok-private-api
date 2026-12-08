@@ -154,6 +154,14 @@ class AsyncMobileTransport:
         use_full_sign: bool,
     ) -> tuple[dict[str, str], int]:
         api_path = path.split("?")[0] if "?" in path else path
+        mssdk_obj = getattr(self.device, "mssdk", None)
+        mssdk_payload = (
+            mssdk_obj.to_dict()
+            if hasattr(mssdk_obj, "to_dict")
+            else (mssdk_obj if isinstance(mssdk_obj, dict) else None)
+        )
+        rec = getattr(self.device, "record", None)
+        sign_count = getattr(rec, "sign_count", 0) if rec is not None else 0
 
         def _call() -> tuple[dict[str, str], int]:
             return self._remote_signer.sign(
@@ -167,6 +175,8 @@ class AsyncMobileTransport:
                 install_id=self.device.install_id,
                 device_type=self.device.device_type,
                 device_brand=self.device.device_brand,
+                device_platform=getattr(self.device, "device_platform", ""),
+                os_version=getattr(self.device, "os_version", ""),
                 channel=self.device.channel,
                 app_version=self.device.app_version,
                 version_code=self.device.version_code,
@@ -175,9 +185,15 @@ class AsyncMobileTransport:
                 dtoken_sign=self.device.dtoken_sign,
                 token=self.device.token,
                 ts_sign=self.device.ts_sign,
+                guard_priv_d=getattr(self.device, "guard_priv_d", ""),
+                mssdk=mssdk_payload,
+                sign_count=sign_count,
             )
 
-        return await asyncio.to_thread(_call)
+        hdrs, ts = await asyncio.to_thread(_call)
+        if rec is not None and hasattr(rec, "bump_sign"):
+            rec.bump_sign()
+        return hdrs, ts
 
     # ------------------------------------------------------------------
     # Core request

@@ -171,6 +171,14 @@ class AsyncIOSTransport:
         skip_app_id: bool = False,
     ) -> tuple[dict[str, str], int]:
         api_path = path.split("?")[0] if "?" in path else path
+        mssdk_obj = getattr(self.device, "mssdk", None)
+        mssdk_payload = (
+            mssdk_obj.to_dict()
+            if hasattr(mssdk_obj, "to_dict")
+            else (mssdk_obj if isinstance(mssdk_obj, dict) else None)
+        )
+        rec = getattr(self.device, "record", None)
+        sign_count = getattr(rec, "sign_count", 0) if rec is not None else 0
         sign_kwargs = dict(
             query_string=query_string,
             body=body,
@@ -194,10 +202,16 @@ class AsyncIOSTransport:
             token=self.device.token,
             ts_sign=self.device.ts_sign,
             guard_priv_d=getattr(self.device, "guard_priv_d", ""),
+            mssdk=mssdk_payload,
+            sign_count=sign_count,
         )
         if inspect.iscoroutinefunction(self._remote_signer.sign):
-            return await self._remote_signer.sign(**sign_kwargs)
-        return await asyncio.to_thread(self._remote_signer.sign, **sign_kwargs)
+            hdrs, ts = await self._remote_signer.sign(**sign_kwargs)
+        else:
+            hdrs, ts = await asyncio.to_thread(self._remote_signer.sign, **sign_kwargs)
+        if rec is not None and hasattr(rec, "bump_sign"):
+            rec.bump_sign()
+        return hdrs, ts
 
     async def request(
         self,

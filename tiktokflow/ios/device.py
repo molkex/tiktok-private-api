@@ -31,12 +31,20 @@ from ..core.constants import (
 )
 from ..core.region import resolve_region
 from ..core.session import merge_raw_cookies
+from ..core.telemetry import (
+    HardwareProfile,
+    MSSDKState,
+    NetworkProfile,
+    SessionRecord,
+    SystemProfile,
+)
 from ..profiles.ios import (
     DEFAULT_RANDOM_IPHONE_MODELS,
     IOS_APP_VERSION,
     IOS_BUILD_NUMBER,
     IPHONE_MODELS,
     OS_VERSIONS,
+    build_ios_telemetry,
     get_ios_build,
     resolve_iphone_hardware,
 )
@@ -102,7 +110,21 @@ class IOSDevice:
     guard_priv_d: str = ""
     opti_ut: str = ""
     custom_user_agent: str = ""
+    hardware_info: HardwareProfile | None = None
+    system_info: SystemProfile | None = None
+    network_info: NetworkProfile | None = None
+    mssdk: MSSDKState | None = None
+    record: SessionRecord | None = None
     _raw_cookies: str = ""
+
+    def _sync_network_info(self) -> None:
+        if self.network_info is not None:
+            self.network_info.carrier = self.carrier
+            self.network_info.carrier_region = self.carrier_region
+            self.network_info.mcc_mnc = self.mcc_mnc
+            self.network_info.carrier_region_v2 = (
+                self.mcc_mnc[:3] if len(self.mcc_mnc) >= 3 else ""
+            )
 
     def _apply_region_defaults(self, *, force: bool = False) -> None:
         prof = resolve_region(self.region)
@@ -122,6 +144,7 @@ class IOSDevice:
             self.mcc_mnc = prof.mcc_mnc
         if force or not self.store_idc:
             self.store_idc = prof.default_idc
+        self._sync_network_info()
 
     def __post_init__(self):
         if not self.device_id:
@@ -165,6 +188,37 @@ class IOSDevice:
         if self.region:
             self._apply_region_defaults(force=False)
 
+        if isinstance(self.hardware_info, dict):
+            self.hardware_info = HardwareProfile.from_dict(self.hardware_info)
+        if isinstance(self.system_info, dict):
+            self.system_info = SystemProfile.from_dict(self.system_info)
+        if isinstance(self.network_info, dict):
+            self.network_info = NetworkProfile.from_dict(self.network_info)
+        if isinstance(self.mssdk, dict):
+            self.mssdk = MSSDKState.from_dict(self.mssdk)
+        if isinstance(self.record, dict):
+            self.record = SessionRecord.from_dict(self.record)
+
+        if any(x is None for x in (self.hardware_info, self.system_info, self.network_info, self.mssdk, self.record)):
+            hw, sys_p, net_p, mssdk_p, rec_p = build_ios_telemetry(
+                self.device_type,
+                self.os_version,
+                region=self.region,
+                carrier=self.carrier,
+                mcc_mnc=self.mcc_mnc,
+            )
+            if self.hardware_info is None:
+                self.hardware_info = hw
+            if self.system_info is None:
+                self.system_info = sys_p
+            if self.network_info is None:
+                self.network_info = net_p
+            if self.mssdk is None:
+                self.mssdk = mssdk_p
+            if self.record is None:
+                self.record = rec_p
+        self._sync_network_info()
+
     def set_hardware(
         self,
         *,
@@ -186,6 +240,15 @@ class IOSDevice:
                 self.dpi = dpi
         if os_version:
             self.os_version = os_version
+        hw, sys_p, _, _, _ = build_ios_telemetry(
+            self.device_type,
+            self.os_version,
+            region=self.region,
+            carrier=self.carrier,
+            mcc_mnc=self.mcc_mnc,
+        )
+        self.hardware_info = hw
+        self.system_info = sys_p
 
     @property
     def user_agent(self) -> str:
@@ -340,6 +403,11 @@ class IOSDevice:
             "openudid": self.openudid,
             "idfa": self.idfa,
             "idfv": self.idfv,
+            **(
+                {"last_install_time": str(self.system_info.last_install_time)}
+                if self.system_info and self.system_info.last_install_time
+                else {}
+            ),
         }
 
     def headers(self, *, method: str = "GET") -> dict[str, str]:
@@ -392,7 +460,18 @@ class IOSDevice:
 
     @classmethod
     def from_dict(cls, data: dict) -> "IOSDevice":
-        return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+        kwargs = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        if isinstance(kwargs.get("hardware_info"), dict):
+            kwargs["hardware_info"] = HardwareProfile.from_dict(kwargs["hardware_info"])
+        if isinstance(kwargs.get("system_info"), dict):
+            kwargs["system_info"] = SystemProfile.from_dict(kwargs["system_info"])
+        if isinstance(kwargs.get("network_info"), dict):
+            kwargs["network_info"] = NetworkProfile.from_dict(kwargs["network_info"])
+        if isinstance(kwargs.get("mssdk"), dict):
+            kwargs["mssdk"] = MSSDKState.from_dict(kwargs["mssdk"])
+        if isinstance(kwargs.get("record"), dict):
+            kwargs["record"] = SessionRecord.from_dict(kwargs["record"])
+        return cls(**kwargs)
 
     def save(self, path: str) -> None:
         import os

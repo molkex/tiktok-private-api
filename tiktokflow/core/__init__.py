@@ -22,6 +22,13 @@ from .region import (
     resolve_region,
 )
 from .session import SessionBundle, merge_raw_cookies
+from .telemetry import (
+    HardwareProfile,
+    MSSDKState,
+    NetworkProfile,
+    SessionRecord,
+    SystemProfile,
+)
 
 __all__ = [
     "AuditIssue",
@@ -29,12 +36,17 @@ __all__ = [
     "ExecutionMode",
     "GeoProbeResult",
     "HardwareInfo",
+    "HardwareProfile",
     "IDC_BASE_URLS",
     "IDC_DOMAIN_SELECTION",
+    "MSSDKState",
+    "NetworkProfile",
     "PlatformKind",
     "REGION_TABLE",
     "RegionProfile",
     "SessionBundle",
+    "SessionRecord",
+    "SystemProfile",
     "apply_hardware_to_device",
     "audit_device",
     "audit_web_headers",
