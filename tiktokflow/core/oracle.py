@@ -1,6 +1,7 @@
 """OS-agnostic HTTP client for private-core's Hybrid Oracle queue (/oracle/*)."""
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -124,6 +125,99 @@ class HybridOracleClient:
         if not wait:
             return OracleJobResult(job_id=job_id, status="pending", result=queued)
         return self.wait(job_id, timeout=timeout, poll_interval=poll_interval)
+
+    def sync_node(
+        self,
+        account_uid: str,
+        *,
+        country: str = "",
+        lang: str = "",
+        fast_reset: bool = False,
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> OracleJobResult:
+        """Synchronize an attached node's locale/timezone/carrier to exit IP."""
+        payload = json.dumps(
+            {"country": country, "lang": lang, "fast_reset": bool(fast_reset)},
+            separators=(",", ":"),
+        )
+        return self.execute(account_uid, "sync", payload, wait=wait, timeout=timeout)
+
+    def export_session(
+        self,
+        account_uid: str,
+        *,
+        fast_reset: bool = False,
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> OracleJobResult:
+        """Export current device/session cookies from an attached node."""
+        action = "fast_reset_export" if fast_reset else "export_session"
+        return self.execute(account_uid, action, "", wait=wait, timeout=timeout)
+
+    def set_proxy(
+        self,
+        account_uid: str,
+        upstream_proxy: str,
+        *,
+        lang: str = "",
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> OracleJobResult:
+        """Bind an explicit upstream HTTP proxy URL to a farm node."""
+        target = (
+            json.dumps({"upstream_proxy": upstream_proxy, "lang": lang}, separators=(",", ":"))
+            if lang
+            else upstream_proxy
+        )
+        return self.execute(account_uid, "set_proxy", target, wait=wait, timeout=timeout)
+
+    def provision_proxy(
+        self,
+        account_uid: str,
+        *,
+        country: str = "pl",
+        rotation: int = -1,
+        package_id: int = 83311,
+        lang: str = "",
+        reuse_existing: bool = True,
+        wait: bool = True,
+        timeout: float = 90.0,
+    ) -> OracleJobResult:
+        """Provision or reuse a residential proxy via Proxy.Market on an attached node."""
+        payload = json.dumps(
+            {
+                "country": country,
+                "rotation": int(rotation),
+                "package_id": int(package_id),
+                "lang": lang,
+                "reuse_existing": bool(reuse_existing),
+            },
+            separators=(",", ":"),
+        )
+        return self.execute(account_uid, "provision_proxy", payload, wait=wait, timeout=timeout)
+
+    def save_snapshot(
+        self,
+        account_uid: str,
+        name: str = "",
+        *,
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> OracleJobResult:
+        """Save an account app container snapshot on an iOS farm node."""
+        return self.execute(account_uid, "save_snapshot", name or account_uid, wait=wait, timeout=timeout)
+
+    def restore_snapshot(
+        self,
+        account_uid: str,
+        name: str = "",
+        *,
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> OracleJobResult:
+        """Restore an account app container snapshot on an iOS farm node."""
+        return self.execute(account_uid, "restore_snapshot", name or account_uid, wait=wait, timeout=timeout)
 
     def close(self) -> None:
         self._client.close()

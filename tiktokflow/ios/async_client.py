@@ -41,6 +41,8 @@ class AsyncIOSClient:
         proxies: list[str] | None = None,
         proxy_rotate: str = "round_robin",
         signer: Any | None = None,
+        oracle: Any | None = None,
+        oracle_account: str = "",
     ):
         kwargs: dict[str, Any] = {
             "device": device,
@@ -49,6 +51,9 @@ class AsyncIOSClient:
             "full_sign": full_sign,
             "signer": signer,
         }
+        self._signer = signer
+        self.oracle = oracle
+        self.oracle_account = oracle_account
         if base_url:
             kwargs["base_url"] = base_url
         if rate_limit is not None:
@@ -101,4 +106,11 @@ class AsyncIOSClient:
         from ..core.session import SessionBundle
 
         device = SessionBundle.from_any(session).to_device("ios", build=build)
+        return cls(device, **kwargs)
+
+    @classmethod
+    def from_session_env(cls, path: str = "~/.secrets.env", **kwargs) -> "AsyncIOSClient":
+        """Build a pure-HTTP async iOS client from a captured session in an env file."""
+        device = IOSDevice()
+        device.load_session_env(path)
         return cls(device, **kwargs)

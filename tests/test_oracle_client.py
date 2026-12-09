@@ -1,6 +1,9 @@
 """Unit tests for HybridOracleClient and OracleJobResult."""
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 import unittest
 from unittest.mock import MagicMock
 
@@ -9,6 +12,7 @@ from tiktokflow.api.comment import CommentAPI
 from tiktokflow.api.social import SocialAPI
 from tiktokflow.core import CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
 from tiktokflow.errors import AuthError, InvalidRequest
+from tiktokflow.ios import AsyncIOSClient
 
 
 class TestHybridOracleClient(unittest.TestCase):
@@ -71,6 +75,61 @@ class TestHybridOracleClient(unittest.TestCase):
         with self.assertRaises(InvalidRequest):
             client.status(999)
         client.close()
+
+    def test_ios_node_convenience_methods(self) -> None:
+        with HybridOracleClient("http://127.0.0.1:8920") as client:
+            client.execute = MagicMock(
+                return_value=OracleJobResult(job_id=5, status="done", result={"ok": True})
+            )
+            client.sync_node("acc1", country="PL", lang="ru", fast_reset=True)
+            client.execute.assert_called_with(
+                "acc1",
+                "sync",
+                json.dumps({"country": "PL", "lang": "ru", "fast_reset": True}, separators=(",", ":")),
+                wait=True,
+                timeout=60.0,
+            )
+
+            client.provision_proxy("acc1", country="pl", rotation=-1, package_id=83311, lang="ru")
+            client.execute.assert_called_with(
+                "acc1",
+                "provision_proxy",
+                json.dumps(
+                    {"country": "pl", "rotation": -1, "package_id": 83311, "lang": "ru", "reuse_existing": True},
+                    separators=(",", ":"),
+                ),
+                wait=True,
+                timeout=90.0,
+            )
+
+            client.export_session("acc1", fast_reset=True)
+            client.execute.assert_called_with("acc1", "fast_reset_export", "", wait=True, timeout=60.0)
+
+            client.save_snapshot("acc1", "snap_v1")
+            client.execute.assert_called_with("acc1", "save_snapshot", "snap_v1", wait=True, timeout=60.0)
+
+            client.restore_snapshot("acc1")
+            client.execute.assert_called_with("acc1", "restore_snapshot", "acc1", wait=True, timeout=60.0)
+
+    def test_async_ios_client_oracle_and_from_session_env(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as tf:
+            tf.write(
+                "TIKTOK_IOS_DEVICE_ID='7683480882107516436'\n"
+                "TIKTOK_IOS_INSTALL_ID='7683482012775565076'\n"
+                "TIKTOK_IOS_SESSIONID='sess_async_1'\n"
+            )
+            env_path = tf.name
+        try:
+            oracle = MagicMock()
+            client = AsyncIOSClient.from_session_env(
+                env_path, signer=MagicMock(), oracle=oracle, oracle_account="ios_acc_1"
+            )
+            self.assertIs(client.oracle, oracle)
+            self.assertEqual(client.oracle_account, "ios_acc_1")
+            self.assertEqual(client.device.device_id, "7683480882107516436")
+            self.assertTrue(client.is_authenticated)
+        finally:
+            os.unlink(env_path)
 
 
 class TestSocialAPIOracleRouting(unittest.TestCase):
