@@ -67,6 +67,28 @@ def audit_device(device: Any, *, base_url: str = "") -> list[AuditIssue]:
                     f"Android device leaked iOS marker '{bad}' in UA/headers/params",
                 ))
 
+    app_ver = str(getattr(device, "app_version", "") or params.get("version_name") or params.get("app_version") or "").strip()
+    vc = str(getattr(device, "version_code", "") or params.get("version_code") or "").strip()
+    mvc = str(getattr(device, "manifest_version_code", "") or params.get("manifest_version_code") or "").strip()
+    if platform == "android" and app_ver:
+        parts = app_ver.split(".")
+        if len(parts) == 3 and all(p.isdigit() for p in parts):
+            expected_vc = f"{int(parts[0]):02d}{int(parts[1]):02d}{int(parts[2]):02d}"
+            expected_mvc = f"202{expected_vc}0"
+            if (vc and vc != expected_vc) or (mvc and mvc != expected_mvc):
+                issues.append(AuditIssue(
+                    "error",
+                    "android_version_code_mismatch",
+                    f"Android app_version={app_ver!r} expects version_code={expected_vc!r}, "
+                    f"manifest_version_code={expected_mvc!r}; got version_code={vc!r}, manifest_version_code={mvc!r}",
+                ))
+    elif platform == "iphone" and app_ver and vc and vc != app_ver:
+        issues.append(AuditIssue(
+            "error",
+            "ios_version_code_mismatch",
+            f"iOS app_version={app_ver!r} expects version_code={app_ver!r}; got {vc!r}",
+        ))
+
     if getattr(device, "custom_user_agent", ""):
         ua_low = ua.lower()
         if platform == "iphone" and ("tiktok " not in ua_low or "iphone" not in ua_low):
