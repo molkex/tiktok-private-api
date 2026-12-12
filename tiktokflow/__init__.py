@@ -88,6 +88,7 @@ def TikTokAPI(
             eff_web_signer = RemoteWebSigner(
                 signing_server or os.environ.get(SIGNING_SERVER_ENV) or DEFAULT_SIGNING_SERVER,
                 api_key,
+                endpoint="/v1/web/sign",
             )
 
         client = WebClient(
