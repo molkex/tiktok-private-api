@@ -1348,54 +1348,80 @@ class AsyncLiveAPI:
     def __init__(self, transport: AsyncMobileTransport):
         self._t = transport
 
+    def _wc(self) -> str:
+        from .live import _webcast_base
+        return _webcast_base(self._t)
+
     async def room_enter(self, room_id: str) -> dict[str, Any]:
-        return await self._t.post("/aweme/v1/live/room/enter/", data={
-            "room_id": room_id,
-        }, full_sign=True)
+        return await self._t.post(
+            f"{self._wc()}/webcast/room/enter/",
+            params={"room_id": room_id},
+            data={"room_id": room_id},
+            full_sign=True,
+        )
 
     async def room_leave(self, room_id: str) -> dict[str, Any]:
-        return await self._t.post("/aweme/v1/live/room/leave/", data={
-            "room_id": room_id,
-        }, full_sign=True)
+        return await self._t.post(
+            f"{self._wc()}/webcast/room/leave/",
+            data={"room_id": room_id},
+            full_sign=True,
+        )
 
     async def room_info(self, room_id: str) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/live/room/info/", params={
-            "room_id": room_id,
-        })
+        return await self._t.get(
+            f"{self._wc()}/webcast/room/info/",
+            params={"room_id": room_id},
+        )
 
-    async def room_create(self, title: str, *, live_type: int = 0) -> dict[str, Any]:
-        return await self._t.post("/aweme/v1/live/room/create/", data={
-            "title": title, "live_type": live_type,
-        }, full_sign=True)
+    async def room_create(self, title: str, *, live_type: int = 0, cover_uri: str = "") -> dict[str, Any]:
+        data: dict[str, Any] = {"title": title, "live_type": live_type}
+        if cover_uri:
+            data["cover_uri"] = cover_uri
+        return await self._t.post(
+            f"{self._wc()}/webcast/room/create/",
+            data=data,
+            full_sign=True,
+        )
 
-    async def room_finish(self, room_id: str) -> dict[str, Any]:
-        return await self._t.post("/aweme/v1/live/room/finish/", data={
-            "room_id": room_id,
-        }, full_sign=True)
+    async def room_finish(self, room_id: str, *, stream_id: str = "") -> dict[str, Any]:
+        data: dict[str, Any] = {"room_id": room_id, "status": 4}
+        if stream_id:
+            data["stream_id"] = stream_id
+        return await self._t.post(
+            f"{self._wc()}/webcast/room/ping/anchor/",
+            data=data,
+            full_sign=True,
+        )
 
     async def room_audience(
         self, room_id: str, *, cursor: int = 0, count: int = 20,
     ) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/live/room/audience/", params={
-            "room_id": room_id, "cursor": cursor, "count": count,
-        })
+        return await self._t.get(
+            f"{self._wc()}/webcast/user/ranklist/",
+            params={"room_id": room_id, "cursor": cursor, "count": count},
+        )
 
     async def comment_list(
         self, room_id: str, *, cursor: int = 0, count: int = 20,
     ) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/live/comment/list/", params={
-            "room_id": room_id, "cursor": cursor, "count": count,
-        })
+        return await self._t.get(
+            f"{self._wc()}/webcast/im/fetch/",
+            params={"room_id": room_id, "cursor": cursor, "count": count},
+        )
 
     async def comment_send(self, room_id: str, text: str) -> dict[str, Any]:
-        return await self._t.post("/aweme/v1/live/comment/send/", data={
-            "room_id": room_id, "content": text,
-        }, full_sign=True)
+        return await self._t.post(
+            f"{self._wc()}/webcast/room/chat/",
+            data={"room_id": room_id, "content": text},
+            full_sign=True,
+        )
 
     async def like(self, room_id: str, *, count: int = 1) -> dict[str, Any]:
-        return await self._t.post("/aweme/v1/live/like/", data={
-            "room_id": room_id, "count": count,
-        }, full_sign=True)
+        return await self._t.post(
+            f"{self._wc()}/webcast/room/like/",
+            data={"room_id": room_id, "count": count},
+            full_sign=True,
+        )
 
     async def gift_send(
         self, room_id: str, gift_id: str, *, count: int = 1,
@@ -1406,12 +1432,44 @@ class AsyncLiveAPI:
         }
         if to_user_id:
             payload["to_user_id"] = to_user_id
-        return await self._t.post("/aweme/v1/live/gift/send/", data=payload, full_sign=True)
+        return await self._t.post(
+            f"{self._wc()}/webcast/gift/send/",
+            data=payload,
+            full_sign=True,
+        )
 
-    async def recommend(self, *, count: int = 6) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/live/recommend/", params={
-            "count": count,
-        })
+    async def recommend(
+        self,
+        *,
+        count: int = 6,
+        channel_id: int = 21,
+        max_time: int = 0,
+        req_from: str = "feed_loadmore",
+    ) -> dict[str, Any]:
+        return await self._t.get(
+            f"{self._wc()}/webcast/feed/",
+            params={
+                "req_from": req_from,
+                "channel_id": channel_id,
+                "max_time": max_time,
+                "is_draw": 1,
+                "count": count,
+            },
+        )
+
+    async def check_alive(self, room_ids: str | list[str] | tuple[str, ...]) -> dict[str, Any]:
+        joined = ",".join(str(r) for r in room_ids) if isinstance(room_ids, (list, tuple)) else str(room_ids)
+        return await self._t.get(
+            f"{self._wc()}/webcast/room/check_alive/",
+            params={"room_ids": joined},
+        )
+
+    async def gift_list(self, room_id: str = "") -> dict[str, Any]:
+        params = {"room_id": room_id} if room_id else {}
+        return await self._t.get(
+            f"{self._wc()}/webcast/gift/list/",
+            params=params,
+        )
 
     async def search(
         self, keyword: str, *, offset: int = 0, count: int = 10,

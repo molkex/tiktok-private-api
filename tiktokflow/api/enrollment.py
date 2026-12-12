@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .mssdk import MSSDKAPI
+from .mssdk import AsyncMSSDKAPI, MSSDKAPI
 
 
 @dataclass
@@ -104,4 +104,47 @@ class Enrollment:
             report.dc_at_ok = _ok(step("dc_at", self.mssdk.dc_at))
         if include_did_cert:
             report.did_cert_ok = _ok(step("did_cert", self.mssdk.did_cert))
+        return report
+
+
+class AsyncEnrollment:
+    """Async counterpart of :class:`Enrollment`."""
+
+    def __init__(self, transport: Any, mssdk: AsyncMSSDKAPI | None = None) -> None:
+        self._t = transport
+        self.mssdk = mssdk or AsyncMSSDKAPI(transport)
+
+    async def run(
+        self,
+        *,
+        include_dc: bool = True,
+        include_did_cert: bool = False,
+    ) -> EnrollmentReport:
+        """Execute the cold-start chain once asynchronously and report per-step status."""
+        device = self._t.device
+        report = EnrollmentReport(
+            device_id=str(getattr(device, "device_id", "") or ""),
+            install_id=str(getattr(device, "install_id", "") or ""),
+        )
+
+        async def step(name: str, fn) -> Any:
+            try:
+                resp = await fn()
+                report.steps[name] = "ok" if _ok(resp) else "failed"
+                return resp
+            except Exception as exc:
+                report.steps[name] = f"error:{type(exc).__name__}"
+                return None
+
+        report.seed_ok = _ok(await step("get_seed", self.mssdk.get_seed))
+        dyn_task = await step("dyn_task", self.mssdk.dyn_task)
+        dyn_report = await step("dyn_report", self.mssdk.dyn_report)
+        report.dyn_ok = _ok(dyn_task) or _ok(dyn_report)
+        report.token_ok = _ok(await step("get_token", self.mssdk.get_token))
+        report.ri_report_ok = _ok(await step("ri_report", self.mssdk.ri_report))
+        if include_dc:
+            report.dctoken_ok = _ok(await step("get_dctoken", self.mssdk.get_dctoken))
+            report.dc_at_ok = _ok(await step("dc_at", self.mssdk.dc_at))
+        if include_did_cert:
+            report.did_cert_ok = _ok(await step("did_cert", self.mssdk.did_cert))
         return report

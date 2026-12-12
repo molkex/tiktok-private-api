@@ -54,7 +54,7 @@ Access levels:
 | **music** | ✅ `detail`, `videos`, `search`, `hot`, `recommended` | — | ✅ `collect`, `collection`, `user_collected` |
 | **comment** | ✅ `list`, `replies` | 🔴 `publish`, `digg` (returns ok, does not persist) | ✅ `delete`, `pin`, `unpin` |
 | **social** | ✅ `digg_list` | 🔴 `follow`, `like`, `repost`, `dislike`<br>✅ `unfollow`, `unlike`, `unrepost`, `block`, `remove_follower` (removals persist) | ✅ `friend_list`, `recommend_users` |
-| **live** | ✅ `recommend`, `search`, `room_info`, `comment_list` | 🟡 `room_enter`, `comment_send`, `like`, `gift_send` (verified on an emulator session, not fully re-verified on pure HTTP) | ✅ `room_create`, `room_finish` (your own stream) |
+| **live** | ✅ `recommend` (`/webcast/feed/`), `check_alive`, `gift_list`, `search` | 🟡 `room_enter`, `room_info`, `comment_list`, `comment_send`, `like`, `gift_send`, `room_audience` (migrated to `/webcast/*`) | ✅ `room_create`, `room_finish` (`/webcast/room/create/`, `/webcast/room/ping/anchor/`) |
 | **dm** | — | ✅ `send` · 🟡 `send_media`, `mute`, `delete_*`, `recall`, `stranger_*` (not re-verified) | ✅ `conversations`, `messages`, `unread_count`, `mark_read` |
 | **upload** | — | — | ✅ `creator_info`, `upload_video`, `upload_photo` (creator account required) |
 | **notice** | — | — | ✅ `multi`, `count`, `inbox`, `delete`, `shield` |
@@ -119,22 +119,25 @@ slide captcha; the local solver handles it. `twice_verify` (SMS/email re-auth)
 is a different flow and is **not** implemented: the solver raises there and the
 blocked response is returned unchanged.
 
-### Sticky writes (tooling ships as of 2026-12-12)
+### Sticky writes (tooling + Hybrid Oracle client ship as of 2026-12-12)
 
-`api.enrollment.Enrollment` runs the MSSDK cold start
+`api.enrollment.Enrollment` / `AsyncEnrollment` run the MSSDK cold start
 (`get_seed -> dyn_task -> dyn_report -> get_token -> ri_report -> dc/get_dctoken -> dc_at`).
-`api.writes.sticky_write` performs a write, then proves it with a read and
-retries with a fresh enrollment. Both are wired as `AndroidClient.enroll()` and
-`AndroidClient.write_sticky(action, verify)`. Whether engagement writes persist
-from pure HTTP is **still unproven** — that is the open question, not a claim.
+`api.writes.sticky_write` / `sticky_write_async` perform a write, then prove it
+with a read and retry with a fresh enrollment. Both are wired as
+`AndroidClient.enroll()` / `write_sticky()` and `AsyncAndroidClient.enroll()` / `write_sticky()`.
+For guaranteed engagement persist (`follow`/`unfollow`/`like`/`unlike`/`comment`),
+pass `oracle="http://127.0.0.1:8920"` (`HybridOracleClient` / `AsyncHybridOracleClient`,
+live-verified on a real Android Pixel 4 device).
 
 ## Platforms
 
 | | Android | iOS |
 |---|---|---|
-| device fingerprint | ✅ full, own `register_device` and `activation` | ✅ own device + transport |
-| transport | ✅ | ✅ |
-| 12 API modules | ✅ same for both | ✅ same for both |
+| device fingerprint | ✅ full, own `register_device` and `activation` | ✅ own `register_device` (v4), `IOSDevice`, and transport |
+| transport | ✅ sync + async (`bare=True` MSSDK, 100% parity) | ✅ sync + async (100% parity) |
+| 13 API modules | ✅ same for both (incl. `effect`, `/webcast/*` `live`) | ✅ same for both |
+| engagement writes | ✅ `HybridOracleClient` / `AsyncHybridOracleClient` (live-verified) | 🟡 reads/enrollment live; UI oracle Android-only |
 | select | `TikTokAPI(platform="android")` (default) | `TikTokAPI(platform="ios")` |
 
 ## Reliability

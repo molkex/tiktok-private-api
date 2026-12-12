@@ -12,6 +12,7 @@ from typing import Any
 from ..api import (
     CommentAPI,
     DMAPI,
+    EffectAPI,
     FeedAPI,
     LiveAPI,
     MSSDKAPI,
@@ -100,6 +101,7 @@ class AndroidClient:
         self.passport = PassportAPI(self.transport)
         self.live = LiveAPI(self.transport)
         self.dm = DMAPI(self.transport)
+        self.effect = EffectAPI(self.transport)
         self.mssdk = MSSDKAPI(self.transport)
 
     @property

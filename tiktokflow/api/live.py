@@ -1,79 +1,78 @@
-"""Live streaming endpoints: rooms, chat, gifts, recommendations.
+"""Live streaming endpoints: rooms, chat, gifts, recommendations (/webcast/*).
 
-Verified against v46 on the logged-in emulator (TTNet bridge). Every
-/aweme/v1/live/room/*, /aweme/v1/live/comment/*, /aweme/v1/live/like/,
-/aweme/v1/live/gift/send/ and /aweme/v1/live/recommend/ call now returns
-HTTP 502 — identical to a deliberately bogus path probed as a baseline
-(/aweme/v1/live/totally/bogus/path/), meaning the gateway no longer routes
-these at all in v46 (dead, not a soft "url doesn't match" JSON trap, but
-the same conclusion: no route). None of these appear as literal strings in
-the v46 APK's dex either (grepped every classes*.dex), consistent with the
-mobile client no longer using the /aweme/v1/live/* namespace for the live
-feature — TikTok's live product has moved to the separate `webcast`
-surface, which is out of scope for this pass (no webcast client wired into
-this SDK yet).
-
-Only /aweme/v1/live/search/ is confirmed alive: real, differentiated
-results (room_id, author, room_cover change per keyword/run) with
-status_code=0.
-
-/aweme/v1/live/room/enter/ — DEAD (HTTP 502).
-/aweme/v1/live/room/leave/ — DEAD (HTTP 502).
-/aweme/v1/live/room/info/ — DEAD (HTTP 502).
-/aweme/v1/live/room/create/ — DEAD (HTTP 502).
-/aweme/v1/live/room/finish/ — DEAD (HTTP 502).
-/aweme/v1/live/room/audience/ — DEAD (HTTP 502).
-/aweme/v1/live/comment/list/ — DEAD (HTTP 502).
-/aweme/v1/live/comment/send/ — DEAD (HTTP 502).
-/aweme/v1/live/like/ — DEAD (HTTP 502).
-/aweme/v1/live/gift/send/ — DEAD (HTTP 502).
-/aweme/v1/live/recommend/ — DEAD (HTTP 502).
-/aweme/v1/live/search/ — CONFIRMED WORKING (status_code=0, real rooms)."""
+Legacy /aweme/v1/live/* room/chat/like/gift/recommend routes return HTTP 502 on
+current builds; only /aweme/v1/live/search/ remains on the aweme surface.
+Live room/feed/gift/chat endpoints now route through the regional webcast host
+(``device.domain_selection.webcast``) under ``/webcast/*``."""
 from __future__ import annotations
 
 from typing import Any
 
 from ..transport.base import MobileTransport
 
+_DEFAULT_WEBCAST_HOST = "https://webcast16-normal-c-useast2a.tiktokv.com"
+
+
+def _webcast_base(transport: Any) -> str:
+    ds = getattr(getattr(transport, "device", None), "domain_selection", None)
+    host = getattr(ds, "webcast", "") if ds is not None else ""
+    return (host or _DEFAULT_WEBCAST_HOST).rstrip("/")
+
+
 class LiveAPI:
     def __init__(self, transport: MobileTransport):
         self._t = transport
 
+    def _wc(self) -> str:
+        return _webcast_base(self._t)
+
     # ── room management ──────────────────────────────────────────
 
     def room_enter(self, room_id: str) -> dict[str, Any]:
-        """/aweme/v1/live/room/enter/ — DEAD in v46: confirmed HTTP 502 on the
-        emulator (same as a bogus-path baseline), no route. Kept for API
-        shape / future reactivation only."""
-        return self._t.post("/aweme/v1/live/room/enter/", data={
-            "room_id": room_id,
-        }, full_sign=True)
+        """POST /webcast/room/enter/"""
+        return self._t.post(
+            f"{self._wc()}/webcast/room/enter/",
+            params={"room_id": room_id},
+            data={"room_id": room_id},
+            full_sign=True,
+        )
 
     def room_leave(self, room_id: str) -> dict[str, Any]:
-        """/aweme/v1/live/room/leave/ — DEAD in v46: confirmed HTTP 502."""
-        return self._t.post("/aweme/v1/live/room/leave/", data={
-            "room_id": room_id,
-        }, full_sign=True)
+        """POST /webcast/room/leave/"""
+        return self._t.post(
+            f"{self._wc()}/webcast/room/leave/",
+            data={"room_id": room_id},
+            full_sign=True,
+        )
 
     def room_info(self, room_id: str) -> dict[str, Any]:
-        """/aweme/v1/live/room/info/ — DEAD in v46: confirmed HTTP 502, even
-        against a real room_id pulled from a live search() result."""
-        return self._t.get("/aweme/v1/live/room/info/", params={
-            "room_id": room_id,
-        })
+        """GET /webcast/room/info/"""
+        return self._t.get(
+            f"{self._wc()}/webcast/room/info/",
+            params={"room_id": room_id},
+        )
 
-    def room_create(self, title: str, *, live_type: int = 0) -> dict[str, Any]:
-        """/aweme/v1/live/room/create/ — DEAD in v46: confirmed HTTP 502."""
-        return self._t.post("/aweme/v1/live/room/create/", data={
-            "title": title,
-            "live_type": live_type,
-        }, full_sign=True)
+    def room_create(self, title: str, *, live_type: int = 0, cover_uri: str = "") -> dict[str, Any]:
+        """POST /webcast/room/create/"""
+        data: dict[str, Any] = {"title": title, "live_type": live_type}
+        if cover_uri:
+            data["cover_uri"] = cover_uri
+        return self._t.post(
+            f"{self._wc()}/webcast/room/create/",
+            data=data,
+            full_sign=True,
+        )
 
-    def room_finish(self, room_id: str) -> dict[str, Any]:
-        """/aweme/v1/live/room/finish/ — DEAD in v46: confirmed HTTP 502."""
-        return self._t.post("/aweme/v1/live/room/finish/", data={
-            "room_id": room_id,
-        }, full_sign=True)
+    def room_finish(self, room_id: str, *, stream_id: str = "") -> dict[str, Any]:
+        """POST /webcast/room/ping/anchor/ with status=4 (end broadcast)."""
+        data: dict[str, Any] = {"room_id": room_id, "status": 4}
+        if stream_id:
+            data["stream_id"] = stream_id
+        return self._t.post(
+            f"{self._wc()}/webcast/room/ping/anchor/",
+            data=data,
+            full_sign=True,
+        )
 
     def room_audience(
         self,
@@ -82,12 +81,11 @@ class LiveAPI:
         cursor: int = 0,
         count: int = 20,
     ) -> dict[str, Any]:
-        """/aweme/v1/live/room/audience/ — DEAD in v46: confirmed HTTP 502."""
-        return self._t.get("/aweme/v1/live/room/audience/", params={
-            "room_id": room_id,
-            "cursor": cursor,
-            "count": count,
-        })
+        """GET /webcast/user/ranklist/"""
+        return self._t.get(
+            f"{self._wc()}/webcast/user/ranklist/",
+            params={"room_id": room_id, "cursor": cursor, "count": count},
+        )
 
     # ── live chat ─────────────────────────────────────────────────
 
@@ -98,28 +96,29 @@ class LiveAPI:
         cursor: int = 0,
         count: int = 20,
     ) -> dict[str, Any]:
-        """/aweme/v1/live/comment/list/ — DEAD in v46: confirmed HTTP 502."""
-        return self._t.get("/aweme/v1/live/comment/list/", params={
-            "room_id": room_id,
-            "cursor": cursor,
-            "count": count,
-        })
+        """GET /webcast/im/fetch/"""
+        return self._t.get(
+            f"{self._wc()}/webcast/im/fetch/",
+            params={"room_id": room_id, "cursor": cursor, "count": count},
+        )
 
     def comment_send(self, room_id: str, text: str) -> dict[str, Any]:
-        """/aweme/v1/live/comment/send/ — DEAD in v46: confirmed HTTP 502."""
-        return self._t.post("/aweme/v1/live/comment/send/", data={
-            "room_id": room_id,
-            "content": text,
-        }, full_sign=True)
+        """POST /webcast/room/chat/"""
+        return self._t.post(
+            f"{self._wc()}/webcast/room/chat/",
+            data={"room_id": room_id, "content": text},
+            full_sign=True,
+        )
 
     # ── interactions ──────────────────────────────────────────────
 
     def like(self, room_id: str, *, count: int = 1) -> dict[str, Any]:
-        """/aweme/v1/live/like/ — DEAD in v46: confirmed HTTP 502."""
-        return self._t.post("/aweme/v1/live/like/", data={
-            "room_id": room_id,
-            "count": count,
-        }, full_sign=True)
+        """POST /webcast/room/like/"""
+        return self._t.post(
+            f"{self._wc()}/webcast/room/like/",
+            data={"room_id": room_id, "count": count},
+            full_sign=True,
+        )
 
     def gift_send(
         self,
@@ -129,10 +128,7 @@ class LiveAPI:
         count: int = 1,
         to_user_id: str = "",
     ) -> dict[str, Any]:
-        """/aweme/v1/live/gift/send/ — DEAD in v46: confirmed HTTP 502. Not
-        found as a literal path in the v46 APK dex either; the live-gifting
-        flow has moved off /aweme/v1/live/* (likely to a webcast-domain
-        endpoint not covered by this client)."""
+        """POST /webcast/gift/send/"""
         payload: dict[str, Any] = {
             "room_id": room_id,
             "gift_id": gift_id,
@@ -140,15 +136,49 @@ class LiveAPI:
         }
         if to_user_id:
             payload["to_user_id"] = to_user_id
-        return self._t.post("/aweme/v1/live/gift/send/", data=payload, full_sign=True)
+        return self._t.post(
+            f"{self._wc()}/webcast/gift/send/",
+            data=payload,
+            full_sign=True,
+        )
 
-    # ── discovery ─────────────────────────────────────────────────
+    # ── discovery & room utilities ───────────────────────────────
 
-    def recommend(self, *, count: int = 6) -> dict[str, Any]:
-        """/aweme/v1/live/recommend/ — DEAD in v46: confirmed HTTP 502."""
-        return self._t.get("/aweme/v1/live/recommend/", params={
-            "count": count,
-        })
+    def recommend(
+        self,
+        *,
+        count: int = 6,
+        channel_id: int = 21,
+        max_time: int = 0,
+        req_from: str = "feed_loadmore",
+    ) -> dict[str, Any]:
+        """GET /webcast/feed/"""
+        return self._t.get(
+            f"{self._wc()}/webcast/feed/",
+            params={
+                "req_from": req_from,
+                "channel_id": channel_id,
+                "max_time": max_time,
+                "is_draw": 1,
+                "count": count,
+            },
+        )
+
+    def check_alive(self, room_ids: str | list[str] | tuple[str, ...]) -> dict[str, Any]:
+        """GET /webcast/room/check_alive/"""
+        joined = ",".join(str(r) for r in room_ids) if isinstance(room_ids, (list, tuple)) else str(room_ids)
+        return self._t.get(
+            f"{self._wc()}/webcast/room/check_alive/",
+            params={"room_ids": joined},
+        )
+
+    def gift_list(self, room_id: str = "") -> dict[str, Any]:
+        """GET /webcast/gift/list/"""
+        params = {"room_id": room_id} if room_id else {}
+        return self._t.get(
+            f"{self._wc()}/webcast/gift/list/",
+            params=params,
+        )
 
     def search(
         self,
@@ -157,11 +187,7 @@ class LiveAPI:
         offset: int = 0,
         count: int = 10,
     ) -> dict[str, Any]:
-        """/aweme/v1/live/search/ — CONFIRMED WORKING in v46: status_code=0
-        with real, differentiated results per keyword (verified: room_id /
-        author / room_cover change across calls; type=1 items carry a live
-        'lives' room with a real room_id, type=2 items are matched user
-        accounts with no active room)."""
+        """GET /aweme/v1/live/search/"""
         return self._t.get("/aweme/v1/live/search/", params={
             "keyword": keyword,
             "offset": offset,

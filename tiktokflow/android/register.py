@@ -259,9 +259,9 @@ def _parse_register_response(resp: httpx.Response, device: Device) -> Device:
 # ---------------------------------------------------------------------------
 
 def register_device(
+    device: Device | None = None,
     *,
     signer: Any | None = None,
-    device: Device | None = None,
     proxy: str | None = None,
     proxies: list[str] | None = None,
     timeout: float = 30.0,
@@ -323,9 +323,9 @@ def register_device(
 
 
 async def register_device_async(
+    device: Device | None = None,
     *,
     signer: Any | None = None,
-    device: Device | None = None,
     proxy: str | None = None,
     proxies: list[str] | None = None,
     client: httpx.AsyncClient | None = None,

@@ -6,6 +6,8 @@ confirms it. On failure the caller may re-enroll the session and try again.
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -74,4 +76,48 @@ def sticky_write(
                 except Exception:
                     pass
             sleep(backoff * attempt)
+    return result
+
+
+async def _maybe_await(val: Any) -> Any:
+    if inspect.isawaitable(val):
+        return await val
+    return val
+
+
+async def sticky_write_async(
+    action: Callable[[], Any],
+    verify: Callable[[], Any],
+    *,
+    attempts: int = 3,
+    reenroll: Callable[[], Any] | None = None,
+    backoff: float = 1.5,
+    sleep: Callable[[float], Any] = asyncio.sleep,
+) -> WriteResult:
+    """Async counterpart of :func:`sticky_write` supporting sync or async callables."""
+    result = WriteResult()
+    total = max(1, int(attempts))
+    for attempt in range(1, total + 1):
+        result.attempts = attempt
+        try:
+            result.responses.append(await _maybe_await(action()))
+        except Exception as exc:
+            result.reason = f"action:{type(exc).__name__}"
+        else:
+            try:
+                if await _maybe_await(verify()):
+                    result.ok = result.verified = True
+                    result.reason = "persisted"
+                    return result
+            except Exception as exc:
+                result.reason = f"verify:{type(exc).__name__}"
+            else:
+                result.reason = "not_persisted"
+        if attempt < total:
+            if reenroll is not None:
+                try:
+                    await _maybe_await(reenroll())
+                except Exception:
+                    pass
+            await _maybe_await(sleep(backoff * attempt))
     return result

@@ -36,37 +36,37 @@ IDC_DOMAIN_SELECTION: dict[str, dict[str, str]] = {
         "normal": "https://api16-normal-c-alisg.tiktokv.com",
         "applog": "https://log16-normal-alisg.tiktokv.com",
         "mssdk": "https://mssdk16-normal-alisg.tiktokv.com",
-        "webcast": "https://webcast19-normal-alisg.tiktokv.com",
+        "webcast": "https://webcast19-normal-c-alisg.tiktokv.com",
     },
     "maliva": {
         "normal": "https://api16-normal-c-useast2a.tiktokv.com",
         "applog": "https://log16-normal-useast1a.tiktokv.com",
         "mssdk": "https://mssdk16-normal-useast1a.tiktokv.com",
-        "webcast": "https://webcast16-normal-useast1a.tiktokv.com",
+        "webcast": "https://webcast16-normal-c-useast1a.tiktokv.com",
     },
     "useast2a": {
         "normal": "https://api16-normal-c-useast2a.tiktokv.com",
         "applog": "https://log16-normal-useast2a.tiktokv.com",
         "mssdk": "https://mssdk16-normal-useast2a.tiktokv.com",
-        "webcast": "https://webcast16-normal-useast2a.tiktokv.com",
+        "webcast": "https://webcast16-normal-c-useast2a.tiktokv.com",
     },
     "useast5": {
         "normal": "https://api16-normal-c-useast2a.tiktokv.com",
         "applog": "https://log16-normal-useast5.tiktokv.com",
         "mssdk": "https://mssdk16-normal-useast5.tiktokv.com",
-        "webcast": "https://webcast16-normal-useast5.tiktokv.com",
+        "webcast": "https://webcast-va.tiktokv.com",
     },
     "eu-ttp": {
         "normal": "https://api16-normal-c-useast2a.tiktokv.com",
         "applog": "https://log16-normal-useast1a.tiktokv.com",
         "mssdk": "https://mssdk16-normal-useast1a.tiktokv.com",
-        "webcast": "https://webcast16-normal-useast1a.tiktokv.com",
+        "webcast": "https://webcast16-normal-c-useast1a.tiktokv.com",
     },
     "ycru": {
         "normal": "https://api16-normal-ycru.tiktokv.com",
         "applog": "https://log16-normal-alisg.tiktokv.com",
         "mssdk": "https://mssdk16-normal-alisg.tiktokv.com",
-        "webcast": "https://webcast19-normal-alisg.tiktokv.com",
+        "webcast": "https://webcast19-normal-c-alisg.tiktokv.com",
     },
 }
 

@@ -119,6 +119,71 @@ class AsyncAndroidClient:
         """Login with SMS code and capture session cookies."""
         return await self.passport.sms_login(mobile, code)
 
+    async def register_sms(
+        self, mobile: str, code: str, *,
+        password: str | None = None, captcha: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a new account with phone number and SMS code."""
+        return await self.passport.mobile_register(
+            mobile, code, password=password, captcha=captcha,
+        )
+
+    async def send_sms_code(
+        self, mobile: str, *, scene: str = "register",
+        captcha: str | None = None,
+    ) -> dict[str, Any]:
+        """Request SMS verification code for registration or login."""
+        return await self.passport.send_sms_code(mobile, scene=scene, captcha=captcha)
+
+    async def setup_totp(self) -> dict[str, Any]:
+        """Initiate TOTP enrollment (returns shared secret and URI)."""
+        return await self.passport.totp_register()
+
+    async def confirm_totp(self, code: str) -> dict[str, Any]:
+        """Confirm and activate TOTP using the 6-digit authenticator code."""
+        bind_res = await self.passport.totp_bind_verify(code)
+        if bind_res.get("message") == "success" or \
+                bind_res.get("data", {}).get("error_code") == 0:
+            try:
+                await self.passport.totp_enable_2sv()
+            except Exception:
+                pass
+        return bind_res
+
+    async def enroll(
+        self, *, include_dc: bool = True, include_did_cert: bool = False,
+    ):
+        """Mint a device when needed, then run the MSSDK cold start asynchronously."""
+        from ..api.enrollment import AsyncEnrollment
+
+        if not getattr(self.device, "device_id", ""):
+            from .register import register_device_async
+
+            minted = await register_device_async(signer=self._signer)
+            self.device = minted
+            self.transport.device = minted
+        return await AsyncEnrollment(self.transport, self.mssdk).run(
+            include_dc=include_dc, include_did_cert=include_did_cert,
+        )
+
+    async def write_sticky(
+        self,
+        action: Any,
+        verify: Any,
+        *,
+        attempts: int = 3,
+    ):
+        """Run a write and prove it persisted, re-enrolling between tries."""
+        from ..api.writes import sticky_write_async
+
+        return await sticky_write_async(
+            action, verify, attempts=attempts, reenroll=self.enroll,
+        )
+
+    async def set_username(self, username: str) -> dict[str, Any]:
+        """Change public account handle (@username)."""
+        return await self.user.set_unique_id(username)
+
     async def close(self) -> None:
         await self.transport.close()
 

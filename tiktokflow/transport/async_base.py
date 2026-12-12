@@ -221,7 +221,11 @@ class AsyncMobileTransport:
         headers: Mapping[str, str] | None = None,
         raw: bool = False,
         full_sign: bool | None = None,
+        skip_app_id: bool = False,
+        bare: bool = False,
         proto_mode: str = "feed",
+        sign_mode: str | None = None,
+        argus_proto: dict[str, Any] | None = None,
     ) -> Any:
         if self.rate_limiter is not None:
             await self.rate_limiter.async_acquire(
@@ -229,12 +233,6 @@ class AsyncMobileTransport:
             )
 
         url = path if path.startswith("http") else f"{self.base_url}{path}"
-
-        merged_params = dict(self.device.common_params())
-        if params:
-            merged_params.update({k: str(v) for k, v in params.items()})
-        query_string = urlencode(merged_params)
-        full_url = f"{url}?{query_string}"
 
         body_bytes: bytes | None = None
         if content is not None:
@@ -247,24 +245,51 @@ class AsyncMobileTransport:
             else:
                 body_bytes = urlencode(data).encode()
 
-        use_full_sign = self.full_sign if full_sign is None else full_sign
-        api_path = path.split("?")[0] if "?" in path else path
-        if not api_path.startswith("/"):
-            from urllib.parse import urlparse
-            api_path = urlparse(api_path).path
-        sign_headers, _ts = await self._sign_and_guard(
-            mode=getattr(self, "_sign_mode", "default") or "default",
-            query_string=query_string,
-            body=body_bytes,
-            path=api_path,
-            method=method,
-            use_full_sign=use_full_sign,
-        )
+        if bare:
+            merged_params: dict[str, str] = {}
+            if params:
+                merged_params.update({k: str(v) for k, v in params.items()})
+            query_string = urlencode(merged_params) if merged_params else ""
+            full_url = f"{url}?{query_string}" if query_string else url
+            hdrs: dict[str, str] = {
+                "User-Agent": self.device.user_agent,
+                "Accept-Encoding": "gzip, deflate",
+            }
+            cookie = self.device.cookie_string()
+            if cookie:
+                hdrs["Cookie"] = cookie
+            if headers:
+                hdrs.update(headers)
+        else:
+            merged_params = dict(self.device.common_params())
+            if skip_app_id:
+                merged_params.pop("aid", None)
+                merged_params.pop("app_name", None)
+            if params:
+                merged_params.update({k: str(v) for k, v in params.items()})
+            query_string = urlencode(merged_params)
+            full_url = f"{url}?{query_string}"
 
-        hdrs: dict[str, str] = dict(self.device.headers())
-        hdrs.update(sign_headers)
-        if headers:
-            hdrs.update(headers)
+            use_full_sign = self.full_sign if full_sign is None else full_sign
+            api_path = path.split("?")[0] if "?" in path else path
+            if not api_path.startswith("/"):
+                from urllib.parse import urlparse
+                api_path = urlparse(api_path).path
+            sign_headers, _ts = await self._sign_and_guard(
+                mode=sign_mode or getattr(self, "_sign_mode", "default") or "default",
+                query_string=query_string,
+                body=body_bytes,
+                path=api_path,
+                method=method,
+                use_full_sign=use_full_sign,
+            )
+
+            hdrs = dict(self.device.headers())
+            if skip_app_id:
+                hdrs.pop("x-ss-dp", None)
+            hdrs.update(sign_headers)
+            if headers:
+                hdrs.update(headers)
 
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
