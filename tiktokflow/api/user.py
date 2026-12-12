@@ -198,8 +198,13 @@ class UserAPI:
         }
         if sec_user_id:
             params["sec_user_id"] = sec_user_id
-        result = self._t.get("/aweme/v1/user/follower/list/", params=params, bare=True)
-        if result.get("_empty") and web_fallback and sec_user_id:
+        try:
+            result = self._t.get("/aweme/v1/user/follower/list/", params=params, bare=True)
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
+        if web_fallback and sec_user_id and not (
+            result.get("followers") or result.get("followings") or result.get("userList")
+        ):
             from ..web.scraper import user_followers_web
             web = user_followers_web(sec_user_id, max_cursor=max_time, count=count)
             if web:
@@ -228,8 +233,13 @@ class UserAPI:
         }
         if sec_user_id:
             params["sec_user_id"] = sec_user_id
-        result = self._t.get("/aweme/v1/user/following/list/", params=params, bare=True)
-        if result.get("_empty") and web_fallback and sec_user_id:
+        try:
+            result = self._t.get("/aweme/v1/user/following/list/", params=params, bare=True)
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
+        if web_fallback and sec_user_id and not (
+            result.get("followers") or result.get("followings") or result.get("userList")
+        ):
             from ..web.scraper import user_following_web
             web = user_following_web(sec_user_id, max_cursor=max_time, count=count)
             if web:

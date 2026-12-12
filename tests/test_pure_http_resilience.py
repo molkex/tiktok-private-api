@@ -77,6 +77,38 @@ class TestPureHttpResilienceSync(unittest.TestCase):
         self.assertEqual(res, {"sticker_infos": []})
         self.assertTrue(t.get.call_args_list[1].args[0].startswith(USDS_BASE))
 
+    def test_web_scraper_uses_aid_1988_and_sync_fallbacks(self) -> None:
+        from tiktokflow.web import scraper
+
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.content = b'{"ok": true}'
+        fake_resp.json.return_value = {"ok": True}
+
+        with patch("curl_cffi.requests.get", return_value=fake_resp) as cg:
+            scraper.comments_web("111")
+            self.assertIn("aid=1988", cg.call_args.args[0])
+            scraper.comment_replies_web("111", "222")
+            self.assertIn("aid=1988", cg.call_args.args[0])
+            scraper.user_followers_web("sec1")
+            self.assertIn("aid=1988", cg.call_args.args[0])
+            scraper.user_following_web("sec1")
+            self.assertIn("aid=1988", cg.call_args.args[0])
+
+        t = MagicMock()
+        t.get.side_effect = ServerError("502")
+        with patch("tiktokflow.web.scraper.comment_replies_web", return_value={"comments": [{"cid": "r1"}]}):
+            rep = CommentAPI(t).replies("111", "222")
+        self.assertEqual(rep["_source"], "web_api")
+
+        with patch("tiktokflow.web.scraper.user_followers_web", return_value={"userList": [{"user": {"id": "1"}}]}):
+            fl = UserAPI(t).follower_list("123", sec_user_id="sec1")
+        self.assertEqual(fl["_source"], "web_api")
+
+        with patch("tiktokflow.web.scraper.user_following_web", return_value={"userList": [{"user": {"id": "2"}}]}):
+            fg = UserAPI(t).following_list("123", sec_user_id="sec1")
+        self.assertEqual(fg["_source"], "web_api")
+
 
 class TestPureHttpResilienceAsync(unittest.IsolatedAsyncioTestCase):
     async def test_async_search_music_comment_user_effect_and_totp(self) -> None:
@@ -130,6 +162,22 @@ class TestPureHttpResilienceAsync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ts, 1700000000)
         signer.sign.assert_awaited_once()
         await tr.close()
+
+    async def test_async_comment_replies_and_user_lists_fallback(self) -> None:
+        t = MagicMock()
+        t.get = AsyncMock(side_effect=ServerError("502"))
+
+        with patch("tiktokflow.web.scraper.comment_replies_web", return_value={"comments": [{"cid": "r2"}]}):
+            rep = await AsyncCommentAPI(t).replies("111", "222")
+        self.assertEqual(rep["_source"], "web_api")
+
+        with patch("tiktokflow.web.scraper.user_followers_web", return_value={"userList": [{"user": {"id": "3"}}]}):
+            fl = await AsyncUserAPI(t).follower_list("123", sec_user_id="sec1")
+        self.assertEqual(fl["_source"], "web_api")
+
+        with patch("tiktokflow.web.scraper.user_following_web", return_value={"userList": [{"user": {"id": "4"}}]}):
+            fg = await AsyncUserAPI(t).following_list("123", sec_user_id="sec1")
+        self.assertEqual(fg["_source"], "web_api")
 
 
 if __name__ == "__main__":

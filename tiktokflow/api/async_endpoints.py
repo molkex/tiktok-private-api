@@ -161,6 +161,7 @@ class AsyncUserAPI:
     async def follower_list(
         self, user_id: str, *, max_time: int = 0, count: int = 20,
         offset: int = 0, sec_user_id: str = "", source_type: int = 1,
+        web_fallback: bool = True,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "user_id": user_id, "max_time": max_time,
@@ -168,11 +169,24 @@ class AsyncUserAPI:
         }
         if sec_user_id:
             params["sec_user_id"] = sec_user_id
-        return await self._t.get("/aweme/v1/user/follower/list/", params=params)
+        try:
+            result = await self._t.get("/aweme/v1/user/follower/list/", params=params, bare=True)
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
+        if web_fallback and sec_user_id and not (
+            result.get("followers") or result.get("followings") or result.get("userList")
+        ):
+            from ..web.scraper import user_followers_web
+            web = await asyncio.to_thread(user_followers_web, sec_user_id, max_cursor=max_time, count=count)
+            if web:
+                web["_source"] = "web_api"
+                return web
+        return result
 
     async def following_list(
         self, user_id: str, *, max_time: int = 0, count: int = 20,
         offset: int = 0, sec_user_id: str = "", source_type: int = 1,
+        web_fallback: bool = True,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "user_id": user_id, "max_time": max_time,
@@ -180,7 +194,19 @@ class AsyncUserAPI:
         }
         if sec_user_id:
             params["sec_user_id"] = sec_user_id
-        return await self._t.get("/aweme/v1/user/following/list/", params=params)
+        try:
+            result = await self._t.get("/aweme/v1/user/following/list/", params=params, bare=True)
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
+        if web_fallback and sec_user_id and not (
+            result.get("followers") or result.get("followings") or result.get("userList")
+        ):
+            from ..web.scraper import user_following_web
+            web = await asyncio.to_thread(user_following_web, sec_user_id, max_cursor=max_time, count=count)
+            if web:
+                web["_source"] = "web_api"
+                return web
+        return result
 
     async def block_list(self, *, count: int = 20, offset: int = 0) -> dict[str, Any]:
         return await self._t.get("/aweme/v1/user/block/list/", params={
@@ -768,11 +794,22 @@ class AsyncCommentAPI(_AsyncOracleMixin):
 
     async def replies(
         self, aweme_id: str, comment_id: str, *, cursor: int = 0, count: int = 20,
+        web_fallback: bool = True,
     ) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/comment/list/reply/", params={
-            "item_id": aweme_id, "comment_id": comment_id,
-            "cursor": cursor, "count": count,
-        })
+        try:
+            result = await self._t.get("/aweme/v1/comment/list/reply/", params={
+                "item_id": aweme_id, "comment_id": comment_id,
+                "cursor": cursor, "count": count,
+            })
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
+        if web_fallback and not result.get("comments"):
+            from ..web.scraper import comment_replies_web
+            web = await asyncio.to_thread(comment_replies_web, aweme_id, comment_id, cursor=cursor, count=count)
+            if web:
+                web["_source"] = "web_api"
+                return web
+        return result
 
     async def publish(
         self,

@@ -121,7 +121,33 @@ def oembed(aweme_id: str) -> dict[str, Any] | None:
 def comments_web(aweme_id: str, *, cursor: int = 0, count: int = 20) -> dict[str, Any] | None:
     """Fetch comments via TikTok public web API."""
     url = (f"https://www.tiktok.com/api/comment/list/"
-           f"?aweme_id={aweme_id}&cursor={cursor}&count={count}")
+           f"?aid=1988&aweme_id={aweme_id}&cursor={cursor}&count={count}")
+    try:
+        from curl_cffi import requests as cr
+        resp = cr.get(url, headers=_HEADERS, impersonate="chrome146", timeout=10)
+    except ImportError:
+        import httpx
+        with httpx.Client(timeout=10, follow_redirects=True) as c:
+            resp = c.get(url, headers=_HEADERS)
+    if resp.status_code != 200 or not resp.content:
+        return None
+    try:
+        return resp.json()
+    except (ValueError, KeyError):
+        return None
+
+
+def comment_replies_web(
+    aweme_id: str,
+    comment_id: str,
+    *,
+    cursor: int = 0,
+    count: int = 20,
+) -> dict[str, Any] | None:
+    """Fetch comment replies via TikTok public web API."""
+    url = (f"https://www.tiktok.com/api/comment/list/reply/"
+           f"?aid=1988&item_id={aweme_id}&comment_id={comment_id}"
+           f"&cursor={cursor}&count={count}")
     try:
         from curl_cffi import requests as cr
         resp = cr.get(url, headers=_HEADERS, impersonate="chrome146", timeout=10)
@@ -172,7 +198,7 @@ def user_posts_web(sec_user_id: str, *, cursor: int = 0, count: int = 35) -> dic
 def user_followers_web(sec_user_id: str, *, min_cursor: int = 0, max_cursor: int = 0, count: int = 30) -> dict[str, Any] | None:
     """Fetch followers via TikTok public web API (scene=67)."""
     url = (f"https://www.tiktok.com/api/user/list/"
-           f"?scene=67&secUid={sec_user_id}&minCursor={min_cursor}"
+           f"?aid=1988&scene=67&secUid={sec_user_id}&minCursor={min_cursor}"
            f"&maxCursor={max_cursor}&count={count}")
     try:
         from curl_cffi import requests as cr
@@ -192,7 +218,7 @@ def user_followers_web(sec_user_id: str, *, min_cursor: int = 0, max_cursor: int
 def user_following_web(sec_user_id: str, *, min_cursor: int = 0, max_cursor: int = 0, count: int = 30) -> dict[str, Any] | None:
     """Fetch following via TikTok public web API (scene=21)."""
     url = (f"https://www.tiktok.com/api/user/list/"
-           f"?scene=21&secUid={sec_user_id}&minCursor={min_cursor}"
+           f"?aid=1988&scene=21&secUid={sec_user_id}&minCursor={min_cursor}"
            f"&maxCursor={max_cursor}&count={count}")
     try:
         from curl_cffi import requests as cr

@@ -88,14 +88,25 @@ class CommentAPI:
         *,
         cursor: int = 0,
         count: int = 20,
+        web_fallback: bool = True,
     ) -> dict[str, Any]:
-        """/aweme/v1/comment/list/reply/ — replies to a comment."""
-        return self._t.get("/aweme/v1/comment/list/reply/", params={
-            "item_id": aweme_id,
-            "comment_id": comment_id,
-            "cursor": cursor,
-            "count": count,
-        })
+        """/aweme/v1/comment/list/reply/ — replies to a comment, with web fallback."""
+        try:
+            result = self._t.get("/aweme/v1/comment/list/reply/", params={
+                "item_id": aweme_id,
+                "comment_id": comment_id,
+                "cursor": cursor,
+                "count": count,
+            })
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
+        if web_fallback and not result.get("comments"):
+            from ..web.scraper import comment_replies_web
+            web = comment_replies_web(aweme_id, comment_id, cursor=cursor, count=count)
+            if web:
+                web["_source"] = "web_api"
+                return web
+        return result
 
     def publish(
         self,
