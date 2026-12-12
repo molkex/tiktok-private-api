@@ -6,6 +6,7 @@ open SDK. Strictly iOS-only (never imports ``android/`` or ``web/``).
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import random
@@ -36,6 +37,14 @@ def _ios_resolution(device: IOSDevice) -> str:
     return res.replace("x", "*", 1) if res else res
 
 
+def _screen_width(resolution: str) -> int:
+    head = resolution.split("*", 1)[0].split("x", 1)[0]
+    try:
+        return int(head)
+    except ValueError:
+        return 0
+
+
 def _ios_tz_offset(device: IOSDevice) -> int:
     raw = getattr(device, "timezone_offset", "")
     try:
@@ -43,6 +52,22 @@ def _ios_tz_offset(device: IOSDevice) -> int:
     except (TypeError, ValueError):
         tz_name = str(getattr(device, "timezone_name", "") or "America/New_York")
         return live_utc_offset_seconds(tz_name)
+
+
+def _ensure_ios_identifiers(device: IOSDevice) -> tuple[str, str, str]:
+    """Ensure ``idfv``, ``cdid``, and ``idfa`` are populated consistently on ``device``."""
+    idfv = str(getattr(device, "idfv", "") or "").upper()
+    if not idfv:
+        idfv = str(uuid.uuid4()).upper()
+        if hasattr(device, "idfv"):
+            device.idfv = idfv
+    cdid = str(getattr(device, "cdid", "") or "").upper()
+    if not cdid:
+        cdid = str(uuid.uuid4()).upper()
+        if hasattr(device, "cdid"):
+            device.cdid = cdid
+    idfa = str(getattr(device, "idfa", "") or "00000000-0000-0000-0000-000000000000")
+    return idfv, cdid, idfa
 
 
 def _build_ios_register_payload(device: IOSDevice) -> dict[str, Any]:
@@ -53,10 +78,10 @@ def _build_ios_register_payload(device: IOSDevice) -> dict[str, Any]:
     resolution = _ios_resolution(device)
     reg = str(device.region or "US").upper()
     lang = str(device.language or "en").lower()
-    idfv = str(getattr(device, "idfv", "") or uuid.uuid4()).upper()
-    cdid = str(getattr(device, "cdid", "") or uuid.uuid4()).upper()
-    idfa = str(getattr(device, "idfa", "") or "00000000-0000-0000-0000-000000000000")
+    idfv, cdid, idfa = _ensure_ios_identifiers(device)
     build_num = str(getattr(device, "build_number", "") or getattr(device, "manifest_version_code", "") or "")
+    carrier = str(getattr(device, "carrier", "") or "Orange")
+    mcc_mnc = str(getattr(device, "mcc_mnc", "") or "26003")
 
     return {
         "magic_tag": "ss_app_log",
@@ -67,7 +92,7 @@ def _build_ios_register_payload(device: IOSDevice) -> dict[str, Any]:
             "device_model": device.device_type,
             "app_name": TIKTOK_APP_NAME,
             "vendor_id": idfv,
-            "carrier": str(getattr(device, "carrier", "") or ""),
+            "carrier": carrier,
             "scene": 0,
             "sdk_version": 272,
             "custom": {
@@ -98,7 +123,7 @@ def _build_ios_register_payload(device: IOSDevice) -> dict[str, Any]:
             "app_language": lang,
             "carrier_region": reg.lower(),
             "is_upgrade_user": False,
-            "mcc_mnc": str(getattr(device, "mcc_mnc", "") or ""),
+            "mcc_mnc": mcc_mnc,
             "aid": str(TIKTOK_AID),
             "package": TIKTOK_PACKAGE,
             "is_jailbroken": False,
@@ -107,59 +132,86 @@ def _build_ios_register_payload(device: IOSDevice) -> dict[str, Any]:
             "app_version": device.app_version,
             "resolution": resolution,
             "timezone": tz_offset // 3600,
-            "openudid": device.openudid,
-            "device_id": 0,
-            "device_platform": "iphone",
-            "device_brand": "Apple",
-            "device_type": device.device_type,
         },
-        "_gen_ts": int(time.time()),
     }
 
 
 def _build_ios_register_query(device: IOSDevice) -> dict[str, str]:
-    ts_ms = str(int(time.time() * 1000))
+    tz_offset = _ios_tz_offset(device)
+    tz_name = str(getattr(device, "timezone_name", "") or "America/New_York")
+    resolution = _ios_resolution(device)
     reg = str(device.region or "US").upper()
     lang = str(device.language or "en").lower()
     build_num = str(getattr(device, "build_number", "") or getattr(device, "manifest_version_code", "") or "")
+    idfv, cdid, idfa = _ensure_ios_identifiers(device)
+    mcc_mnc = str(getattr(device, "mcc_mnc", "") or "26003")
     return {
+        "tt_data": "a",
         "aid": TIKTOK_AID,
-        "app_name": TIKTOK_APP_NAME,
-        "version_code": str(device.version_code or device.app_version),
-        "version_name": device.app_version,
-        "build_number": build_num,
-        "manifest_version_code": build_num,
-        "update_version_code": build_num,
-        "channel": device.channel,
-        "device_type": device.device_type,
-        "device_brand": "Apple",
-        "device_platform": "iphone",
-        "os": "iOS",
-        "os_version": device.os_version,
-        "os_api": str(getattr(device, "os_api", "") or IOS_OS_API),
-        "resolution": _ios_resolution(device),
-        "dpi": str(device.dpi),
+        "trigger_from": "",
+        "is_activated": "0",
+        "version_code": device.app_version,
         "language": lang,
-        "region": reg,
-        "sys_region": reg,
+        "app_name": TIKTOK_APP_NAME,
+        "app_version": device.app_version,
+        "op_region": reg,
         "carrier_region": reg,
-        "app_language": lang,
+        "residence": "",
+        "channel": device.channel,
+        "mcc_mnc": mcc_mnc,
+        "tz_offset": str(tz_offset),
+        "device_id": "",
+        "sys_region": reg,
         "locale": f"{lang}-{reg}",
+        "screen_width": str(_screen_width(resolution)),
         "openudid": device.openudid,
-        "cdid": device.cdid,
-        "idfa": str(getattr(device, "idfa", "") or "00000000-0000-0000-0000-000000000000"),
-        "idfv": str(getattr(device, "idfv", "") or ""),
-        "ac": "wifi",
-        "timezone_name": str(getattr(device, "timezone_name", "") or "America/New_York"),
-        "timezone_offset": str(_ios_tz_offset(device)),
-        "SdkToken": "all",
-        "GetSeed": "all",
-        "_rticket": ts_ms,
-        "ts": str(int(time.time())),
+        "cdid": cdid,
+        "os_api": str(getattr(device, "os_api", "") or IOS_OS_API),
+        "idfv": idfv,
+        "ac": "WIFI",
+        "os_version": device.os_version,
+        "app_language": lang,
+        "tz_name": tz_name,
+        "current_region": "",
+        "device_platform": "iphone",
+        "build_number": build_num,
+        "device_type": device.device_type,
+        "idfa": idfa,
+        "cronet_version": "0a4e76a8_2026-11-10",
+        "ttnet_version": "4.2.243.30-tiktok",
+        "use_store_region_cookie": "1",
     }
 
 
+def _build_ios_register_headers(
+    device: IOSDevice,
+    encrypted_body: bytes,
+    sign_hdrs: dict[str, str],
+) -> dict[str, str]:
+    reg = str(device.region or "US").upper()
+    mcc_mnc = str(getattr(device, "mcc_mnc", "") or "26003")
+    headers: dict[str, str] = {
+        "aid": TIKTOK_AID,
+        "sdk-version": "2",
+        "content-type": "application/octet-stream;tt-data=a",
+        "user-agent": device.user_agent,
+        "tt-request-time": str(int(time.time() * 1000)),
+        "passport-sdk-version": "5.12.1",
+        "x-tt-dm-status": "login=0;ct=0;rt=0",
+        "accept": "application/json",
+        "x-tt-request-tag": "t=0;n=1",
+        "x-tt-app-init-region": f"carrierregion={reg};mccmnc={mcc_mnc};sysregion={reg};",
+        "x-ss-dp": TIKTOK_AID,
+        "accept-encoding": "gzip, deflate, br",
+    }
+    if not any(k.lower() == "x-ss-stub" for k in sign_hdrs):
+        headers["x-ss-stub"] = hashlib.md5(encrypted_body).hexdigest().upper()
+    headers.update(sign_hdrs)
+    return headers
+
+
 def _prepare_request(device: IOSDevice, signer: Any) -> tuple[str, bytes, dict[str, str]]:
+    _ensure_ios_identifiers(device)
     payload_bytes = json.dumps(_build_ios_register_payload(device), separators=(",", ":")).encode("utf-8")
     qs = urlencode(_build_ios_register_query(device))
     encrypted_body = signer.ttencrypt(payload_bytes)
@@ -181,20 +233,14 @@ def _prepare_request(device: IOSDevice, signer: Any) -> tuple[str, bytes, dict[s
         manifest_version_code=str(device.manifest_version_code or device.build_number or ""),
         hw_model=hw_model,
     )
-    headers = {
-        "User-Agent": device.user_agent,
-        "Content-Type": "application/octet-stream;tt-data=a",
-        "x-ss-stub": hashlib.md5(encrypted_body).hexdigest().upper(),
-        "x-tt-dm-status": "login=0;ct=0;rt=1",
-        "x-vc-bdturing-sdk-version": "2.4.4",
-    }
-    headers.update(sign_hdrs)
+    headers = _build_ios_register_headers(device, encrypted_body, sign_hdrs)
     return f"{IOS_DEVICE_REGISTER_URL}?{qs}", encrypted_body, headers
 
 
 async def _prepare_request_async(device: IOSDevice, signer: Any) -> tuple[str, bytes, dict[str, str]]:
     import inspect
 
+    _ensure_ios_identifiers(device)
     payload_bytes = json.dumps(_build_ios_register_payload(device), separators=(",", ":")).encode("utf-8")
     qs = urlencode(_build_ios_register_query(device))
     if inspect.iscoroutinefunction(signer.ttencrypt):
@@ -225,14 +271,7 @@ async def _prepare_request_async(device: IOSDevice, signer: Any) -> tuple[str, b
     else:
         sign_hdrs, _ = signer.sign(**sign_kw)
 
-    headers = {
-        "User-Agent": device.user_agent,
-        "Content-Type": "application/octet-stream;tt-data=a",
-        "x-ss-stub": hashlib.md5(encrypted_body).hexdigest().upper(),
-        "x-tt-dm-status": "login=0;ct=0;rt=1",
-        "x-vc-bdturing-sdk-version": "2.4.4",
-    }
-    headers.update(sign_hdrs)
+    headers = _build_ios_register_headers(device, encrypted_body, sign_hdrs)
     return f"{IOS_DEVICE_REGISTER_URL}?{qs}", encrypted_body, headers
 
 
@@ -267,9 +306,22 @@ def _apply_register_response(resp: httpx.Response, device: IOSDevice) -> IOSDevi
                 except Exception:
                     pass
 
+    cookie_mapping = {
+        "ttreq": "ttreq",
+        "odin_tt": "odin_tt",
+        "msToken": "msToken",
+        "d_ticket": "d_ticket",
+        "cmpl_token": "cmpl_token",
+        "store-country-code": "store_country_code",
+    }
     for cookie_str in resp.headers.get_list("set-cookie"):
-        if cookie_str.startswith("ttreq="):
-            device.ttreq = cookie_str.split("=", 1)[1].split(";")[0].strip()
+        name_value = str(cookie_str).split(";", 1)[0].strip()
+        if "=" not in name_value:
+            continue
+        name, _, value = name_value.partition("=")
+        attr = cookie_mapping.get(name.strip())
+        if attr and value.strip() and hasattr(device, attr):
+            setattr(device, attr, value.strip())
 
     return device
 
@@ -342,7 +394,7 @@ async def register_device_async(
         except RuntimeError as exc:
             last_err = exc
             if attempt < max_retries - 1:
-                time.sleep(0.5 * (attempt + 1))
+                await asyncio.sleep(0.5 * (attempt + 1))
                 continue
             raise
     raise last_err or RuntimeError("iOS device_register failed")
