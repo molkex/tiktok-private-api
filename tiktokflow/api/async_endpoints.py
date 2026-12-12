@@ -172,6 +172,163 @@ class AsyncUserAPI:
     async def set_settings(self, **settings: Any) -> dict[str, Any]:
         return await self._t.post("/aweme/v1/user/set/settings/", data=settings)
 
+    async def info(
+        self,
+        *,
+        username: str = "",
+        sec_user_id: str = "",
+        user_id: str = "",
+        web_fallback: bool = True,
+    ) -> dict[str, Any]:
+        """Lookup user profile by username, sec_user_id, or numeric user_id."""
+        if username and not (user_id or sec_user_id):
+            resolved = await self.resolve_username(username)
+            if resolved is not None:
+                return resolved
+        return await self.profile_other(user_id=user_id, sec_user_id=sec_user_id)
+
+    async def _commit_user(self, **field: Any) -> dict[str, Any]:
+        return await self._t.post("/aweme/v1/commit/user/", data=field)
+
+    async def set_nickname(self, nickname: str) -> dict[str, Any]:
+        return await self._commit_user(nickname=nickname)
+
+    async def set_signature(self, signature: str) -> dict[str, Any]:
+        return await self._commit_user(signature=signature)
+
+    async def set_unique_id(self, unique_id: str) -> dict[str, Any]:
+        return await self._commit_user(unique_id=unique_id)
+
+    async def upload_avatar(self, path_or_bytes: str | bytes | bytearray) -> dict[str, Any]:
+        import uuid as _uuid
+
+        if isinstance(path_or_bytes, (bytes, bytearray)):
+            data = bytes(path_or_bytes)
+        else:
+            if not os.path.isfile(path_or_bytes):
+                raise FileNotFoundError(path_or_bytes)
+            with open(path_or_bytes, "rb") as _f:
+                data = _f.read()
+        if not data:
+            raise TikTokError("upload_avatar: empty image data")
+
+        me = (await self.profile_self()).get("user") or {}
+        uid = str(me.get("uid") or getattr(self._t.device, "user_id", "") or "")
+        sec_uid = me.get("sec_uid", "") or ""
+        qp = dict(self._t.device.common_params())
+        qp["source"] = "0"
+        qp["retry_type"] = "no_retry"
+        if uid:
+            qp["uid"] = uid
+        if sec_uid:
+            qp["sec_uid"] = sec_uid
+
+        boundary = str(_uuid.uuid4())
+        parts: list[bytes] = []
+        for k, v in qp.items():
+            vb = str(v).encode("utf-8")
+            parts.append(
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{k}"\r\n'
+                f"Content-Type: text/plain; charset=UTF-8\r\n"
+                f"Content-Length: {len(vb)}\r\n"
+                f"Content-Transfer-Encoding: binary\r\n\r\n".encode("utf-8")
+                + vb + b"\r\n"
+            )
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="avatar.png"\r\n'
+            f"Content-Type: application/octet-stream\r\n"
+            f"Content-Length: {len(data)}\r\n"
+            f"Content-Transfer-Encoding: binary\r\n\r\n".encode("utf-8")
+            + data + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        )
+        up_res = await self._t.post(
+            "/aweme/v1/upload/image/",
+            params={"source": "0", "retry_type": "no_retry"},
+            content=b"".join(parts),
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            full_sign=True,
+        )
+        uri = (up_res.get("data") or {}).get("uri") or up_res.get("uri") or ""
+        if uri:
+            await self._t.post(
+                "/aweme/v1/commit/user/",
+                data={"page_from": "7", "avatar_source": "1", "avatar_uri": uri},
+                full_sign=True,
+            )
+        return await self.profile_self()
+
+    async def set_who_can_comment(self, value: int) -> dict[str, Any]:
+        return await self.set_settings(field="comment", value=value)
+
+    async def set_who_can_duet(self, value: int) -> dict[str, Any]:
+        return await self.set_settings(field="duet", value=value)
+
+    async def set_who_can_stitch(self, value: int) -> dict[str, Any]:
+        return await self.set_settings(field="stitch", value=value)
+
+    async def set_who_can_download(self, value: int) -> dict[str, Any]:
+        return await self.set_settings(field="download_setting", value=value)
+
+    async def set_who_can_react(self, value: int) -> dict[str, Any]:
+        return await self.set_settings(field="react", value=value)
+
+    async def set_private_account(self, private: bool) -> dict[str, Any]:
+        return await self.set_settings(field="private_account", value=1 if private else 0)
+
+    async def set_dm_privacy(self, value: int) -> dict[str, Any]:
+        return await self.set_settings(field="chat_set", value=value)
+
+    async def privacy_settings(self) -> dict[str, Any]:
+        settings = await self.settings()
+        profile = (await self.profile_self()).get("user", {})
+        keys = (
+            "comment", "duet", "stitch", "react", "download_setting",
+            "download_prompt", "chat_set", "chat_user_type",
+            "chat_settings_panel", "chat_setting_open_everyone",
+            "sug_to_who_share_link",
+        )
+        result: dict[str, Any] = {k: settings[k] for k in keys if k in settings}
+        result["private_account"] = profile.get("secret")
+        return result
+
+    async def account_status(self) -> dict[str, Any]:
+        return await self._t.get("/tiktok/account/status/get/v1")
+
+    async def get_qrcode(self, object_id: str = "", schema_type: int = 1, meta_params: str = "{}") -> dict[str, Any]:
+        params: dict[str, Any] = {"schema_type": schema_type, "meta_params": meta_params}
+        if object_id:
+            params["object_id"] = object_id
+        return await self._t.get("/aweme/v1/fancy/qrcode/info/", params=params)
+
+    async def unlink_twitter(self) -> dict[str, Any]:
+        return await self._t.get("/aweme/v1/twitter/unbind/")
+
+    async def link_twitter(self, twitter_id: str, twitter_name: str, access_token: str, secret_token: str) -> dict[str, Any]:
+        return await self._t.get("/aweme/v1/twitter/bind/", params={
+            "twitter_id": twitter_id, "twitter_name": twitter_name,
+            "access_token": access_token, "secret_token": secret_token,
+        })
+
+    async def unlink_instagram(self) -> dict[str, Any]:
+        return await self._t.get("/aweme/v1/instagram/unbind/")
+
+    async def link_instagram(self, instagram_id: str, instagram_name: str, access_token: str) -> dict[str, Any]:
+        return await self._t.get("/aweme/v1/instagram/bind/", params={
+            "instagram_id": instagram_id, "instagram_name": instagram_name,
+            "access_token": access_token,
+        })
+
+    async def unlink_youtube(self) -> dict[str, Any]:
+        return await self._t.get("/aweme/v1/youtube/unbind/")
+
+    async def link_youtube(self, youtube_id: str, youtube_name: str, access_token: str) -> dict[str, Any]:
+        return await self._t.get("/aweme/v1/youtube/bind/", params={
+            "youtube_id": youtube_id, "youtube_name": youtube_name,
+            "access_token": access_token,
+        })
+
 
 # ── Video ────────────────────────────────────────────────────────────
 
@@ -267,6 +424,30 @@ class AsyncVideoAPI:
         return await self._t.get("/aweme/v1/feed/", params={
             "count": count, "type": 5, "aweme_id": aweme_id,
         })
+
+    async def insights(
+        self,
+        aweme_id: str,
+        *,
+        insight_types: str | list[str] = (
+            "video_retention_rate_history_7d",
+            "video_like_distrubution_7d",
+        ),
+    ) -> dict[str, Any]:
+        if isinstance(insight_types, str):
+            insight_types = [insight_types]
+        type_requests = json.dumps([{"aweme_id": aweme_id, "insigh_type": t} for t in insight_types])
+        return await self._t.post("/aweme/v1/data/insighs/", data={"type_requests": type_requests}, full_sign=True)
+
+    async def insights_v2(self, aweme_id: str, *, insight_type: str = "video_retention_rate_history_7d") -> dict[str, Any]:
+        type_requests = json.dumps([{"aweme_id": aweme_id, "insigh_type": insight_type}])
+        return await self._t.get("/aweme/v2/data/insight", params={"type_requests": type_requests})
+
+    async def pin(self, aweme_id: str) -> dict[str, Any]:
+        return await self._t.post("/tiktok/user/top_item/create/v1/", params={"item_id": aweme_id}, full_sign=True)
+
+    async def unpin(self, aweme_id: str) -> dict[str, Any]:
+        return await self._t.post("/tiktok/user/top_item/delete/v1/", params={"item_id": aweme_id}, full_sign=True)
 
 
 # ── Upload ───────────────────────────────────────────────────────────
@@ -406,6 +587,17 @@ class AsyncSearchAPI:
 
     async def discover(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
         return await self._t.get(f"{SEARCH_BASE}/aweme/v1/discover/search/", params={
+            "keyword": keyword, "offset": offset, "count": count,
+        })
+
+    async def users(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
+        res = await self.general(keyword, offset=offset, count=count)
+        if res.get("data"):
+            return res
+        return await self.user_suggestions(keyword, count=count)
+
+    async def music(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
+        return await self._t.get(f"{SEARCH_BASE}/aweme/v1/music/search/", params={
             "keyword": keyword, "offset": offset, "count": count,
         })
 
@@ -573,6 +765,16 @@ class AsyncCommentAPI(_AsyncOracleMixin):
         }, data={
             "aweme_id": aweme_id, "comment_id": comment_id, "digg_type": digg_type,
         }, full_sign=True)
+
+    async def pin(self, aweme_id: str, comment_id: str, *, op: int = 1) -> dict[str, Any]:
+        return await self._t.post("/tiktok/comment/pin/v1", params={
+            "item_id": aweme_id, "comment_id": comment_id, "op": op,
+        }, data={
+            "item_id": aweme_id, "comment_id": comment_id, "op": str(op),
+        }, full_sign=True)
+
+    async def unpin(self, aweme_id: str, comment_id: str) -> dict[str, Any]:
+        return await self.pin(aweme_id, comment_id, op=2)
 
 
 # ── Social ───────────────────────────────────────────────────────────
@@ -894,6 +1096,251 @@ class AsyncPassportAPI:
     async def switch_account(self) -> dict[str, Any]:
         return await self._t.post("/passport/account/switch/v2/", full_sign=True)
 
+    @staticmethod
+    def _p(path: str) -> str:
+        from .passport import PASSPORT_BASE
+        if path.startswith(("http://", "https://")):
+            return path
+        return f"{PASSPORT_BASE}{path if path.startswith('/') else '/' + path}"
+
+    async def user_login(
+        self,
+        *,
+        email: str | None = None,
+        mobile: str | None = None,
+        username: str | None = None,
+        account: str | None = None,
+        password: str,
+        token: str | None = None,
+        captcha: str | None = None,
+        scene: int | None = None,
+    ) -> dict[str, Any]:
+        from .passport import _mix
+        data: dict[str, Any] = {"password": _mix(password), "mix_mode": "1"}
+        if email:
+            data["email"] = email
+        if mobile:
+            data["mobile"] = mobile
+        if username:
+            data["username"] = username.lower()
+        if account:
+            data["account"] = account
+        if token:
+            data["token"] = token
+        if captcha:
+            data["captcha"] = captcha
+        if scene:
+            data["scene"] = str(scene)
+        return await self._login_request("/passport/user/login/", data)
+
+    async def mobile_login(
+        self, mobile: str, password: str, *, captcha: str | None = None, scene: int | None = None,
+    ) -> dict[str, Any]:
+        return await self.user_login(mobile=mobile, password=password, captcha=captcha, scene=scene)
+
+    async def username_login(
+        self, username: str, password: str, *, captcha: str | None = None,
+    ) -> dict[str, Any]:
+        return await self.user_login(username=username, password=password, captcha=captcha)
+
+    async def email_code_login(self, email: str, code: str, *, type_: int = 13) -> dict[str, Any]:
+        return await self._login_request("/passport/app/email/code_login/", {
+            "email": email, "code": code, "type": str(type_), "mix_mode": "1",
+        })
+
+    @staticmethod
+    def _oauth_params(
+        platform: str, access_token: str | None, code: str | None,
+        expires_in: int | None, platform_app_id: str | None, extra: dict[str, str] | None,
+    ) -> dict[str, str]:
+        data: dict[str, str] = {"platform": platform}
+        if access_token:
+            data["access_token"] = access_token
+        if expires_in:
+            data["expires_in"] = str(expires_in)
+        if code:
+            data["code"] = code
+        if platform_app_id:
+            data["platform_app_id"] = platform_app_id
+        if extra:
+            data.update(extra)
+        return data
+
+    async def oauth_login(
+        self, platform: str, *, access_token: str | None = None, code: str | None = None,
+        expires_in: int | None = None, platform_app_id: str | None = None, extra: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return await self._login_request(
+            "/passport/auth/login/",
+            self._oauth_params(platform, access_token, code, expires_in, platform_app_id, extra),
+        )
+
+    async def oauth_login_only(
+        self, platform: str, *, access_token: str | None = None, code: str | None = None,
+        expires_in: int | None = None, platform_app_id: str | None = None, extra: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return await self._login_request(
+            "/passport/auth/login_only/",
+            self._oauth_params(platform, access_token, code, expires_in, platform_app_id, extra),
+        )
+
+    async def qr_get_qrcode(self, *, service: str | None = None) -> dict[str, Any]:
+        data = {"scene": "0", "use_native": "0"}
+        if service:
+            data["service"] = service
+        return await self._t.post("/passport/mobile/get_qrcode/", data=data, full_sign=True)
+
+    async def qr_check_qrconnect(self, token: str, *, service: str | None = None) -> dict[str, Any]:
+        data = {"token": token, "scene": "0", "use_native": "0"}
+        if service:
+            data["service"] = service
+        return await self._login_request("/passport/mobile/check_qrconnect/", data)
+
+    async def qr_confirm(self, token: str, csrf_token: str, *, approve: bool = True) -> dict[str, Any]:
+        return await self._t.post("/passport/mobile/confirm_qrcode/", data={
+            "token": token, "decision": "0" if approve else "1", "csrf_token": csrf_token,
+        }, full_sign=True)
+
+    async def refresh_session(self) -> dict[str, Any]:
+        return await self.token_beat()
+
+    async def mobile_register(
+        self, mobile: str, code: str, *, password: str | None = None, captcha: str | None = None,
+    ) -> dict[str, Any]:
+        from .passport import _mix
+        data: dict[str, Any] = {
+            "mobile": _mix(mobile), "code": _mix(code), "mix_mode": "1", "fixed_mix_mode": "1",
+        }
+        if password:
+            data["password"] = _mix(password)
+        if captcha:
+            data["captcha"] = captcha
+        return await self._login_request("/passport/mobile/register/", data)
+
+    async def username_register(self, username: str, password: str) -> dict[str, Any]:
+        return await self._login_request("/passport/username/register/", {
+            "username": username, "password": password, "mix_mode": "1",
+        })
+
+    async def set_login_name(self, username: str) -> dict[str, Any]:
+        return await self._t.post("/passport/login_name/update/", data={
+            "login_name": username, "mix_mode": "1",
+        }, full_sign=True)
+
+    async def verify_email_code(self, code: str, *, type_: int) -> dict[str, Any]:
+        return await self._t.post("/passport/email/verify/", data={
+            "type": str(type_), "code": code, "mix_mode": "1",
+        }, full_sign=True)
+
+    async def validate_mobile_code(
+        self, code: str, type_: int, *, need_ticket: bool = True,
+        scene: int | None = None, shark_ticket: str | None = None,
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "code": code, "type": str(type_),
+            "need_ticket": "1" if need_ticket else "0",
+            "mix_mode": "1", "fixed_mix_mode": "1",
+        }
+        if scene:
+            data["scene"] = str(scene)
+        if shark_ticket:
+            data["shark_ticket"] = shark_ticket
+        return await self._t.post("/passport/mobile/validate_code/v1/", data=data, full_sign=True)
+
+    async def check_mobile_code(self, mobile: str, code: str, *, type_: int) -> dict[str, Any]:
+        return await self._t.post("/passport/mobile/check_code/", data={
+            "mobile": mobile, "code": code, "type": str(type_),
+            "mix_mode": "1", "fixed_mix_mode": "1",
+        }, full_sign=True)
+
+    async def reset_password_by_email_ticket(self, password: str, ticket: str) -> dict[str, Any]:
+        return await self._login_request("/passport/password/reset_by_email_ticket/", {
+            "password": password, "ticket": ticket, "mix_mode": "1",
+        })
+
+    async def reset_password_by_ticket(self, password: str, ticket: str) -> dict[str, Any]:
+        return await self._login_request("/passport/password/reset_by_ticket/", {
+            "password": password, "ticket": ticket, "mix_mode": "1",
+        })
+
+    async def change_password(self, current_password: str, new_password: str) -> dict[str, Any]:
+        return await self._t.post("/passport/password/update/", data={
+            "current_password": current_password, "password": new_password, "mix_mode": "1",
+        }, full_sign=True)
+
+    async def change_password_v2(
+        self, new_password: str, *, rule_strategies: str | None = None, passport_ticket: str | None = None,
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = {"password": new_password, "mix_mode": "1"}
+        if rule_strategies:
+            data["rule_strategies"] = rule_strategies
+        else:
+            data["rules_version"] = "v2"
+        if passport_ticket:
+            data["passport_ticket"] = passport_ticket
+        return await self._t.post("/passport/password/change/v2/", data=data, full_sign=True)
+
+    async def set_password(self, password: str) -> dict[str, Any]:
+        return await self._t.post("/passport/password/set/", data={
+            "password": password, "mix_mode": "1",
+        }, full_sign=True)
+
+    async def verify_password(self, password: str) -> dict[str, Any]:
+        from .passport import _mix
+        return await self._t.post("/passport/password/check/", data={
+            "password": _mix(password), "mix_mode": "1",
+        }, full_sign=True)
+
+    async def change_mobile(
+        self, mobile: str, code: str, *, captcha: str | None = None, ticket: str | None = None,
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = {"mobile": mobile, "code": code, "mix_mode": "1"}
+        if captcha:
+            data["captcha"] = captcha
+        if ticket:
+            data["ticket"] = ticket
+        return await self._t.post("/passport/mobile/change/v1/", data=data, full_sign=True)
+
+    def _csrf_headers(self) -> dict[str, str]:
+        tok = getattr(self._t.device, "passport_csrf_token", "")
+        return {"x-tt-passport-csrf-token": tok} if tok else {}
+
+    async def totp_status(self) -> dict[str, Any]:
+        return await self._t.get(self._p("/passport/totp/status/"), extra_headers=self._csrf_headers(), full_sign=True)
+
+    async def totp_register(self, *, ticket: str | None = None) -> dict[str, Any]:
+        data: dict[str, Any] = {"aid": getattr(self._t.device, "aid", "") or "1233", "device_id": self._t.device.device_id}
+        if ticket:
+            data["verify_ticket"] = ticket
+        return await self._t.post(self._p("/passport/totp/register/v2/"), data=data, extra_headers=self._csrf_headers(), full_sign=True)
+
+    async def totp_bind_verify(self, code: str, *, ticket: str | None = None) -> dict[str, Any]:
+        data: dict[str, Any] = {"aid": getattr(self._t.device, "aid", "") or "1233", "code": code}
+        if ticket:
+            data["verify_ticket"] = ticket
+        return await self._t.post(self._p("/passport/totp/bind_verify/"), data=data, extra_headers=self._csrf_headers(), full_sign=True)
+
+    async def totp_enable_2sv(self) -> dict[str, Any]:
+        return await self._t.post(
+            self._p("/passport/safe/two_step_verification/add_verification/v2/"),
+            data={"verify_way": "totp", "is_default": "1"},
+            extra_headers=self._csrf_headers(),
+            full_sign=True,
+        )
+
+    async def totp_verify(self, code: str, *, ticket: str | None = None) -> dict[str, Any]:
+        data: dict[str, Any] = {"aid": getattr(self._t.device, "aid", "") or "1233", "code": code}
+        if ticket:
+            data["ticket"] = ticket
+        return await self._login_request("/passport/totp/verify/", data)
+
+    async def two_step_verification_list(self) -> dict[str, Any]:
+        return await self._t.get(
+            self._p("/passport/safe/two_step_verification/get_verification_list/"),
+            extra_headers=self._csrf_headers(),
+            full_sign=True,
+        )
+
 
 # ── Live ─────────────────────────────────────────────────────────────
 
@@ -994,6 +1441,15 @@ class AsyncDMAPI:
         return await self._t.post("/v2/conversation/create/", data={
             "user_id": to_user_id,
         }, full_sign=True, proto_mode="generic")
+
+    async def create_group_conversation(self, to_user_ids: list[str], *, name: str = "") -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "to_user_ids": ",".join(to_user_ids),
+            "conversation_type": "2",
+        }
+        if name:
+            data["conversation_name"] = name
+        return await self._t.post("/v2/conversation/create/", data=data, full_sign=True, proto_mode="generic")
 
     async def delete_conversation(self, conversation_id: str) -> dict[str, Any]:
         return await self._t.post("/v1/conversation/delete/", data={
