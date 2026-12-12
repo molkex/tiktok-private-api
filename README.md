@@ -56,10 +56,11 @@ Public reads work on a freshly minted device, no TikTok account needed:
 | `tt.feed`       | `for_you`                                                                                   |
 | `tt.user`       | `profile_other`, `info`, `resolve_username`, `follower_list`, `following_list`              |
 | `tt.video`      | `detail`, `multi_detail`, `stats`                                                           |
-| `tt.comment`    | `list`, `replies`                                                                           |
+| `tt.comment`    | `list`, `replies` (auto `web_api` fallback)                                                 |
 | `tt.search`     | `general`, `users`, `videos`, `suggestions`, `hot_list`, `hashtag_search`, `hashtag_detail`, `hashtag_videos`, `music` |
 | `tt.music`      | `detail`, `videos`, `search`, `recommended`, `hot`                                          |
-| `tt.live`       | `recommend`, `room_info`, `search`                                                          |
+| `tt.live`       | `recommend`, `check_alive`, `gift_list`, `room_info`, `search` (`/webcast/*`)               |
+| `tt.effect`     | `detail`, `videos`                                                                          |
 | `tt.social`     | `digg_list`, `recommend_users`                                                              |
 
 ```python
@@ -121,10 +122,19 @@ d.load_session_env("~/.secrets.env")
 tt = TikTokAPI(api_key="sk_live_...", device=d)
 ```
 
-TikTok sometimes shows a captcha during SMS send; `send_sms_code` and
-`username_login` accept a `captcha=` arg. For automated solving, set
-`RUCAPTCHA_API_KEY` and the client will use the 2captcha/rucaptcha
-Coordinates method.
+TikTok sometimes shows a slide captcha during login, SMS send, or registration.
+The SDK includes a **local slide-captcha solver** (`core/bdturing.py`, enabled by
+default) — install the optional extras to use it:
+
+```bash
+pip install "tiktok-private-api[captcha]"        # numpy + Pillow
+pip install "tiktok-private-api[captcha-fast]"   # + opencv-python-headless
+```
+
+Set `TIKTOKFLOW_AUTO_CAPTCHA=0` to disable auto-solving and pass a `captcha=`
+ticket manually, or set `RUCAPTCHA_API_KEY` for external 2captcha/rucaptcha solving.
+For email account registration + MSSDK cold-start enrollment, see
+`tiktokflow.api.registration.register_email_account` and `tt.enroll()`.
 
 ## The write caveat (read this before shipping anything)
 
@@ -141,26 +151,30 @@ What this means in practice:
   metadata, comment lists.
 - **Removals are reliable** — `unfollow`, `unlike`, `delete`, `uncollect`,
   `remove_follower` work from pure HTTP.
-- **Writes are flaky** — `follow`, `like`, `comment.publish`, `collect`
-  may or may not stick. Treat them as fire-and-forget until you verify.
+- **Writes are flaky on pure HTTP** — `follow`, `like`, `comment.publish`, `collect`
+  may or may not stick without an on-device execution context.
 
-If sticky writes matter for your use case (growth tools, engagement
-automation, posting at scale), you need an on-device executor to replay
-the write with real signals. Ping [`@mxmtkchk`](https://t.me/mxmtkchk)
-— that integration is available separately.
+For MSSDK cold-start enrollment and verified writes, use `tt.enroll()` /
+`tt.write_sticky()`. For guaranteed engagement persist (`follow`/`unfollow`/
+`like`/`unlike`/`comment`), route writes through an attached on-device worker via
+`HybridOracleClient` / `AsyncHybridOracleClient` (`oracle="http://127.0.0.1:8920"`).
+Ping [`@mxmtkchk`](https://t.me/mxmtkchk) for the on-device worker integration.
 
-## Android vs iOS
+## Android vs iOS vs Web
 
-Same API surface, different device identity and transport. Switch with
-one argument:
+Same SDK entry point across platforms, with dedicated device identity and transport:
 
 ```python
-tt = TikTokAPI(api_key="sk_live_...", platform="ios")
-feed = tt.feed.for_you(count=10)   # same call, iOS endpoints under the hood
+# Android (default) & iOS (pure-HTTP register_device v4 + IOSClient)
+tt_ios = TikTokAPI(api_key="sk_live_...", platform="ios")
+feed = tt_ios.feed.for_you(count=10)
+
+# Web (desktop / mobile_ios / mobile_android) with hosted X-Bogus / X-Gnarly signing
+# export TIKTOKFLOW_WEB_SIGNING=1
+tt_web = TikTokAPI(api_key="sk_live_...", platform="web")
 ```
 
-Android is the primary target and gets new endpoints first; iOS mirrors
-the module layout and reuses the method names.
+Android and iOS share 100% sync/async parity across all 13 API modules.
 
 ## Rate limits & reliability
 
@@ -207,18 +221,19 @@ tt = TikTokAPI(
 )
 ```
 
-### Device persistence
+### Device persistence & multi-account
 
 A registered device is a reusable identity. Save it, load it, treat it as
 one TikTok account's phone.
 
 ```python
+from tiktokflow import DEFAULT_SIGNING_SERVER
 from tiktokflow.android.device import Device
 from tiktokflow.android.register import register_device
-from tiktokflow.android.remote_signer import RemoteSigner
+from tiktokflow.transport.signer import RemoteSigner
 
-signer = RemoteSigner("https://sign.54-38-243-162.nip.io", "sk_live_...")
-device = register_device(signer=signer)
+signer = RemoteSigner(DEFAULT_SIGNING_SERVER, "sk_live_...")
+device = register_device(Device(region="US", language="en"), signer=signer)
 device.save("device.json")
 
 # Later
@@ -228,32 +243,22 @@ tt = TikTokAPI(api_key="sk_live_...", device=device)
 
 Session cookies (after login) ride on the Device too and go into
 `~/.secrets.env` via `device.save_session_env()` / `device.load_session_env()`.
-
-### Multi-account
-
-For managing many accounts programmatically, the SDK ships an SQLite-backed
-registry:
-
-```python
-from tiktokflow.android.account_store import AccountStore
-
-store = AccountStore()                       # ~/.tiktokflow/accounts.db, chmod 600
-store.add("alice", device=device)
-account = store.get("alice")
-tt = TikTokAPI(api_key="sk_live_...", device=account.device)
-```
+For email registration with pluggable mailboxes (`MailTm`, `InboxKitten`), see
+`tiktokflow.api.registration.register_email_account`.
 
 ### Async
 
 ```python
 import asyncio
+from tiktokflow import DEFAULT_SIGNING_SERVER
 from tiktokflow.android.async_client import AsyncAndroidClient
-from tiktokflow.android.remote_signer import RemoteSigner
 from tiktokflow.android.device import Device
+from tiktokflow.transport.signer import AsyncRemoteSigner
 
 async def main():
-    signer = RemoteSigner("https://sign.54-38-243-162.nip.io", "sk_live_...")
-    async with AsyncAndroidClient(Device(), signer=signer) as tt:
+    signer = AsyncRemoteSigner(DEFAULT_SIGNING_SERVER, "sk_live_...")
+    async with AsyncAndroidClient(Device(region="US", language="en"), signer=signer) as tt:
+        await tt.enroll(include_dc=False)
         feed = await tt.feed.for_you(count=10)
         print(len(feed["aweme_list"]))
 
@@ -270,17 +275,18 @@ tt = TikTokAPI(api_key="sk_live_...", rate_limit=20.0)   # 20 req/s client-side
 
 ## Supported endpoints
 
-Twelve domain modules on both Android and iOS, exposed as
+Thirteen domain modules on both Android and iOS (sync and async), exposed as
 `tt.<module>.<method>`:
 
 - `feed` — For You, Following, Friends, Nearby
 - `user` — profiles, followers, following, settings, edit profile, privacy, block list
-- `video` — detail, multi-detail, stats, my posts, favorites, collections, pin, delete, watch history, liked, insights
+- `video` — detail, multi-detail, stats, related, my posts, favorites, collections, pin, delete, watch history, liked, insights
 - `comment` — list, replies, publish, delete, digg
 - `search` — universal / video / user search, suggestions, hot list, hashtag search + detail + videos, music
 - `social` — follow, unfollow, like, unlike, block, dislike, repost, friend list, digg list, recommend users, remove follower
 - `music` — detail, videos by track, search, hot, recommended, collect, collections
-- `live` — recommend, search, room info, enter/leave, comments, gifts, like, create/finish
+- `live` — recommend, check_alive, gift_list, search, room info, enter/leave, comments, gifts, like, create/finish (`/webcast/*`)
+- `effect` — effect/sticker detail, videos by effect
 - `dm` — conversations, messages, send text/image/video, mark read, unread count, mute, stranger inbox, recall
 - `upload` — video upload, photo-carousel upload, creator info
 - `notice` — notifications multi, inbox, count, delete, shield

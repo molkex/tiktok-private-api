@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** a free API key, no payment — message [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) and send `/key` (one active key per user). Reads work with the trial key on first run; a key lifts the limits.
 
-Last updated: 2026-12-12.
+Last updated: 2026-12-13 (`v0.5.0`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -48,11 +48,11 @@ Access levels:
 | Module | ZD (read) | LI (read + write) | OWN (your account / content) |
 |---|---|---|---|
 | **feed** | ✅ `for_you` | ✅ `following`, `friends` | — |
-| **user** | ✅ `profile_other`, `by_id`, `resolve_username`, `info`, `followers`, `following` | ✅ `block`, `unblock` | ✅ `profile_self`, `settings`, edits (`nickname`, `signature`, `avatar`, `privacy`, `dm_privacy`, `link_social`) — server throttles rapid edits |
+| **user** | ✅ `profile_other`, `by_id`, `resolve_username`, `info`, `followers` / `following` (`aid=1988` `web_api` fallbacks) | ✅ `block`, `unblock` | ✅ `profile_self`, `settings`, edits (`nickname`, `signature`, `avatar`, `privacy`, `dm_privacy`, `link_social`) — server throttles rapid edits |
 | **video** | ✅ `detail`, `multi_detail`, `stats`, `related` | 🔴 `collect` (returns ok, does not persist) | ✅ `my_posts`, `favorites`, `liked`, `watch_history`, `collections`, `insights`, `delete`, `pin`, `unpin` |
-| **search** | ✅ `suggestions`, `hot_list`, `users` | 🟡 `general`, `videos`, `music`, `hashtags` (often empty without login) | ✅ `search_history` |
-| **music** | ✅ `detail`, `videos`, `search`, `hot`, `recommended` | — | ✅ `collect`, `collection`, `user_collected` |
-| **comment** | ✅ `list`, `replies` | 🔴 `publish`, `digg` (returns ok, does not persist) | ✅ `delete`, `pin`, `unpin` |
+| **search** | ✅ `suggestions` (USDS fallback), `hot_list` (USDS fallback), `users` | 🟡 `general`, `videos`, `music`, `hashtags` (often empty without login) | ✅ `search_history` |
+| **music** | ✅ `detail`, `videos`, `search`, `hot` (USDS), `recommended` (`/aweme/v1/music/choices/`) | — | ✅ `collect`, `collection`, `user_collected` |
+| **comment** | ✅ `list`, `replies` (`aid=1988` `web_api` fallbacks) | 🔴 `publish`, `digg` (pure HTTP drops; use `HybridOracleClient`) | ✅ `delete`, `pin`, `unpin` |
 | **social** | ✅ `digg_list` | 🔴 `follow`, `like`, `repost`, `dislike`<br>✅ `unfollow`, `unlike`, `unrepost`, `block`, `remove_follower` (removals persist) | ✅ `friend_list`, `recommend_users` |
 | **live** | ✅ `recommend` (`/webcast/feed/`), `check_alive`, `gift_list`, `search` | 🟡 `room_enter`, `room_info`, `comment_list`, `comment_send`, `like`, `gift_send`, `room_audience` (migrated to `/webcast/*`) | ✅ `room_create`, `room_finish` (`/webcast/room/create/`, `/webcast/room/ping/anchor/`) |
 | **dm** | — | ✅ `send` · 🟡 `send_media`, `mute`, `delete_*`, `recall`, `stranger_*` (not re-verified) | ✅ `conversations`, `messages`, `unread_count`, `mark_read` |

@@ -29,7 +29,7 @@ from .core import (
 )
 from .errors import AuthError, InvalidRequest, RateLimitError, ServerError, TikTokError
 
-__version__ = "0.4.6"
+__version__ = "0.5.0"
 
 SIGNING_SERVER_ENV = "TIKTOKFLOW_SIGNING_SERVER"
 WEB_SIGNING_ENV = "TIKTOKFLOW_WEB_SIGNING"
