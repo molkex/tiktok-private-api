@@ -42,6 +42,10 @@ _logger = logging.getLogger(__name__)
 
 CAPTCHA_MAX_RETRIES = 2
 CAPTCHA_INITIAL_BACKOFF = 1.0
+# The slide solver ships with the SDK, so auto-solve is on by default.
+# Set TIKTOKFLOW_AUTO_CAPTCHA=0 to disable and pass your own captcha= ticket.
+AUTO_CAPTCHA_ENV = "TIKTOKFLOW_AUTO_CAPTCHA"
+# Kept for backward compatibility: the local solver does not need a paid key.
 RUCAPTCHA_ENV = "TIKTOKFLOW_RUCAPTCHA_KEY"
 
 
@@ -49,38 +53,71 @@ def _is_captcha_blocked(resp: Any) -> tuple[bool, dict | None]:
     """Classify a passport response as captcha-blocked.
 
     Returns (needs_captcha, challenge_hint). challenge_hint carries
-    decision_conf / challenge_code when bdturing's detector surfaces them;
-    None when the only signal was an opaque empty/-1 body (common on
-    registration endpoints that silently refuse before emitting a challenge
-    descriptor).
+    ``kind``, ``challenge_code``, ``decision_conf``, and ``verify_ticket``
+    when bdturing's detector surfaces them; ``(False, None)`` when the body
+    is an opaque empty/-1 silent device-trust drop or a clean response.
     """
     if not isinstance(resp, dict):
         return False, None
     if resp.get("_empty") and resp.get("status_code") == -1:
-        return True, None
-    # Auto-captcha detection (bdturing) is not part of the open SDK; a manual
-    # captcha= ticket on the request still works. See STATUS.md.
+        return False, None
+
+    from ..core import bdturing
+
+    desc = bdturing.detect_challenge(resp, url="/passport/")
+    if desc.present:
+        hint = {
+            "kind": desc.kind,
+            "challenge_code": desc.challenge_code,
+            "decision_conf": desc.decision_conf or desc.secondary_decision_conf,
+            "verify_ticket": desc.verify_ticket,
+        }
+        return True, hint
     return False, None
 
 
 def _solve_bdturing_ticket(
     transport: MobileTransport, *, detail: str, challenge_code: int | None,
 ) -> str:
-    """Run one end-to-end bdturing slide-captcha solve and return the ticket
-    to attach as the `captcha` field on the replayed request.
+    """Run one end-to-end bdturing slide-captcha solve, return the ticket.
 
-    Reuses the existing bdturing module (fetch_challenge → solve_slide →
-    verify → extract_ticket) — no new signing or crypto here.
+    fetch_challenge -> solve_slide -> gen_trajectory -> verify ->
+    extract_ticket. The ticket goes into the `captcha` field of the replayed
+    request. Raises when the challenge descriptor is incomplete or verify
+    yields nothing, in which case `_captcha_retry` returns the blocked
+    response unchanged.
+
+    The solver needs numpy + Pillow (extra: `pip install
+    tiktok-private-api[captcha]`); cv2 is used when available.
     """
-    # The automated slide-captcha solver (bdturing) is not part of the open
-    # SDK. Pass a captcha= ticket from your own solver, or use the hosted
-    # signing service. This path is only reached when TIKTOKFLOW_RUCAPTCHA_KEY
-    # is set and a challenge was detected; _captcha_retry catches the error and
-    # returns the response as-is.
-    raise RuntimeError(
-        "auto captcha solving is not part of the open SDK; "
-        "pass captcha=<ticket> or use the hosted signing service"
+    from ..core import bdturing
+
+    challenge = bdturing.fetch_challenge(
+        transport, challenge_code=challenge_code, detail=detail or '',
     )
+    data = challenge.get('data') or {}
+    question = data.get('question') or {}
+    captcha_id = data.get('id', '')
+    url1 = question.get('url1')
+    url2 = question.get('url2')
+    if not (captcha_id and url1 and url2):
+        raise RuntimeError('bdturing: challenge descriptor missing id/url1/url2')
+
+    import httpx as _httpx
+
+    bg_bytes = _httpx.get(url1, timeout=30.0).content
+    piece_bytes = _httpx.get(url2, timeout=30.0).content
+    offset = bdturing.solve_slide(bg_bytes, piece_bytes)
+    tip_y = int(question.get('tip_y', 0))
+    reply = bdturing.gen_trajectory(offset, tip_y)
+    verify_resp = bdturing.verify(
+        transport, captcha_id=captcha_id, mode='slide', reply=reply,
+        challenge_code=challenge_code, detail=detail or '',
+    )
+    ticket = bdturing.extract_ticket(verify_resp)
+    if not ticket:
+        raise RuntimeError('bdturing: verify did not return a usable ticket')
+    return ticket
 
 
 def _captcha_retry(
@@ -96,16 +133,18 @@ def _captcha_retry(
     Flow:
       1. Try `call(initial_captcha)`.
       2. If the response reads as captcha-blocked (opaque empty/-1 body,
-         or bdturing-detected decision_conf/image_captcha), fetch a ticket
-         via bdturing + the user's 2captcha/rucaptcha API key (env
-         ``TIKTOKFLOW_RUCAPTCHA_KEY``) and retry with that ticket.
+         or bdturing-detected decision_conf/image_captcha), solve the slide
+         captcha locally (``tiktokflow.core.bdturing``) and retry with the
+         resulting ticket. Disable with ``TIKTOKFLOW_AUTO_CAPTCHA=0``.
       3. Up to ``max_retries`` extra attempts, exponential backoff.
 
     Logs retry attempts without ever logging the response body or the
     captcha ticket itself. Returns the last response (or raises the last
     exception) when retries are exhausted.
     """
-    api_key = os.environ.get(RUCAPTCHA_ENV, "").strip()
+    auto_solve = os.environ.get(AUTO_CAPTCHA_ENV, "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
     captcha_arg = initial_captcha
     backoff = CAPTCHA_INITIAL_BACKOFF
     last_resp: Any = None
@@ -124,10 +163,17 @@ def _captcha_retry(
         last_resp = resp
         last_exc = exc
 
-        if exc is None:
-            needs, hint = _is_captcha_blocked(resp)
-        else:
-            needs, hint = True, None
+        if exc is not None:
+            raise exc
+
+        if isinstance(resp, dict) and resp.get("_empty") and resp.get("status_code") == -1:
+            _logger.warning(
+                "%s: empty/-1 response (silent device-trust drop, no captcha descriptor); skipping bdturing",
+                label,
+            )
+            return resp
+
+        needs, hint = _is_captcha_blocked(resp)
 
         if not needs:
             return resp
@@ -140,10 +186,10 @@ def _captcha_retry(
                 raise exc
             return resp
 
-        if not api_key:
+        if not auto_solve:
             _logger.info(
-                "%s: captcha challenge detected but %s not set; returning as-is",
-                label, RUCAPTCHA_ENV,
+                "%s: captcha challenge detected but %s=0; returning as-is",
+                label, AUTO_CAPTCHA_ENV,
             )
             if exc is not None:
                 raise exc
@@ -230,10 +276,18 @@ class PassportAPI:
             return path
         return f"{PASSPORT_BASE}{path}"
 
-    def _login_request(self, path: str, data: dict[str, Any]) -> dict[str, Any]:
+    def _login_request(
+        self, path: str, data: dict[str, Any], *, sign_mode: str = "login",
+    ) -> dict[str, Any]:
         """Send a login request, capture session cookies, update device.
-        Uses skip_app_id to bypass Janus gateway on login endpoints."""
-        resp = self._t.post(self._p(path), data=data, raw=True, skip_app_id=True)
+
+        Uses skip_app_id to bypass the Janus gateway on login endpoints and
+        signs with the ``login`` Argus proto set by default (register flows
+        override it).
+        """
+        resp = self._t.post(
+            self._p(path), data=data, raw=True, skip_app_id=True, sign_mode=sign_mode,
+        )
         cookies = dict(resp.cookies)
         body = _parse_aweme_envelope(resp)
         response_data = body.get("data") if isinstance(body, dict) else None
@@ -299,7 +353,12 @@ class PassportAPI:
                 data["check_register"] = "0"
             if cap:
                 data["captcha"] = cap
-            return self._t.post(self._p("/passport/mobile/send_code/v1/"), data=data, full_sign=True)
+            return self._t.post(
+                self._p("/passport/mobile/send_code/v1/"),
+                data=data,
+                full_sign=True,
+                sign_mode="sms" if scene == "login" else "register",
+            )
 
         if auto_captcha and scene == "register":
             return _captcha_retry(self._t, _call, label="send_sms_code(register)", initial_captcha=captcha)
@@ -324,7 +383,12 @@ class PassportAPI:
             data: dict[str, Any] = {"email": email, "scene": scene}
             if cap:
                 data["captcha"] = cap
-            return self._t.post("/passport/email/send_code/", data=data, full_sign=True)
+            return self._t.post(
+                "/passport/email/send_code/",
+                data=data,
+                full_sign=True,
+                sign_mode="register" if scene == "register" else "login",
+            )
 
         if auto_captcha and scene == "register":
             return _captcha_retry(self._t, _call, label="send_email_code(register)", initial_captcha=captcha)
@@ -361,7 +425,7 @@ class PassportAPI:
                 data["recaptcha_token"] = recaptcha_token
             if cap:
                 data["captcha"] = cap
-            return self._login_request("/passport/email/register/v2/", data)
+            return self._login_request("/passport/email/register/v2/", data, sign_mode="register")
 
         if auto_captcha:
             return _captcha_retry(self._t, _call, label="email_register", initial_captcha=captcha)
@@ -630,7 +694,7 @@ class PassportAPI:
                 data["password"] = _mix(password)
             if cap:
                 data["captcha"] = cap
-            return self._login_request("/passport/mobile/register/", data)
+            return self._login_request("/passport/mobile/register/", data, sign_mode="register")
 
         if auto_captcha:
             return _captcha_retry(self._t, _call, label="mobile_register", initial_captcha=captcha)
