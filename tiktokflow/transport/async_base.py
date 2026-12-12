@@ -152,6 +152,7 @@ class AsyncMobileTransport:
         path: str,
         method: str,
         use_full_sign: bool,
+        mode: str = "default",
     ) -> tuple[dict[str, str], int]:
         api_path = path.split("?")[0] if "?" in path else path
         mssdk_obj = getattr(self.device, "mssdk", None)
@@ -196,6 +197,7 @@ class AsyncMobileTransport:
                 record=record_payload,
                 hw_model=hw_model,
                 sign_count=sign_count,
+                mode=mode,
             )
 
         hdrs, ts = await asyncio.to_thread(_call)
@@ -251,6 +253,7 @@ class AsyncMobileTransport:
             from urllib.parse import urlparse
             api_path = urlparse(api_path).path
         sign_headers, _ts = await self._sign_and_guard(
+            mode=getattr(self, "_sign_mode", "default") or "default",
             query_string=query_string,
             body=body_bytes,
             path=api_path,

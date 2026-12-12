@@ -1,0 +1,107 @@
+"""Zero-device enrollment: make a pure-HTTP session look like a live app.
+
+The wall that stops writes is not the signature (that is handled by the remote
+signer) but session-level device trust: TikTok wants a device that booted the
+security SDK before it accepts engagement. The captured cold start is
+
+    device_register -> ms/get_seed -> ms/dyn/task -> ms/dyn/report
+    -> ms/get_token -> ri/report [-> dc/get_dctoken -> dc_at] [-> xdevice/boot/]
+
+This module runs that sequence against an existing transport and reports what
+succeeded, so callers can decide whether to attempt a write at all.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from .mssdk import MSSDKAPI
+
+
+@dataclass
+class EnrollmentReport:
+    """Outcome of one enrollment pass."""
+
+    device_id: str = ""
+    install_id: str = ""
+    seed_ok: bool = False
+    dyn_ok: bool = False
+    token_ok: bool = False
+    ri_report_ok: bool = False
+    dctoken_ok: bool = False
+    dc_at_ok: bool = False
+    did_cert_ok: bool = False
+    steps: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def ready(self) -> bool:
+        """Enough of the chain completed to attempt a write."""
+        return self.seed_ok and self.token_ok and self.ri_report_ok
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["ready"] = self.ready
+        return data
+
+
+def _ok(resp: Any) -> bool:
+    """True when a step looks successful.
+
+    mssdk endpoints answer with protobuf bytes (HTTP 200) while passport
+    style endpoints answer with JSON, so both shapes are accepted.
+    """
+    if resp is None:
+        return False
+    status = getattr(resp, "status_code", None)
+    if isinstance(status, int):
+        return 200 <= status < 300
+    if isinstance(resp, (bytes, bytearray)):
+        return bool(resp)
+    if not isinstance(resp, dict) or resp.get("_empty"):
+        return False
+    if "status_code" in resp and resp["status_code"] not in (0, None):
+        return False
+    return True
+
+
+class Enrollment:
+    """Runs the MSSDK cold start against a client transport."""
+
+    def __init__(self, transport: Any, mssdk: MSSDKAPI | None = None) -> None:
+        self._t = transport
+        self.mssdk = mssdk or MSSDKAPI(transport)
+
+    def run(
+        self,
+        *,
+        include_dc: bool = True,
+        include_did_cert: bool = False,
+    ) -> EnrollmentReport:
+        """Execute the cold-start chain once and report per-step status."""
+        device = self._t.device
+        report = EnrollmentReport(
+            device_id=str(getattr(device, "device_id", "") or ""),
+            install_id=str(getattr(device, "install_id", "") or ""),
+        )
+
+        def step(name: str, fn) -> Any:
+            try:
+                resp = fn()
+                report.steps[name] = "ok" if _ok(resp) else "failed"
+                return resp
+            except Exception as exc:  # network, auth, signing
+                report.steps[name] = f"error:{type(exc).__name__}"
+                return None
+
+        report.seed_ok = _ok(step("get_seed", self.mssdk.get_seed))
+        dyn_task = step("dyn_task", self.mssdk.dyn_task)
+        dyn_report = step("dyn_report", self.mssdk.dyn_report)
+        report.dyn_ok = _ok(dyn_task) or _ok(dyn_report)
+        report.token_ok = _ok(step("get_token", self.mssdk.get_token))
+        report.ri_report_ok = _ok(step("ri_report", self.mssdk.ri_report))
+        if include_dc:
+            report.dctoken_ok = _ok(step("get_dctoken", self.mssdk.get_dctoken))
+            report.dc_at_ok = _ok(step("dc_at", self.mssdk.dc_at))
+        if include_did_cert:
+            report.did_cert_ok = _ok(step("did_cert", self.mssdk.did_cert))
+        return report

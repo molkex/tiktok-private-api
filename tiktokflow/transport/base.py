@@ -237,6 +237,8 @@ class MobileTransport:
         method: str = "GET",
         use_full_sign: bool = True,
         skip_app_id: bool = False,
+        mode: str = "default",
+        argus_proto: dict[str, Any] | None = None,
     ) -> tuple[dict[str, str], int]:
         """Ask the signing server for the full set of request headers."""
         api_path = path.split("?")[0] if "?" in path else path
@@ -281,6 +283,8 @@ class MobileTransport:
             record=record_payload,
             hw_model=hw_model,
             sign_count=sign_count,
+            mode=mode,
+            argus_proto=argus_proto,
         )
         if rec is not None and hasattr(rec, "bump_sign"):
             rec.bump_sign()
@@ -358,6 +362,8 @@ class MobileTransport:
         skip_app_id: bool = False,
         max_retries: int | None = None,
         proto_mode: str = "feed",
+        sign_mode: str = "",
+        argus_proto: dict[str, Any] | None = None,
         raw: bool = False,
     ) -> Any:
         from curl_cffi.requests import Session as CffiSession
@@ -383,6 +389,7 @@ class MobileTransport:
             sign_hdrs, _ts = self._sign_and_guard(
                 query_string=qs, body=body, path=api_path,
                 method=method, use_full_sign=True, skip_app_id=skip_app_id,
+                mode=sign_mode or "default", argus_proto=argus_proto,
             )
             base_hdrs = dict(self.device.headers(method=method))
             if skip_app_id:
@@ -451,6 +458,8 @@ class MobileTransport:
         bare: bool = False,
         write: bool = False,
         proto_mode: str = "feed",
+        sign_mode: str = "",
+        argus_proto: dict[str, Any] | None = None,
     ) -> Any:
         if self.rate_limiter is not None:
             self.rate_limiter.acquire(path if self.rate_limiter.per_endpoint else None)
@@ -479,6 +488,8 @@ class MobileTransport:
                 extra_headers=dict(headers) if headers else None,
                 skip_app_id=skip_app_id,
                 proto_mode=proto_mode,
+                sign_mode=sign_mode,
+                argus_proto=argus_proto,
                 raw=raw,
             )
 
@@ -515,6 +526,8 @@ class MobileTransport:
                 full_url = f"{url}?{query_string}"
 
                 sign_headers, _ts = self._sign_and_guard(
+                    mode=sign_mode or "default",
+                    argus_proto=argus_proto,
                     query_string=query_string,
                     body=body_bytes,
                     path=api_path,

@@ -20,6 +20,13 @@ dependencies = [
     "curl_cffi>=0.7",
 ]
 
+[project.optional-dependencies]
+# Slide-captcha solving (registration / send_code past the bdturing wall).
+# numpy + Pillow are the minimum; opencv-python speeds it up and is used
+# automatically when installed.
+captcha = ["numpy>=1.26", "Pillow>=10.0"]
+captcha-fast = ["numpy>=1.26", "Pillow>=10.0", "opencv-python-headless>=4.9"]
+
 [project.urls]
 Homepage = "https://github.com/molkex/tiktok-private-api"
 Documentation = "https://github.com/molkex/tiktok-private-api#endpoints"

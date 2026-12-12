@@ -206,6 +206,42 @@ class TestTelemetryProfile(unittest.TestCase):
         self.assertEqual(sent_json["record"]["signCount"], 4)
         self.assertEqual(sent_json["record"]["settingCount"], 2)
 
+    def test_mssdk_dc_and_cold_start_order(self) -> None:
+        """dctoken/dc_at land on the device state; bootstrap keeps app order."""
+        dev = IOSDevice(device_type="iPhone16,2", region="US", store_idc="maliva")
+        seen: list[str] = []
+
+        class _T:
+            def __init__(self, device) -> None:
+                self.device = device
+
+            def post(self, path: str, **kw):
+                seen.append(path)
+                if path.endswith("/dc/get_dctoken"):
+                    return {"status_code": 0, "data": {"dctoken": "DCTOK"}}
+                if path.endswith("/dc_at"):
+                    return {"status_code": 0, "data": {"dc_at": "DCAT"}}
+                return {"status_code": 0}
+
+            def get(self, path: str, **kw):
+                return {"status_code": 0}
+
+        api = MSSDKAPI(_T(dev))
+        api.get_dctoken()
+        api.dc_at()
+        self.assertEqual(dev.mssdk.dctoken, "DCTOK")
+        self.assertEqual(dev.mssdk.dc_at, "DCAT")
+        self.assertTrue(seen[0].endswith("/dc/get_dctoken"))
+        self.assertTrue(seen[1].endswith("/dc_at"))
+
+        seen.clear()
+        api.bootstrap(include_dc=True)
+        tail = [p.rsplit("/", 1)[-1] for p in seen]
+        self.assertEqual(
+            tail,
+            ["get_seed", "task", "report", "get_token", "report", "get_dctoken", "dc_at"],
+        )
+
     def test_mssdk_lifecycle_sync_and_async(self) -> None:
         dev = IOSDevice(device_type="iPhone16,2", region="US", store_idc="maliva")
         client = IOSClient(dev, signer=_DummySigner())

@@ -102,6 +102,22 @@ class IOSClient:
         """Login with SMS code and capture session cookies."""
         return self.passport.sms_login(mobile, code)
 
+    def enroll(
+        self, *, include_dc: bool = True, include_did_cert: bool = False,
+    ):
+        """Not available on iOS yet: no ``device_register`` implementation.
+
+        ``CapabilityMatrix`` marks iOS ``register_device`` as
+        ``device_bridge``, so a fresh iOS identity cannot be minted over
+        plain HTTP. Enroll from an Android device profile instead, or pass
+        cookies captured from a real iOS session via ``from_session_env``.
+        """
+        raise NotImplementedError(
+            "iOS device_register is not implemented in this SDK; use "
+            "platform=android for zero-device enrollment, or supply a "
+            "captured session (from_session_env)."
+        )
+
     def close(self) -> None:
         self.transport.close()
 

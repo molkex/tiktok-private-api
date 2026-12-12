@@ -145,6 +145,45 @@ class AndroidClient:
                 pass
         return bind_res
 
+    def enroll(
+        self, *, include_dc: bool = True, include_did_cert: bool = False,
+    ):
+        """Mint a device when needed, then run the MSSDK cold start.
+
+        Returns :class:`tiktokflow.api.enrollment.EnrollmentReport`; check
+        ``report.ready`` before attempting an engagement write.
+        """
+        from ..api.enrollment import Enrollment
+
+        if not getattr(self.device, "device_id", ""):
+            from .register import register_device
+
+            minted = register_device(signer=self._signer)
+            self.device = minted
+            self.transport.device = minted
+        return Enrollment(self.transport, self.mssdk).run(
+            include_dc=include_dc, include_did_cert=include_did_cert,
+        )
+
+    def write_sticky(
+        self,
+        action: Any,
+        verify: Any,
+        *,
+        attempts: int = 3,
+    ):
+        """Run a write and prove it persisted, re-enrolling between tries.
+
+        ``action`` performs the call (e.g. ``lambda: self.social.follow(...)``);
+        ``verify`` re-reads state and returns True once the effect is visible.
+        Returns :class:`tiktokflow.api.writes.WriteResult`.
+        """
+        from ..api.writes import sticky_write
+
+        return sticky_write(
+            action, verify, attempts=attempts, reenroll=self.enroll,
+        )
+
     def set_username(self, username: str) -> dict[str, Any]:
         """Change public account handle (@username)."""
         return self.user.set_unique_id(username)

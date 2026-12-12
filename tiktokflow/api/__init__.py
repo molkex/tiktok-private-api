@@ -23,10 +23,13 @@ from .live import LiveAPI
 from .mssdk import AsyncMSSDKAPI, MSSDKAPI
 from .music import MusicAPI
 from .notice import NoticeAPI
+from .enrollment import Enrollment, EnrollmentReport
 from .passport import PassportAPI
+from .registration import RegistrationResult, register_email_account
 from .search import SearchAPI
 from .social import SocialAPI
 from .upload import UploadAPI
+from .writes import WriteResult, sticky_write
 from .user import UserAPI
 from .video import VideoAPI
 

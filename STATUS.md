@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** a free API key, no payment — message [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) and send `/key` (one active key per user). Reads work with the trial key on first run; a key lifts the limits.
 
-Last updated: 2026-10-21.
+Last updated: 2026-12-12.
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -58,7 +58,7 @@ Access levels:
 | **dm** | — | ✅ `send` · 🟡 `send_media`, `mute`, `delete_*`, `recall`, `stranger_*` (not re-verified) | ✅ `conversations`, `messages`, `unread_count`, `mark_read` |
 | **upload** | — | — | ✅ `creator_info`, `upload_video`, `upload_photo` (creator account required) |
 | **notice** | — | — | ✅ `multi`, `count`, `inbox`, `delete`, `shield` |
-| **passport** | — | ✅ `email_login`, `sms_login`, `user_login`, `mobile_login`, `oauth_login`, `qr_*` (sessions)<br>🟡 `email_register`, `send_email_code(scene="register")` (experimental auto-captcha, requires `TIKTOKFLOW_RUCAPTCHA_KEY`; still blocked by device-trust wall on many fresh IPs)<br>🔴 `register_mobile`, `register_username` (captcha + device-trust wall, pure HTTP success rate is very low) | ✅ `change_password`, `TOTP`, `logout`, `refresh_session`, `switch_account` |
+| **passport** | — | ✅ `email_login`, `sms_login`, `user_login`, `mobile_login`, `oauth_login`, `qr_*` (sessions)<br>🟡 `email_register` + `register_email_account()` flow (mailbox -> code -> register -> enroll), local slide-captcha solver; device-trust wall still rejects many fresh IPs<br>🔴 `register_mobile`, `register_username` (captcha + device-trust wall, pure HTTP success rate is very low) | ✅ `change_password`, `TOTP`, `logout`, `refresh_session`, `switch_account` |
 
 ## Known dead ends on pure HTTP
 
@@ -68,20 +68,65 @@ Access levels:
 
 What **does** persist: `unfollow`, `unlike`, `unrepost`, `block`, `remove_follower`, `delete`, every edit of your own content, every read.
 
-If you need writes to stick today, you have two options:
+Before concluding they never stick, run the enrollment + verification path:
+
+```python
+report = tt.enroll(include_dc=True)          # MSSDK cold start on a minted device
+if report.ready:
+    res = tt.write_sticky(
+        lambda: tt.social.follow(user_id=..., sec_uid=...),
+        lambda: any(f["user_id"] == ... for f in tt.user.following_list()),
+    )
+    print(res.to_dict())                     # ok / attempts / reason
+```
+
+If that still reports `not_persisted`, the other options are:
 
 - run your own on-device executor (Android emulator / headless device) alongside the SDK and route writes through it
 - wait for the sticky-writes service — it is on the roadmap, see below
 
-### Registration
+### Registration (email flow ships as of 2026-12-12)
 
-`passport.email_register` and `passport.send_email_code(scene="register")` now auto-handle the slide-captcha when `TIKTOKFLOW_RUCAPTCHA_KEY` is set (bdturing fetch → 2captcha solve → verify → retry with ticket, up to 2 attempts, exponential backoff). This moves them from 🔴 to 🟡 experimental: the captcha step succeeds routinely, but TikTok's second-level `decision_conf` / `twice_verify` and device-trust wall still reject a significant share of fresh-IP attempts. See the SDK README section "Account generation flow" for the honest end-to-end example and limitations.
+The *flow* now lives in the SDK: `tiktokflow.api.registration.register_email_account`
+does mailbox -> `send_email_code(scene="register")` -> wait for the 6-digit code ->
+`email_register` -> optional enrollment pass. Mailboxes are pluggable
+(`core.mailbox.MailTm`, `core.mailbox.InboxKitten`; anything with `address()` +
+`wait_code()` works).
 
-`passport.register_mobile` and `passport.register_username` are still 🔴 — their captcha path is wired but device-trust rejections dominate. If you need accounts reliably, prefer logging into existing ones or running registration on a real device.
+The slide captcha is solved **locally** now: `core/bdturing.py` (ported from the
+private core) runs `captcha/get` -> edge-match offset -> human-like drag
+trajectory -> `captcha/verify` -> ticket, then replays the original request with
+that ticket. Auto-solve is on by default; `TIKTOKFLOW_AUTO_CAPTCHA=0` turns it
+off so a `captcha=` ticket can be supplied. Needs numpy + Pillow
+(`pip install tiktok-private-api[captcha]`); uses cv2 when installed.
+
+Live status (2026-12-12, PL residential, region US): enrollment is verified —
+`device_register` + `get_seed` / `dyn_task` / `dyn_report` / `get_token` /
+`ri_report` / `get_dctoken` all answer, `report.ready == True`. `dc_at` still
+errors (needs a confirmed body).
+
+`send_email_code(scene="register")` returns an empty `status_code: -1` body
+before any challenge descriptor is issued, so there is nothing to solve. The
+same empty answer came back for android/US, android/DE, android/46.7.3 and
+ios, so the block is device-trust/anti-fraud on the request itself, not
+signing, transport or captcha. `register_mobile` / `register_username` stay
+unverified for the same reason.
 
 ### Captcha on login
 
-`send_email_code` / `send_sms_code` for fresh accounts on new IPs often ask for a slide-captcha. The SDK accepts an optional `captcha=` argument you can fill in from your own solver, and there is an opt-in 2captcha / RuCaptcha hook via `TIKTOKFLOW_RUCAPTCHA_KEY` (your paid key).
+`send_email_code` / `send_sms_code` on fresh accounts and new IPs can ask for a
+slide captcha; the local solver handles it. `twice_verify` (SMS/email re-auth)
+is a different flow and is **not** implemented: the solver raises there and the
+blocked response is returned unchanged.
+
+### Sticky writes (tooling ships as of 2026-12-12)
+
+`api.enrollment.Enrollment` runs the MSSDK cold start
+(`get_seed -> dyn_task -> dyn_report -> get_token -> ri_report -> dc/get_dctoken -> dc_at`).
+`api.writes.sticky_write` performs a write, then proves it with a read and
+retries with a fresh enrollment. Both are wired as `AndroidClient.enroll()` and
+`AndroidClient.write_sticky(action, verify)`. Whether engagement writes persist
+from pure HTTP is **still unproven** — that is the open question, not a claim.
 
 ## Platforms
 
@@ -104,7 +149,7 @@ If you need writes to stick today, you have two options:
 Roughly in order. No committed dates.
 
 1. **Sticky writes** — hosted on-device executor that routes follow / like / comment through a real Android device. The SDK will keep the same API; `tt.social.follow(user_id)` will persist. Opt-in via a flag or a separate client.
-2. **Registration flow** — bundled captcha + residential-proxy adapter so pure HTTP registration becomes viable. Still at best "medium" success rate; use a real device for high-volume account creation.
+2. ~~**Registration flow**~~ — shipped 2026-12-12: `register_email_account()` with pluggable mailboxes and a local bdturing slide solver. Remaining: residential-proxy adapter and a live success-rate measurement; still not a substitute for a real device at volume.
 3. **DM parity** — re-verify every DM method against live traffic, mark unverified ones honestly.
 4. **iOS parity for register / activation** — currently iOS reuses the Android device layer where it can; closing the gap.
 5. **Per-key usage dashboard** — see your own calls, top endpoints, device fingerprints. Admin side already collects it, user side exposed through the bot's `/stats`.

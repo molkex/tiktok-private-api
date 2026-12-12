@@ -31,6 +31,7 @@ from .errors import AuthError, InvalidRequest, RateLimitError, ServerError, TikT
 __version__ = "0.4.6"
 
 SIGNING_SERVER_ENV = "TIKTOKFLOW_SIGNING_SERVER"
+WEB_SIGNING_ENV = "TIKTOKFLOW_WEB_SIGNING"
 DEFAULT_SIGNING_SERVER = "https://sign.54-38-243-162.nip.io"
 
 _WEB_PLATFORM_VARIANTS = {
@@ -67,6 +68,7 @@ def TikTokAPI(
     oracle: Any | None = None,
     oracle_api_key: str = "",
     oracle_account: str = "",
+    web_signer: Any | None = None,
 ):
     """Create a TikTok API client for Android, iOS, or Web (desktop/mobile_ios/mobile_android)."""
     plat = (platform or "android").strip().lower()
@@ -75,8 +77,21 @@ def TikTokAPI(
         from .web import WebClient
 
         variant = _WEB_PLATFORM_VARIANTS.get(plat, web_variant)
+
+        eff_web_signer = web_signer
+        if eff_web_signer is None and os.environ.get(WEB_SIGNING_ENV, "").strip().lower() in (
+            "1", "true", "yes",
+        ):
+            from .web.signer import RemoteWebSigner
+
+            eff_web_signer = RemoteWebSigner(
+                signing_server or os.environ.get(SIGNING_SERVER_ENV) or DEFAULT_SIGNING_SERVER,
+                api_key,
+            )
+
         client = WebClient(
             variant=variant,
+            web_signer=eff_web_signer,
             region=region or "",
             language=language,
             locale=locale,

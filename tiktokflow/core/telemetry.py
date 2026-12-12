@@ -123,6 +123,8 @@ class MSSDKState:
     f18_token: str = ""
     f24_blob: str = ""
     f32_token: str = ""
+    dctoken: str = ""
+    dc_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

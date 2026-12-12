@@ -149,6 +149,12 @@ def _sign_and_build_request(
     payload_json = json.dumps(payload, separators=(",", ":"))
 
     params = _build_query_params(device)
+    # The real client asks device_register to mint the MSSDK seed and SDK
+    # token in the same call (cf. the captured /device_register?SdkToken=all
+    # &GetSeed=all); without it the device is registered but never bound to
+    # an attestation, which passport endpoints seem to check.
+    params.setdefault("SdkToken", "all")
+    params.setdefault("GetSeed", "all")
     query_string = urlencode(params)
     full_url = f"{DEVICE_REGISTER_URL}?{query_string}"
 
@@ -225,6 +231,21 @@ def _parse_register_response(resp: httpx.Response, device: Device) -> Device:
     device.install_id = str(install_id)
     device.iid = str(install_id)
     device.device_token = data.get("device_token", "")
+
+    # device_register?SdkToken=all&GetSeed=all returns the MSSDK seed/token
+    # along with the device; keep them on the device state so signing can
+    # carry the attestation.
+    mssdk = data.get("mssdk")
+    if isinstance(mssdk, dict) and getattr(device, "mssdk", None) is not None:
+        for field in ("version", "default_version", "dynamic_seed",
+                      "dynamic_version", "token", "lanusk", "report_string"):
+            value = mssdk.get(field)
+            if value in (None, ""):
+                continue
+            try:
+                setattr(device.mssdk, field, value)
+            except Exception:
+                pass
 
     for cookie_str in resp.headers.get_list("set-cookie"):
         if cookie_str.startswith("ttreq="):

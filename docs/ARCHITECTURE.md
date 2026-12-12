@@ -61,7 +61,7 @@ tiktokflow/
 | `feed`, `profile`, `search` | `pure_http` | `pure_http` | `pure_http` | `pure_http` |
 | `unfollow` | `pure_http` | `pure_http` | `browser_runtime` | `browser_runtime` |
 | `upload_storage` | `pure_http` | `pure_http` | `browser_runtime` | `unsupported` |
-| `publish_video`, `publish_photo` | `device_bridge` | `pure_http` *(verify live)* | `browser_runtime` | `unsupported` |
+| `publish_video`, `publish_photo` | `device_bridge` | `device_bridge` | `browser_runtime` | `unsupported` |
 | `follow`, `like`, `comment`, `collect` | `device_bridge` | `device_bridge` | `browser_runtime` | `browser_runtime` |
 | `profile_edit` | `device_bridge` | `device_bridge` | `browser_runtime` | `unsupported` |
 | `register_device` | `pure_http` | `device_bridge` | `unsupported` | `unsupported` |

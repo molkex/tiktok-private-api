@@ -69,6 +69,8 @@ class RemoteSigner:
         record: dict | None = None,
         hw_model: str = "",
         sign_count: int = 0,
+        mode: str = "default",
+        argus_proto: dict | None = None,
     ) -> tuple[dict[str, str], int]:
         """Request signed headers from the signing server.
 
@@ -105,6 +107,10 @@ class RemoteSigner:
             payload["mssdk"] = mssdk
         if record:
             payload["record"] = record
+        if mode and mode != "default":
+            payload["mode"] = mode
+        if argus_proto:
+            payload["argus_proto"] = argus_proto
         if hw_model:
             payload["hw_model"] = hw_model
         if sign_count > 0:
@@ -194,6 +200,8 @@ class AsyncRemoteSigner:
         record: dict | None = None,
         hw_model: str = "",
         sign_count: int = 0,
+        mode: str = "default",
+        argus_proto: dict | None = None,
     ) -> tuple[dict[str, str], int]:
         payload = {
             "query_string": query_string,
@@ -226,6 +234,10 @@ class AsyncRemoteSigner:
             payload["mssdk"] = mssdk
         if record:
             payload["record"] = record
+        if mode and mode != "default":
+            payload["mode"] = mode
+        if argus_proto:
+            payload["argus_proto"] = argus_proto
         if hw_model:
             payload["hw_model"] = hw_model
         if sign_count > 0:

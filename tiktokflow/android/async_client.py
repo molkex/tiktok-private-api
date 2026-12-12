@@ -57,10 +57,19 @@ class AsyncAndroidClient:
         proxy: str | None = None,
         proxies: list[str] | None = None,
         proxy_rotate: str = "round_robin",
+        signer: Any | None = None,
     ):
+        if signer is None:
+            raise ValueError(
+                "AsyncAndroidClient requires a signer (RemoteSigner). "
+                "Pass signer=... or build the client through TikTokAPI(...), "
+                "which wires the hosted signing service up for you."
+            )
+        self._signer = signer
         kwargs: dict[str, Any] = {
             "device": device, "timeout": timeout,
             "max_retries": max_retries, "full_sign": full_sign,
+            "signer": signer,
         }
         if base_url:
             kwargs["base_url"] = base_url
