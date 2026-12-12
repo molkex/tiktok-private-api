@@ -7,6 +7,7 @@ from typing import Any
 from ..api.async_endpoints import (
     AsyncCommentAPI,
     AsyncDMAPI,
+    AsyncEffectAPI,
     AsyncFeedAPI,
     AsyncLiveAPI,
     AsyncMusicAPI,
@@ -75,13 +76,14 @@ class AsyncIOSClient:
         self.video = AsyncVideoAPI(self.transport)
         self.upload = AsyncUploadAPI(self.transport)
         self.search = AsyncSearchAPI(self.transport)
-        self.comment = AsyncCommentAPI(self.transport)
-        self.social = AsyncSocialAPI(self.transport)
+        self.comment = AsyncCommentAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
+        self.social = AsyncSocialAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
         self.music = AsyncMusicAPI(self.transport)
         self.notice = AsyncNoticeAPI(self.transport)
         self.passport = AsyncPassportAPI(self.transport)
         self.live = AsyncLiveAPI(self.transport)
         self.dm = AsyncDMAPI(self.transport)
+        self.effect = AsyncEffectAPI(self.transport)
         self.mssdk = AsyncMSSDKAPI(self.transport)
 
     @property

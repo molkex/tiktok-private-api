@@ -10,5 +10,14 @@ from .transport import IOSTransport
 from .client import IOSClient
 from .async_transport import AsyncIOSTransport
 from .async_client import AsyncIOSClient
+from .register import register_device, register_device_async
 
-__all__ = ["IOSDevice", "IOSTransport", "IOSClient", "AsyncIOSTransport", "AsyncIOSClient"]
+__all__ = [
+    "IOSDevice",
+    "IOSTransport",
+    "IOSClient",
+    "AsyncIOSTransport",
+    "AsyncIOSClient",
+    "register_device",
+    "register_device_async",
+]

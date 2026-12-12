@@ -120,6 +120,14 @@ class RemoteSigner:
         data = resp.json()
         return data["headers"], data["ts"]
 
+    async def ttencrypt(self, data: bytes) -> bytes:
+        """Encrypt a raw payload via the signing server's /v1/ttencrypt endpoint."""
+        resp = await self._client.post(f"{self._url}/v1/ttencrypt", json={
+            "data_b64": base64.b64encode(data).decode(),
+        })
+        _handle_error(resp)
+        return base64.b64decode(resp.json()["encrypted_b64"])
+
     def register(
         self,
         *,
@@ -143,6 +151,14 @@ class RemoteSigner:
             data["sign_headers"],
             data["ts"],
         )
+
+    def ttencrypt(self, data: bytes) -> bytes:
+        """Encrypt a raw payload via the signing server's /v1/ttencrypt endpoint."""
+        resp = self._client.post(f"{self._url}/v1/ttencrypt", json={
+            "data_b64": base64.b64encode(data).decode(),
+        })
+        _handle_error(resp)
+        return base64.b64decode(resp.json()["encrypted_b64"])
 
     def close(self) -> None:
         self._client.close()
@@ -246,6 +262,14 @@ class AsyncRemoteSigner:
         _handle_error(resp)
         data = resp.json()
         return data["headers"], data["ts"]
+
+    async def ttencrypt(self, data: bytes) -> bytes:
+        """Encrypt a raw payload via the signing server's /v1/ttencrypt endpoint."""
+        resp = await self._client.post(f"{self._url}/v1/ttencrypt", json={
+            "data_b64": base64.b64encode(data).decode(),
+        })
+        _handle_error(resp)
+        return base64.b64decode(resp.json()["encrypted_b64"])
 
     async def aclose(self) -> None:
         await self._client.aclose()

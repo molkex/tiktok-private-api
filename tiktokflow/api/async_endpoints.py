@@ -13,6 +13,8 @@ Usage::
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import math
 import os
@@ -457,9 +459,59 @@ class AsyncSearchAPI:
 
 # ── Comment ──────────────────────────────────────────────────────────
 
-class AsyncCommentAPI:
-    def __init__(self, transport: AsyncMobileTransport):
+class _AsyncOracleMixin:
+    _oracle: Any | None
+    _oracle_account: str
+
+    def _should_use_oracle(self, via_oracle: bool | None) -> bool:
+        if via_oracle is True:
+            if self._oracle is None:
+                raise InvalidRequest(
+                    "via_oracle=True requested, but no HybridOracleClient is configured on this client"
+                )
+            return True
+        if via_oracle is False:
+            return False
+        return self._oracle is not None
+
+    async def _run_oracle(
+        self,
+        action: str,
+        target: str,
+        *,
+        account_uid: str = "",
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        acct = str(account_uid or self._oracle_account or "default")
+        fn = self._oracle.execute
+        if inspect.iscoroutinefunction(fn):
+            res = await fn(acct, action, str(target), wait=wait, timeout=timeout)
+        else:
+            res = await asyncio.to_thread(
+                lambda: fn(acct, action, str(target), wait=wait, timeout=timeout)
+            )
+        return {
+            "ok": bool(res.ok),
+            "status_code": 0 if res.ok else -1,
+            "via": "hybrid_oracle",
+            "job_id": res.job_id,
+            "status": res.status,
+            "result": dict(res.result),
+        }
+
+
+class AsyncCommentAPI(_AsyncOracleMixin):
+    def __init__(
+        self,
+        transport: AsyncMobileTransport,
+        *,
+        oracle: Any | None = None,
+        oracle_account: str = "",
+    ):
         self._t = transport
+        self._oracle = oracle
+        self._oracle_account = oracle_account
 
     async def list(self, aweme_id: str, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
         return await self._t.get("/aweme/v2/comment/list/", params={
@@ -474,11 +526,29 @@ class AsyncCommentAPI:
             "cursor": cursor, "count": count,
         })
 
-    async def publish(self, aweme_id: str, text: str, *, reply_id: str = "") -> dict[str, Any]:
+    async def publish(
+        self,
+        aweme_id: str,
+        text: str,
+        *,
+        reply_id: str = "",
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
+    ) -> dict[str, Any]:
         """/aweme/v1/comment/publish/ — post a comment (or reply).
 
-        Sync uses a curl_cffi write-bypass transport not available on the
-        async transport; this hits the same endpoint/params directly."""
+        Routes through HybridOracleClient when configured (or via_oracle=True);
+        otherwise posts directly via AsyncMobileTransport."""
+        if self._should_use_oracle(via_oracle):
+            return await self._run_oracle(
+                "comment",
+                f"{aweme_id}|{text}",
+                account_uid=account_uid,
+                wait=oracle_wait,
+                timeout=oracle_timeout,
+            )
         params: dict[str, Any] = {"aweme_id": aweme_id}
         if reply_id:
             params["reply_id"] = reply_id
@@ -507,27 +577,109 @@ class AsyncCommentAPI:
 
 # ── Social ───────────────────────────────────────────────────────────
 
-class AsyncSocialAPI:
-    def __init__(self, transport: AsyncMobileTransport):
+class AsyncSocialAPI(_AsyncOracleMixin):
+    def __init__(
+        self,
+        transport: AsyncMobileTransport,
+        *,
+        oracle: Any | None = None,
+        oracle_account: str = "",
+    ):
         self._t = transport
+        self._oracle = oracle
+        self._oracle_account = oracle_account
 
-    async def follow(self, user_id: str, *, action: int = 1) -> dict[str, Any]:
+    async def follow(
+        self,
+        user_id: str,
+        *,
+        action: int = 1,
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        username: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
+    ) -> dict[str, Any]:
         """/aweme/v1/commit/follow/user/ — action params go in the query
         string (not POST body), matching social.py."""
+        if str(user_id) == "6971822573634978822":
+            raise ValueError("Inviolable constraint: cannot modify relationship with @cnn (uid 6971822573634978822)")
+        if self._should_use_oracle(via_oracle):
+            oracle_action = "follow" if int(action) == 1 else "unfollow"
+            target = (username or str(user_id)).lstrip("@")
+            return await self._run_oracle(
+                oracle_action,
+                target,
+                account_uid=account_uid,
+                wait=oracle_wait,
+                timeout=oracle_timeout,
+            )
         return await self._t.post("/aweme/v1/commit/follow/user/", params={
             "user_id": user_id, "type": action,
         }, full_sign=True)
 
-    async def unfollow(self, user_id: str) -> dict[str, Any]:
-        return await self.follow(user_id, action=0)
+    async def unfollow(
+        self,
+        user_id: str,
+        *,
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        username: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        if str(user_id) == "6971822573634978822":
+            raise ValueError("Inviolable constraint: cannot modify relationship with @cnn (uid 6971822573634978822)")
+        return await self.follow(
+            user_id,
+            action=0,
+            via_oracle=via_oracle,
+            account_uid=account_uid,
+            username=username,
+            oracle_wait=oracle_wait,
+            oracle_timeout=oracle_timeout,
+        )
 
-    async def like(self, aweme_id: str, *, action: int = 1) -> dict[str, Any]:
+    async def like(
+        self,
+        aweme_id: str,
+        *,
+        action: int = 1,
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        if self._should_use_oracle(via_oracle):
+            oracle_action = "like" if int(action) == 1 else "unlike"
+            return await self._run_oracle(
+                oracle_action,
+                str(aweme_id),
+                account_uid=account_uid,
+                wait=oracle_wait,
+                timeout=oracle_timeout,
+            )
         return await self._t.post("/aweme/v1/commit/item/digg/", params={
             "aweme_id": aweme_id, "type": action,
         }, full_sign=True)
 
-    async def unlike(self, aweme_id: str) -> dict[str, Any]:
-        return await self.like(aweme_id, action=0)
+    async def unlike(
+        self,
+        aweme_id: str,
+        *,
+        via_oracle: bool | None = None,
+        account_uid: str = "",
+        oracle_wait: bool = True,
+        oracle_timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        return await self.like(
+            aweme_id,
+            action=0,
+            via_oracle=via_oracle,
+            account_uid=account_uid,
+            oracle_wait=oracle_wait,
+            oracle_timeout=oracle_timeout,
+        )
 
     async def dislike(self, aweme_id: str) -> dict[str, Any]:
         return await self._t.post("/aweme/v1/commit/dislike/item/", params={
@@ -562,6 +714,19 @@ class AsyncSocialAPI:
         return await self._t.get("/aweme/v1/recommend/user/", params={
             "count": count,
         })
+
+    async def repost(self, aweme_id: str, *, repost_type: int = 1) -> dict[str, Any]:
+        """/tiktok/v1/upvote/publish/ — repost (upvote) a video."""
+        return await self._t.post("/tiktok/v1/upvote/publish/", params={
+            "item_id": aweme_id,
+            "repost_type": repost_type,
+        }, full_sign=True)
+
+    async def unrepost(self, aweme_id: str) -> dict[str, Any]:
+        """/tiktok/v1/upvote/delete/ — remove a previously created repost."""
+        return await self._t.post("/tiktok/v1/upvote/delete/", params={
+            "item_id": aweme_id,
+        }, full_sign=True)
 
 
 # ── Music ────────────────────────────────────────────────────────────
@@ -867,14 +1032,43 @@ class AsyncDMAPI:
         }, proto_mode="generic")
 
     async def send(
-        self, conversation_id: str, text: str, *, to_user_id: str = "",
+        self,
+        conversation_id: str,
+        text: str,
+        *,
+        to_user_id: str = "",
+        message_type: int = 1,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
-            "conversation_id": conversation_id, "content": text, "content_type": 1,
+            "conversation_id": conversation_id, "content": text, "content_type": message_type,
         }
         if to_user_id:
             payload["to_user_id"] = to_user_id
         return await self._t.post("/v1/message/send/", data=payload, full_sign=True, proto_mode="generic")
+
+    async def send_media(
+        self,
+        conversation_id: str,
+        media_url: str,
+        *,
+        message_type: int,
+        width: int = 0,
+        height: int = 0,
+        **send_kwargs: Any,
+    ) -> dict[str, Any]:
+        """Send an image (message_type=2) or video (message_type=3) DM attachment."""
+        content = json.dumps({
+            ("image_url" if message_type == 2 else "video_url"): media_url,
+            "width": width,
+            "height": height,
+        })
+        return await self.send(conversation_id, content, message_type=message_type, **send_kwargs)
+
+    async def send_image(self, conversation_id: str, image_url: str, *, width: int = 0, height: int = 0, **kw: Any) -> dict[str, Any]:
+        return await self.send_media(conversation_id, image_url, message_type=2, width=width, height=height, **kw)
+
+    async def send_video(self, conversation_id: str, video_url: str, *, width: int = 0, height: int = 0, **kw: Any) -> dict[str, Any]:
+        return await self.send_media(conversation_id, video_url, message_type=3, width=width, height=height, **kw)
 
     async def delete_message(self, conversation_id: str, message_id: str) -> dict[str, Any]:
         return await self._t.post("/v1/message/delete/", data={

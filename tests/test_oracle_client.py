@@ -5,14 +5,16 @@ import json
 import os
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
-from tiktokflow import TikTokAPI
+from tiktokflow import AsyncHybridOracleClient, TikTokAPI
+from tiktokflow.android.async_client import AsyncAndroidClient
+from tiktokflow.api.async_endpoints import AsyncCommentAPI, AsyncEffectAPI, AsyncSocialAPI
 from tiktokflow.api.comment import CommentAPI
 from tiktokflow.api.social import SocialAPI
 from tiktokflow.core import CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
 from tiktokflow.errors import AuthError, InvalidRequest
-from tiktokflow.ios import AsyncIOSClient
+from tiktokflow.ios import AsyncIOSClient, IOSDevice
 
 
 class TestHybridOracleClient(unittest.TestCase):
@@ -225,6 +227,87 @@ class TestCommentAPIOracleRouting(unittest.TestCase):
 
         c_oracle.publish("7053101596753825025", "bypass", via_oracle=False)
         self.assertEqual(transport.post.call_count, 2)
+
+
+class TestAsyncHybridOracleClient(unittest.IsolatedAsyncioTestCase):
+    def _mock_resp(self, status_code: int, payload: dict) -> MagicMock:
+        r = MagicMock()
+        r.status_code = status_code
+        r.json.return_value = payload
+        r.text = str(payload)
+        return r
+
+    async def test_async_oracle_health_enqueue_wait_execute(self) -> None:
+        async with AsyncHybridOracleClient("http://127.0.0.1:8920/", api_key="secret_123") as client:
+            client._client = MagicMock()
+            client._client.aclose = AsyncMock()
+            client._client.get = AsyncMock(
+                side_effect=[
+                    self._mock_resp(200, {"queue_depth": 0, "stats": {"done": 3}, "uptime": 5.0}),
+                    self._mock_resp(200, {"job_id": 11, "status": "pending", "result": {}}),
+                    self._mock_resp(200, {"job_id": 11, "status": "done", "result": {"ok": True, "state": "liked"}}),
+                ]
+            )
+            client._client.post = AsyncMock(
+                return_value=self._mock_resp(200, {"job_id": 11, "position": 1, "eta_seconds": 11.0})
+            )
+
+            h = await client.health()
+            self.assertEqual(h["stats"]["done"], 3)
+
+            res = await client.execute("pixel4", "like", "123456", wait=True, poll_interval=0.001)
+            self.assertTrue(res.ok)
+            self.assertEqual(res.job_id, 11)
+            self.assertEqual(res.result["state"], "liked")
+
+    async def test_async_clients_wire_oracle_and_effect_and_repost(self) -> None:
+        from tiktokflow.android.device import Device
+
+        sync_oracle = MagicMock()
+        sync_oracle.execute.return_value = OracleJobResult(
+            job_id=50, status="done", result={"ok": True}
+        )
+        async_oracle = MagicMock()
+        async_oracle.execute = AsyncMock(
+            return_value=OracleJobResult(job_id=51, status="done", result={"ok": True})
+        )
+
+        a_client = AsyncAndroidClient(
+            Device(), signer=MagicMock(), oracle=async_oracle, oracle_account="pixel4",
+        )
+        self.assertIsInstance(a_client.effect, AsyncEffectAPI)
+        res_f = await a_client.social.follow("12345", username="@target")
+        self.assertTrue(res_f["ok"])
+        self.assertEqual(res_f["job_id"], 51)
+        async_oracle.execute.assert_awaited_once_with(
+            "pixel4", "follow", "target", wait=True, timeout=60.0
+        )
+
+        res_c = await a_client.comment.publish("7053101596753825025", "hi")
+        self.assertTrue(res_c["ok"])
+
+        with self.assertRaises(ValueError):
+            await a_client.social.follow("6971822573634978822")
+
+        # Bypass oracle -> hits transport
+        a_client.transport.post = AsyncMock(return_value={"status_code": 0})
+        bypass_res = await a_client.social.like("7053101596753825025", via_oracle=False)
+        self.assertEqual(bypass_res["status_code"], 0)
+        await a_client.social.repost("7053101596753825025")
+        await a_client.social.unrepost("7053101596753825025")
+        await a_client.close()
+
+        # Sync oracle wrapped via asyncio.to_thread on AsyncIOSClient
+        ios_client = AsyncIOSClient(
+            IOSDevice(), signer=MagicMock(), oracle=sync_oracle, oracle_account="ios_1",
+        )
+        self.assertIsInstance(ios_client.effect, AsyncEffectAPI)
+        res_ios = await ios_client.social.like("7053101596753825025")
+        self.assertEqual(res_ios["job_id"], 50)
+        sync_oracle.execute.assert_called_once_with(
+            "ios_1", "like", "7053101596753825025", wait=True, timeout=60.0
+        )
+        await ios_client.close()
 
 
 if __name__ == "__main__":

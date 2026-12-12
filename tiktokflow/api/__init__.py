@@ -4,6 +4,7 @@ from __future__ import annotations
 from .async_endpoints import (
     AsyncCommentAPI,
     AsyncDMAPI,
+    AsyncEffectAPI,
     AsyncFeedAPI,
     AsyncLiveAPI,
     AsyncMusicAPI,

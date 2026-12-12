@@ -5,7 +5,7 @@ from .audit import AuditIssue, audit_device, audit_web_headers
 from .capabilities import CapabilityMatrix, ExecutionMode, PlatformKind
 from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy, match_carrier_from_isp
 from .mailbox import InboxKitten, MailTm, Mailbox
-from .oracle import CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
+from .oracle import AsyncHybridOracleClient, CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
 from .hardware import (
     HardwareInfo,
     apply_hardware_to_device,
@@ -34,6 +34,7 @@ from .telemetry import (
 )
 
 __all__ = [
+    "AsyncHybridOracleClient",
     "AuditIssue",
     "CONFIRM_TOKEN",
     "CapabilityMatrix",

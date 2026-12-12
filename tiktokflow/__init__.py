@@ -6,6 +6,7 @@ import random
 from typing import Any
 
 from .core import (
+    AsyncHybridOracleClient,
     AuditIssue,
     CapabilityMatrix,
     ExecutionMode,
@@ -358,6 +359,7 @@ def TikTokAPI(
 
 
 __all__ = [
+    "AsyncHybridOracleClient",
     "AuditIssue",
     "AuthError",
     "CapabilityMatrix",

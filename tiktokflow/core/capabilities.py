@@ -48,7 +48,7 @@ _MATRIX: dict[PlatformKind, dict[str, ExecutionMode]] = {
         "comment": ExecutionMode.DEVICE_BRIDGE,
         "collect": ExecutionMode.DEVICE_BRIDGE,
         "profile_edit": ExecutionMode.DEVICE_BRIDGE,
-        "register_device": ExecutionMode.DEVICE_BRIDGE,
+        "register_device": ExecutionMode.PURE_HTTP,
     },
     PlatformKind.WEB_DESKTOP: {
         "feed": ExecutionMode.PURE_HTTP,

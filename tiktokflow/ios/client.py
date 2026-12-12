@@ -105,17 +105,25 @@ class IOSClient:
     def enroll(
         self, *, include_dc: bool = True, include_did_cert: bool = False,
     ):
-        """Not available on iOS yet: no ``device_register`` implementation.
+        """Mint a fresh iOS device (if needed) and run the MSSDK cold-start cycle."""
+        from ..api.enrollment import Enrollment
+        from ..errors import InvalidRequest
+        from .register import register_device
 
-        ``CapabilityMatrix`` marks iOS ``register_device`` as
-        ``device_bridge``, so a fresh iOS identity cannot be minted over
-        plain HTTP. Enroll from an Android device profile instead, or pass
-        cookies captured from a real iOS session via ``from_session_env``.
-        """
-        raise NotImplementedError(
-            "iOS device_register is not implemented in this SDK; use "
-            "platform=android for zero-device enrollment, or supply a "
-            "captured session (from_session_env)."
+        if not self.device.device_id or self.device.device_id == "0":
+            if self._signer is None:
+                raise InvalidRequest(
+                    "IOSClient.enroll() requires a signer when device_id is empty"
+                )
+            register_device(
+                self.device,
+                signer=self._signer,
+                proxy=getattr(self.transport, "_proxy", None),
+            )
+
+        return Enrollment(self.transport).run(
+            include_dc=include_dc,
+            include_did_cert=include_did_cert,
         )
 
     def close(self) -> None:

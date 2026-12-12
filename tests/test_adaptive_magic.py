@@ -121,7 +121,7 @@ class TestAdaptiveMagic(unittest.TestCase):
         self.assertEqual(CapabilityMatrix.get(PlatformKind.ANDROID, "feed"), ExecutionMode.PURE_HTTP)
         self.assertEqual(CapabilityMatrix.get(PlatformKind.ANDROID, "follow"), ExecutionMode.DEVICE_BRIDGE)
         self.assertEqual(CapabilityMatrix.get(PlatformKind.IOS, "publish_photo"), ExecutionMode.PURE_HTTP)
-        self.assertEqual(CapabilityMatrix.get(PlatformKind.IOS, "register_device"), ExecutionMode.DEVICE_BRIDGE)
+        self.assertEqual(CapabilityMatrix.get(PlatformKind.IOS, "register_device"), ExecutionMode.PURE_HTTP)
         self.assertEqual(CapabilityMatrix.get(PlatformKind.WEB_DESKTOP, "comment"), ExecutionMode.BROWSER_RUNTIME)
         self.assertEqual(CapabilityMatrix.get(PlatformKind.WEB_IOS, "publish_video"), ExecutionMode.UNSUPPORTED)
         summary = CapabilityMatrix.summary()
