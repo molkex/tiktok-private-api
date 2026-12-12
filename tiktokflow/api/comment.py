@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..errors import InvalidRequest
+from ..errors import InvalidRequest, ServerError, TikTokError
 from ..transport.base import MobileTransport
 
 
@@ -64,13 +64,16 @@ class CommentAPI:
         count: int = 20,
         web_fallback: bool = True,
     ) -> dict[str, Any]:
-        """/aweme/v2/comment/list/ with web API fallback for v46.7.3 version gate."""
-        result = self._t.get("/aweme/v2/comment/list/", params={
-            "aweme_id": aweme_id,
-            "cursor": cursor,
-            "count": count,
-        }, bare=True)
-        if result.get("_empty") and web_fallback:
+        """/aweme/v2/comment/list/ with web API fallback for v46.7.3+ gates."""
+        try:
+            result = self._t.get("/aweme/v2/comment/list/", params={
+                "aweme_id": aweme_id,
+                "cursor": cursor,
+                "count": count,
+            }, bare=True)
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
+        if web_fallback and not result.get("comments"):
             from ..web.scraper import comments_web
             web = comments_web(aweme_id, cursor=cursor, count=count)
             if web:

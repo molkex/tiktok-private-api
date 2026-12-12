@@ -17,13 +17,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..core.constants import SEARCH_BASE
+from ..core.constants import SEARCH_BASE, USDS_BASE
+from ..errors import AuthError, InvalidRequest, ServerError
 from ..transport.base import MobileTransport
 
 
 class SearchAPI:
     def __init__(self, transport: MobileTransport):
         self._t = transport
+
+    def _search_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return self._t.get(f"{SEARCH_BASE}{path}", params=params)
+        except (AuthError, ServerError):
+            return self._t.get(f"{USDS_BASE}{path}", params=params)
 
     def general(
         self,
@@ -36,7 +43,7 @@ class SearchAPI:
         is_filter_search: int = 0,
     ) -> dict[str, Any]:
         """/aweme/v1/general/search/single/ — universal search."""
-        return self._t.get(f"{SEARCH_BASE}/aweme/v1/general/search/single/", params={
+        return self._search_get("/aweme/v1/general/search/single/", params={
             "keyword": keyword,
             "offset": offset,
             "count": count,
@@ -47,7 +54,7 @@ class SearchAPI:
 
     def discover(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
         """/aweme/v1/discover/search/ — requires search host."""
-        return self._t.get(f"{SEARCH_BASE}/aweme/v1/discover/search/", params={
+        return self._search_get("/aweme/v1/discover/search/", params={
             "keyword": keyword,
             "offset": offset,
             "count": count,
@@ -76,7 +83,7 @@ class SearchAPI:
         publish_time: int = 0,
     ) -> dict[str, Any]:
         """/aweme/v1/search/item/ — search videos only."""
-        return self._t.get(f"{SEARCH_BASE}/aweme/v1/search/item/", params={
+        return self._search_get("/aweme/v1/search/item/", params={
             "keyword": keyword,
             "offset": offset,
             "count": count,
@@ -86,18 +93,21 @@ class SearchAPI:
 
     def suggestions(self, keyword: str, *, count: int = 10) -> dict[str, Any]:
         """/aweme/v1/search/sug/ — autocomplete suggestions."""
-        return self._t.get(f"{SEARCH_BASE}/aweme/v1/search/sug/", params={
+        return self._search_get("/aweme/v1/search/sug/", params={
             "keyword": keyword,
             "count": count,
         })
 
     def hot_list(self) -> dict[str, Any]:
-        """/aweme/v2/category/list/ — trending/category feed (replaces deprecated hot/search/list)."""
-        return self._t.get("/aweme/v2/category/list/")
+        """/aweme/v2/category/list/ — trending/category feed (with USDS fallback)."""
+        try:
+            return self._t.get("/aweme/v2/category/list/")
+        except (InvalidRequest, ServerError):
+            return self._t.get(f"{USDS_BASE}/aweme/v2/category/list/")
 
     def hashtag_search(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
         """/aweme/v1/challenge/search/"""
-        return self._t.get(f"{SEARCH_BASE}/aweme/v1/challenge/search/", params={
+        return self._search_get("/aweme/v1/challenge/search/", params={
             "keyword": keyword,
             "offset": offset,
             "count": count,
@@ -107,7 +117,7 @@ class SearchAPI:
 
     def music(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
         """/aweme/v1/music/search/"""
-        return self._t.get(f"{SEARCH_BASE}/aweme/v1/music/search/", params={
+        return self._search_get("/aweme/v1/music/search/", params={
             "keyword": keyword,
             "offset": offset,
             "count": count,
@@ -140,11 +150,11 @@ class SearchAPI:
 
     def user_suggestions(self, keyword: str, *, count: int = 10) -> dict[str, Any]:
         """/aweme/v1/search/user/sug/"""
-        return self._t.get(f"{SEARCH_BASE}/aweme/v1/search/user/sug/", params={
+        return self._search_get("/aweme/v1/search/user/sug/", params={
             "keyword": keyword,
             "count": count,
         })
 
     def search_history(self) -> dict[str, Any]:
         """/aweme/v1/search/history/ — requires search host."""
-        return self._t.get(f"{SEARCH_BASE}/aweme/v1/search/history/")
+        return self._search_get("/aweme/v1/search/history/")

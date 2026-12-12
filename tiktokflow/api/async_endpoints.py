@@ -20,9 +20,9 @@ import math
 import os
 from typing import Any, Iterable
 
-from ..errors import InvalidRequest, ServerError, TikTokError
+from ..errors import AuthError, InvalidRequest, ServerError, TikTokError
 from ..transport.async_base import AsyncMobileTransport
-from ..core.constants import SEARCH_BASE
+from ..core.constants import SEARCH_BASE, USDS_BASE
 from ..transport.base import _parse_aweme_envelope
 from .upload import CHUNK, CREATE_AWEME, CREATE_PHOTO, MIN_SINGLE_CHUNK
 from .upload import UPLOAD_AUTHKEY, UPLOAD_IMAGE_INIT, UPLOAD_VIDEO_INIT
@@ -96,11 +96,10 @@ class AsyncUserAPI:
         """/aweme/v1/user/ — lookup by numeric user_id. Works in v46+."""
         return await self._t.get("/aweme/v1/user/", params={"user_id": str(user_id)})
 
-    async def resolve_username(self, username: str) -> dict[str, Any] | None:
-        """Resolve @username to full profile via search + profile_by_id.
-        v46+ dropped unique_id lookup on /aweme/v1/user/."""
+    async def resolve_username(self, username: str, *, web_fallback: bool = True) -> dict[str, Any] | None:
+        """Resolve @username to full profile via USDS search + profile_by_id, with web fallback."""
         try:
-            search_result = await self._t.get("/aweme/v1/general/search/single/", params={
+            search_result = await self._t.get(f"{USDS_BASE}/aweme/v1/general/search/single/", params={
                 "keyword": username,
                 "count": "5",
                 "search_source": "normal_search",
@@ -119,15 +118,45 @@ class AsyncUserAPI:
                                 return result
         except (TikTokError, ServerError):
             pass
+        if web_fallback and username:
+            from ..web.scraper import user_detail_web
+            web = await asyncio.to_thread(user_detail_web, username)
+            if web:
+                web["_source"] = "web_scraping"
+                return web
         return None
 
-    async def profile_other(self, *, user_id: str = "", sec_user_id: str = "") -> dict[str, Any]:
+    async def profile_other(
+        self,
+        *,
+        user_id: str = "",
+        sec_user_id: str = "",
+        username: str = "",
+        web_fallback: bool = True,
+    ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if user_id:
             params["user_id"] = user_id
         if sec_user_id:
             params["sec_user_id"] = sec_user_id
-        return await self._t.get("/aweme/v1/user/profile/other/", params=params)
+        if params:
+            try:
+                result = await self._t.get("/aweme/v1/user/profile/other/", params=params)
+                if not result.get("_empty"):
+                    return result
+            except (TikTokError, ServerError):
+                pass
+        if username:
+            resolved = await self.resolve_username(username, web_fallback=web_fallback)
+            if resolved and not resolved.get("_empty"):
+                return resolved
+        if web_fallback and username:
+            from ..web.scraper import user_detail_web
+            web = await asyncio.to_thread(user_detail_web, username)
+            if web:
+                web["_source"] = "web_scraping"
+                return web
+        return {}
 
     async def follower_list(
         self, user_id: str, *, max_time: int = 0, count: int = 20,
@@ -419,11 +448,12 @@ class AsyncVideoAPI:
         }, full_sign=True)
 
     async def related(self, aweme_id: str, *, count: int = 6) -> dict[str, Any]:
-        """/aweme/v1/feed/ with type=5 — "related/you may like" videos for
-        a given aweme (see video.py:related for the full rationale)."""
-        return await self._t.get("/aweme/v1/feed/", params={
-            "count": count, "type": 5, "aweme_id": aweme_id,
-        })
+        """/aweme/v1/feed/ with type=5 — related videos, with USDS fallback."""
+        params = {"count": count, "type": 5, "aweme_id": aweme_id}
+        try:
+            return await self._t.get("/aweme/v1/feed/", params=params)
+        except ServerError:
+            return await self._t.get(f"{USDS_BASE}/aweme/v1/feed/", params=params)
 
     async def insights(
         self,
@@ -574,19 +604,25 @@ class AsyncSearchAPI:
     def __init__(self, transport: AsyncMobileTransport):
         self._t = transport
 
+    async def _search_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            return await self._t.get(f"{SEARCH_BASE}{path}", params=params)
+        except (AuthError, ServerError):
+            return await self._t.get(f"{USDS_BASE}{path}", params=params)
+
     async def general(
         self, keyword: str, *, offset: int = 0, count: int = 10,
         search_source: str = "normal_search", query_type: int = 0,
         is_filter_search: int = 0,
     ) -> dict[str, Any]:
-        return await self._t.get(f"{SEARCH_BASE}/aweme/v1/general/search/single/", params={
+        return await self._search_get("/aweme/v1/general/search/single/", params={
             "keyword": keyword, "offset": offset, "count": count,
             "search_source": search_source, "query_type": query_type,
             "is_filter_search": is_filter_search,
         })
 
     async def discover(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
-        return await self._t.get(f"{SEARCH_BASE}/aweme/v1/discover/search/", params={
+        return await self._search_get("/aweme/v1/discover/search/", params={
             "keyword": keyword, "offset": offset, "count": count,
         })
 
@@ -597,7 +633,7 @@ class AsyncSearchAPI:
         return await self.user_suggestions(keyword, count=count)
 
     async def music(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
-        return await self._t.get(f"{SEARCH_BASE}/aweme/v1/music/search/", params={
+        return await self._search_get("/aweme/v1/music/search/", params={
             "keyword": keyword, "offset": offset, "count": count,
         })
 
@@ -605,21 +641,24 @@ class AsyncSearchAPI:
         self, keyword: str, *, offset: int = 0, count: int = 10,
         sort_type: int = 0, publish_time: int = 0,
     ) -> dict[str, Any]:
-        return await self._t.get(f"{SEARCH_BASE}/aweme/v1/search/item/", params={
+        return await self._search_get("/aweme/v1/search/item/", params={
             "keyword": keyword, "offset": offset, "count": count,
             "sort_type": sort_type, "publish_time": publish_time,
         })
 
     async def suggestions(self, keyword: str, *, count: int = 10) -> dict[str, Any]:
-        return await self._t.get(f"{SEARCH_BASE}/aweme/v1/search/sug/", params={
+        return await self._search_get("/aweme/v1/search/sug/", params={
             "keyword": keyword, "count": count,
         })
 
     async def hot_list(self) -> dict[str, Any]:
-        return await self._t.get("/aweme/v2/category/list/")
+        try:
+            return await self._t.get("/aweme/v2/category/list/")
+        except (InvalidRequest, ServerError):
+            return await self._t.get(f"{USDS_BASE}/aweme/v2/category/list/")
 
     async def hashtag_search(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
-        return await self._t.get(f"{SEARCH_BASE}/aweme/v1/challenge/search/", params={
+        return await self._search_get("/aweme/v1/challenge/search/", params={
             "keyword": keyword, "offset": offset, "count": count,
         })
 
@@ -641,12 +680,12 @@ class AsyncSearchAPI:
         })
 
     async def user_suggestions(self, keyword: str, *, count: int = 10) -> dict[str, Any]:
-        return await self._t.get(f"{SEARCH_BASE}/aweme/v1/search/user/sug/", params={
+        return await self._search_get("/aweme/v1/search/user/sug/", params={
             "keyword": keyword, "count": count,
         })
 
     async def search_history(self) -> dict[str, Any]:
-        return await self._t.get(f"{SEARCH_BASE}/aweme/v1/search/history/")
+        return await self._search_get("/aweme/v1/search/history/")
 
 
 # ── Comment ──────────────────────────────────────────────────────────
@@ -705,10 +744,27 @@ class AsyncCommentAPI(_AsyncOracleMixin):
         self._oracle = oracle
         self._oracle_account = oracle_account
 
-    async def list(self, aweme_id: str, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
-        return await self._t.get("/aweme/v2/comment/list/", params={
-            "aweme_id": aweme_id, "cursor": cursor, "count": count,
-        })
+    async def list(
+        self,
+        aweme_id: str,
+        *,
+        cursor: int = 0,
+        count: int = 20,
+        web_fallback: bool = True,
+    ) -> dict[str, Any]:
+        try:
+            result = await self._t.get("/aweme/v2/comment/list/", params={
+                "aweme_id": aweme_id, "cursor": cursor, "count": count,
+            }, bare=True)
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
+        if web_fallback and not result.get("comments"):
+            from ..web.scraper import comments_web
+            web = await asyncio.to_thread(comments_web, aweme_id, cursor=cursor, count=count)
+            if web:
+                web["_source"] = "web_api"
+                return web
+        return result
 
     async def replies(
         self, aweme_id: str, comment_id: str, *, cursor: int = 0, count: int = 20,
@@ -937,22 +993,48 @@ class AsyncMusicAPI:
     def __init__(self, transport: AsyncMobileTransport):
         self._t = transport
 
-    async def detail(self, music_id: str) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/music/detail/", params={
-            "music_id": music_id,
-        })
+    async def _get_with_usds_fallback(
+        self, path: str, *, params: dict[str, Any] | None = None, bare: bool = False,
+    ) -> dict[str, Any]:
+        try:
+            return await self._t.get(path, params=params, bare=bare)
+        except ServerError:
+            return await self._t.get(f"{USDS_BASE}{path}", params=params, bare=bare)
+
+    async def detail(self, music_id: str, *, web_fallback: bool = True) -> dict[str, Any]:
+        try:
+            result = await self._get_with_usds_fallback(
+                "/aweme/v1/music/detail/", params={"music_id": music_id}, bare=True,
+            )
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
+        if not result.get("music_info") and web_fallback:
+            from ..web.scraper import music_detail_web
+            web = await asyncio.to_thread(music_detail_web, music_id)
+            if web:
+                return {"music_info": web, "_source": "web_scraping"}
+            try:
+                vids = await self.videos(music_id, count=1)
+                aweme_list = vids.get("aweme_list", [])
+                if aweme_list:
+                    music = aweme_list[0].get("music", {})
+                    if music:
+                        return {"music_info": music, "status_code": 0, "_source": "music_videos"}
+            except (TikTokError, ServerError):
+                pass
+        return result
 
     async def videos(
         self, music_id: str, *, cursor: int = 0, count: int = 20,
         sort_type: int = 0,
     ) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/music/aweme/", params={
+        return await self._get_with_usds_fallback("/aweme/v1/music/aweme/", params={
             "music_id": music_id, "cursor": cursor,
             "count": count, "sort_type": sort_type,
         })
 
     async def search(self, keyword: str, *, offset: int = 0, count: int = 20) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/music/search/", params={
+        return await self._get_with_usds_fallback("/aweme/v1/music/search/", params={
             "keyword": keyword, "offset": offset, "count": count,
         })
 
@@ -963,14 +1045,13 @@ class AsyncMusicAPI:
 
     async def recommended(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
         """/aweme/v1/music/choices/ — recommended music (video-creation music
-        picker). The old ``/aweme/v1/music/list/`` path is deprecated
-        server-side; see music.py:recommended for the full rationale."""
-        return await self._t.get("/aweme/v1/music/choices/", params={
+        picker)."""
+        return await self._get_with_usds_fallback("/aweme/v1/music/choices/", params={
             "cursor": cursor, "count": count,
         })
 
     async def hot(self) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/hot/music/")
+        return await self._t.get(f"{USDS_BASE}/aweme/v1/hot/music/")
 
     async def collection(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
         return await self._t.get("/aweme/v1/music/collection/", params={
@@ -1306,25 +1387,25 @@ class AsyncPassportAPI:
         return {"x-tt-passport-csrf-token": tok} if tok else {}
 
     async def totp_status(self) -> dict[str, Any]:
-        return await self._t.get(self._p("/passport/totp/status/"), extra_headers=self._csrf_headers(), full_sign=True)
+        return await self._t.get(self._p("/passport/totp/status/"), headers=self._csrf_headers(), full_sign=True)
 
     async def totp_register(self, *, ticket: str | None = None) -> dict[str, Any]:
         data: dict[str, Any] = {"aid": getattr(self._t.device, "aid", "") or "1233", "device_id": self._t.device.device_id}
         if ticket:
             data["verify_ticket"] = ticket
-        return await self._t.post(self._p("/passport/totp/register/v2/"), data=data, extra_headers=self._csrf_headers(), full_sign=True)
+        return await self._t.post(self._p("/passport/totp/register/v2/"), data=data, headers=self._csrf_headers(), full_sign=True)
 
     async def totp_bind_verify(self, code: str, *, ticket: str | None = None) -> dict[str, Any]:
         data: dict[str, Any] = {"aid": getattr(self._t.device, "aid", "") or "1233", "code": code}
         if ticket:
             data["verify_ticket"] = ticket
-        return await self._t.post(self._p("/passport/totp/bind_verify/"), data=data, extra_headers=self._csrf_headers(), full_sign=True)
+        return await self._t.post(self._p("/passport/totp/bind_verify/"), data=data, headers=self._csrf_headers(), full_sign=True)
 
     async def totp_enable_2sv(self) -> dict[str, Any]:
         return await self._t.post(
             self._p("/passport/safe/two_step_verification/add_verification/v2/"),
             data={"verify_way": "totp", "is_default": "1"},
-            extra_headers=self._csrf_headers(),
+            headers=self._csrf_headers(),
             full_sign=True,
         )
 
@@ -1337,7 +1418,7 @@ class AsyncPassportAPI:
     async def two_step_verification_list(self) -> dict[str, Any]:
         return await self._t.get(
             self._p("/passport/safe/two_step_verification/get_verification_list/"),
-            extra_headers=self._csrf_headers(),
+            headers=self._csrf_headers(),
             full_sign=True,
         )
 
@@ -1622,19 +1703,19 @@ class AsyncEffectAPI:
         self._t = transport
 
     async def detail(self, *effect_ids: str) -> dict[str, Any]:
-        """/aweme/v1/sticker/detail/ — effect info by one or more IDs.
-
-        Sync calls this with ``bare=True`` (unsigned, no device params);
-        the async transport doesn't implement that mode yet, so this uses
-        a normal signed request against the same endpoint/params."""
+        """/aweme/v1/sticker/detail/ — effect info by one or more IDs."""
         ids = ",".join(effect_ids)
-        return await self._t.get("/aweme/v1/sticker/detail/", params={
-            "sticker_ids": ids,
-        })
+        params = {"sticker_ids": ids}
+        try:
+            return await self._t.get("/aweme/v1/sticker/detail/", params=params)
+        except ServerError:
+            return await self._t.get(f"{USDS_BASE}/aweme/v1/sticker/detail/", params=params)
 
     async def videos(
         self, effect_id: str, *, count: int = 20, cursor: int = 0,
     ) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/sticker/aweme/", params={
-            "sticker_id": effect_id, "count": count, "cursor": cursor,
-        })
+        params = {"sticker_id": effect_id, "count": count, "cursor": cursor}
+        try:
+            return await self._t.get("/aweme/v1/sticker/aweme/", params=params)
+        except ServerError:
+            return await self._t.get(f"{USDS_BASE}/aweme/v1/sticker/aweme/", params=params)

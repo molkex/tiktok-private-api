@@ -9,6 +9,7 @@ mobile signing algorithm never leaves it. :class:`RemoteSigner` is sync
 from __future__ import annotations
 
 import asyncio
+import inspect
 import random
 from typing import Any, Mapping
 from urllib.parse import urlencode
@@ -170,8 +171,8 @@ class AsyncMobileTransport:
         )
         hw_model = getattr(getattr(self.device, "hardware_info", None), "hw_model", "") or ""
 
-        def _call() -> tuple[dict[str, str], int]:
-            return self._remote_signer.sign(
+        def _sign_kwargs() -> dict[str, Any]:
+            return dict(
                 query_string=query_string,
                 body=body,
                 cookie_string=self.device.cookie_string(),
@@ -200,7 +201,10 @@ class AsyncMobileTransport:
                 mode=mode,
             )
 
-        hdrs, ts = await asyncio.to_thread(_call)
+        if inspect.iscoroutinefunction(self._remote_signer.sign):
+            hdrs, ts = await self._remote_signer.sign(**_sign_kwargs())
+        else:
+            hdrs, ts = await asyncio.to_thread(lambda: self._remote_signer.sign(**_sign_kwargs()))
         if rec is not None and hasattr(rec, "bump_sign"):
             rec.bump_sign()
         return hdrs, ts

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.constants import USDS_BASE
 from ..errors import TikTokError, ServerError
 from ..transport.base import MobileTransport
 
@@ -146,11 +147,10 @@ class UserAPI:
                 return web
         return {}
 
-    def resolve_username(self, username: str) -> dict[str, Any] | None:
-        """Resolve @username to full profile via search + profile_by_id.
-        v46+ dropped unique_id lookup on /aweme/v1/user/."""
+    def resolve_username(self, username: str, *, web_fallback: bool = True) -> dict[str, Any] | None:
+        """Resolve @username to full profile via USDS search + profile_by_id, with web fallback."""
         try:
-            search_result = self._t.get("/aweme/v1/general/search/single/", params={
+            search_result = self._t.get(f"{USDS_BASE}/aweme/v1/general/search/single/", params={
                 "keyword": username,
                 "count": "5",
                 "search_source": "normal_search",
@@ -169,6 +169,12 @@ class UserAPI:
                                 return result
         except (TikTokError, ServerError):
             pass
+        if web_fallback and username:
+            from ..web.scraper import user_detail_web
+            web = user_detail_web(username)
+            if web:
+                web["_source"] = "web_scraping"
+                return web
         return None
 
     def follower_list(

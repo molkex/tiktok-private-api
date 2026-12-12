@@ -596,7 +596,7 @@ class Device:
         hdrs["rpc-persist-pyxis-policy-v-tnc"] = "1"
         hdrs["get-svc"] = "1"
         hdrs["x-tt-store-region"] = self.store_country_code.lower()
-        hdrs["x-tt-store-region-src"] = "uid"
+        hdrs["x-tt-store-region-src"] = "uid" if self.is_authenticated else "did"
         if method == "POST":
             hdrs["content-type"] = "application/x-www-form-urlencoded; charset=UTF-8"
         hdrs["rpc-persist-pns-region-1"] = region_code

@@ -21,7 +21,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ..errors import TikTokError
+from ..core.constants import USDS_BASE
+from ..errors import ServerError, TikTokError
 from ..transport.base import MobileTransport
 
 class VideoAPI:
@@ -48,9 +49,12 @@ class VideoAPI:
 
     def multi_detail(self, aweme_ids: list[str], *, web_fallback: bool = True) -> dict[str, Any]:
         """/aweme/v1/multi/aweme/detail/ — batch fetch multiple videos."""
-        result = self._t.post("/aweme/v1/multi/aweme/detail/", data={
-            "aweme_ids": json.dumps(aweme_ids),
-        }, bare=True)
+        try:
+            result = self._t.post("/aweme/v1/multi/aweme/detail/", data={
+                "aweme_ids": json.dumps(aweme_ids),
+            }, bare=True)
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
         if result.get("_empty") and web_fallback:
             from ..web.scraper import multi_detail_web
             web = multi_detail_web(aweme_ids)
@@ -76,7 +80,10 @@ class VideoAPI:
             params["user_id"] = user_id
         if sec_user_id:
             params["sec_user_id"] = sec_user_id
-        result = self._t.get("/aweme/v1/aweme/post/", params=params, bare=True)
+        try:
+            result = self._t.get("/aweme/v1/aweme/post/", params=params, bare=True)
+        except (TikTokError, ServerError):
+            result = {"_empty": True}
         if result.get("_empty") and web_fallback and sec_user_id:
             from ..web.scraper import user_posts_web
             web = user_posts_web(sec_user_id, cursor=max_cursor, count=count)
@@ -307,15 +314,9 @@ class VideoAPI:
         }, write=True, full_sign=True)
 
     def related(self, aweme_id: str, *, count: int = 6) -> dict[str, Any]:
-        """/aweme/v1/feed/ with type=5 — "related/you may like" videos for
-        a given aweme. The dedicated /aweme/v1/aweme/related/ endpoint is
-        DEPRECATED in v46 (returns 'Url does not match'), but the generic
-        feed endpoint still serves related content when called with
-        type=5 (video-relate feed) + aweme_id. Verified: the returned
-        aweme_list changes based on aweme_id (first item is the seed
-        video itself, followed by genuinely related videos)."""
-        return self._t.get("/aweme/v1/feed/", params={
-            "count": count,
-            "type": 5,
-            "aweme_id": aweme_id,
-        })
+        """/aweme/v1/feed/ with type=5 — related videos, with USDS fallback."""
+        params = {"count": count, "type": 5, "aweme_id": aweme_id}
+        try:
+            return self._t.get("/aweme/v1/feed/", params=params)
+        except ServerError:
+            return self._t.get(f"{USDS_BASE}/aweme/v1/feed/", params=params)

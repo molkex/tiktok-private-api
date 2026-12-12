@@ -10,6 +10,8 @@ YCRU_HOST = "api16-normal-ycru.tiktokv.com"
 YCRU_BASE = f"https://{YCRU_HOST}"
 SEARCH_HOST = "search.tiktokv.com"
 SEARCH_BASE = f"https://{SEARCH_HOST}"
+USDS_HOST = "api16-normal-useast5.us.tiktokv.com"
+USDS_BASE = f"https://{USDS_HOST}"
 
 DEVICE_REGISTER_URL = "https://log.snssdk.com/service/2/device_register/"
 
@@ -22,5 +24,7 @@ __all__ = [
     "YCRU_BASE",
     "SEARCH_HOST",
     "SEARCH_BASE",
+    "USDS_HOST",
+    "USDS_BASE",
     "DEVICE_REGISTER_URL",
 ]
