@@ -212,7 +212,7 @@ class Device:
     d_ticket: str = ""
     cmpl_token: str = ""
     sid_guard: str = ""
-    store_country_code: str = "US"
+    store_country_code: str = ""
     store_idc: str = ""
     ttwid: str = ""
     sid_ucp_v1: str = ""
@@ -447,9 +447,10 @@ class Device:
         if self.passport_csrf_token:
             parts.append(f"passport_csrf_token={self.passport_csrf_token}")
             parts.append(f"passport_csrf_token_default={self.passport_csrf_token}")
-        idc = self.store_idc or "useast2a"
-        parts.append(f"store-country-code={self.store_country_code.lower()}")
-        parts.append("store-country-code-src=uid")
+        idc = self.store_idc or resolve_region(self.region).default_idc
+        if self.is_authenticated and self.store_country_code:
+            parts.append(f"store-country-code={self.store_country_code.lower()}")
+            parts.append("store-country-code-src=uid")
         parts.append(f"store-idc={idc}")
         parts.append(f"tt-target-idc={idc}")
         return "; ".join(parts)

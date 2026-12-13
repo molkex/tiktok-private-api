@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .mssdk import AsyncMSSDKAPI, MSSDKAPI
+from .mssdk import AsyncMSSDKAPI, MSSDKAPI, _is_android_48_device
 
 
 @dataclass
@@ -68,8 +68,9 @@ class Enrollment:
     """Runs the MSSDK cold start against a client transport."""
 
     def __init__(self, transport: Any, mssdk: MSSDKAPI | None = None) -> None:
-        self._t = transport
-        self.mssdk = mssdk or MSSDKAPI(transport)
+        t = getattr(transport, "transport", None) or getattr(transport, "_transport", None) or transport
+        self._t = t
+        self.mssdk = mssdk or MSSDKAPI(t)
 
     def run(
         self,
@@ -93,12 +94,18 @@ class Enrollment:
                 report.steps[name] = f"error:{type(exc).__name__}"
                 return None
 
-        report.seed_ok = _ok(step("get_seed", self.mssdk.get_seed))
-        dyn_task = step("dyn_task", self.mssdk.dyn_task)
-        dyn_report = step("dyn_report", self.mssdk.dyn_report)
-        report.dyn_ok = _ok(dyn_task) or _ok(dyn_report)
-        report.token_ok = _ok(step("get_token", self.mssdk.get_token))
-        report.ri_report_ok = _ok(step("ri_report", self.mssdk.ri_report))
+        if _is_android_48_device(device):
+            report.dyn_ok = _ok(step("dyn_task", self.mssdk.dyn_task))
+            report.seed_ok = _ok(step("get_seed", self.mssdk.get_seed))
+            report.ri_report_ok = _ok(step("ri_report", self.mssdk.ri_report))
+            report.token_ok = _ok(step("get_token", self.mssdk.get_token))
+        else:
+            report.seed_ok = _ok(step("get_seed", self.mssdk.get_seed))
+            dyn_task = step("dyn_task", self.mssdk.dyn_task)
+            dyn_report = step("dyn_report", self.mssdk.dyn_report)
+            report.dyn_ok = _ok(dyn_task) or _ok(dyn_report)
+            report.token_ok = _ok(step("get_token", self.mssdk.get_token))
+            report.ri_report_ok = _ok(step("ri_report", self.mssdk.ri_report))
         if include_dc:
             report.dctoken_ok = _ok(step("get_dctoken", self.mssdk.get_dctoken))
             report.dc_at_ok = _ok(step("dc_at", self.mssdk.dc_at))
@@ -111,8 +118,9 @@ class AsyncEnrollment:
     """Async counterpart of :class:`Enrollment`."""
 
     def __init__(self, transport: Any, mssdk: AsyncMSSDKAPI | None = None) -> None:
-        self._t = transport
-        self.mssdk = mssdk or AsyncMSSDKAPI(transport)
+        t = getattr(transport, "transport", None) or getattr(transport, "_transport", None) or transport
+        self._t = t
+        self.mssdk = mssdk or AsyncMSSDKAPI(t)
 
     async def run(
         self,
@@ -136,12 +144,18 @@ class AsyncEnrollment:
                 report.steps[name] = f"error:{type(exc).__name__}"
                 return None
 
-        report.seed_ok = _ok(await step("get_seed", self.mssdk.get_seed))
-        dyn_task = await step("dyn_task", self.mssdk.dyn_task)
-        dyn_report = await step("dyn_report", self.mssdk.dyn_report)
-        report.dyn_ok = _ok(dyn_task) or _ok(dyn_report)
-        report.token_ok = _ok(await step("get_token", self.mssdk.get_token))
-        report.ri_report_ok = _ok(await step("ri_report", self.mssdk.ri_report))
+        if _is_android_48_device(device):
+            report.dyn_ok = _ok(await step("dyn_task", self.mssdk.dyn_task))
+            report.seed_ok = _ok(await step("get_seed", self.mssdk.get_seed))
+            report.ri_report_ok = _ok(await step("ri_report", self.mssdk.ri_report))
+            report.token_ok = _ok(await step("get_token", self.mssdk.get_token))
+        else:
+            report.seed_ok = _ok(await step("get_seed", self.mssdk.get_seed))
+            dyn_task = await step("dyn_task", self.mssdk.dyn_task)
+            dyn_report = await step("dyn_report", self.mssdk.dyn_report)
+            report.dyn_ok = _ok(dyn_task) or _ok(dyn_report)
+            report.token_ok = _ok(await step("get_token", self.mssdk.get_token))
+            report.ri_report_ok = _ok(await step("ri_report", self.mssdk.ri_report))
         if include_dc:
             report.dctoken_ok = _ok(await step("get_dctoken", self.mssdk.get_dctoken))
             report.dc_at_ok = _ok(await step("dc_at", self.mssdk.dc_at))

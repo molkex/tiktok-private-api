@@ -11,14 +11,17 @@ common_setting, get_dctoken, dc_at, did_cert.
 """
 from __future__ import annotations
 
+import base64
 import json as _json
 from typing import Any
 
 from ..core.region import resolve_domain_selection
 
 DEFAULT_MSSDK_BASE = "https://mssdk16-normal-useast1a.tiktokv.com"
-MSSDK_VERSION = "v05.02.09-alpha.3-ov-android"
-MSSDK_VERSION_CODE = "84019488"
+MSSDK_VERSION = "v05.03.04-alpha.2-ov-android"
+MSSDK_VERSION_CODE = "84083744"
+MSSDK_LEGACY_VERSION = "v05.02.09-alpha.3-ov-android"
+MSSDK_LEGACY_VERSION_CODE = "84019488"
 MSSDK_LC_ID = "2142840551"
 
 
@@ -77,14 +80,41 @@ def _payload_bytes(payload: bytes | dict[str, Any] | None) -> bytes:
     return b""
 
 
+def _is_android_48_device(device: Any) -> bool:
+    plat = str(getattr(device, "device_platform", "") or "").lower()
+    if plat and plat != "android":
+        return False
+    if getattr(device, "bundle_id", "") or getattr(device, "ios_version", ""):
+        return False
+    app_ver = str(getattr(device, "app_version", "") or "").strip()
+    head = app_ver.split(".", 1)[0]
+    return head.isdigit() and int(head) >= 48
+
+
+def _resolve_sdk_version(device: Any) -> tuple[str, str]:
+    app_ver = str(getattr(device, "app_version", "") or "").strip()
+    mssdk = getattr(device, "mssdk", None)
+    ms_ver = ""
+    if mssdk is not None:
+        ms_ver = str(mssdk.get("version", "") if isinstance(mssdk, dict) else getattr(mssdk, "version", "") or "").strip()
+    head = app_ver.split(".", 1)[0]
+    is_48 = (head.isdigit() and int(head) >= 48) or ("05.03.04" in ms_ver)
+    if is_48:
+        return ms_ver if "05.03.04" in ms_ver else MSSDK_VERSION, MSSDK_VERSION_CODE
+    if ms_ver:
+        return ms_ver, MSSDK_LEGACY_VERSION_CODE
+    return MSSDK_LEGACY_VERSION, MSSDK_LEGACY_VERSION_CODE
+
+
 def _mssdk_params(device: Any) -> dict[str, str]:
     """Query params the real app sends on every mssdk/ri call (captured)."""
+    sdk_ver, sdk_ver_code = _resolve_sdk_version(device)
     return {
         "lc_id": MSSDK_LC_ID,
         "platform": "android",
         "device_platform": "android",
-        "sdk_ver": MSSDK_VERSION,
-        "sdk_ver_code": MSSDK_VERSION_CODE,
+        "sdk_ver": sdk_ver,
+        "sdk_ver_code": sdk_ver_code,
         "app_ver": str(getattr(device, "app_version", "") or ""),
         "version_code": str(getattr(device, "manifest_version_code", "") or ""),
         "aid": "1233",
@@ -99,6 +129,166 @@ def _mssdk_params(device: Any) -> dict[str, str]:
     }
 
 
+def _device_snapshot(device: Any) -> dict[str, Any]:
+    """Serialize safe public device metadata for remote MSSDK payload generation."""
+    snap: dict[str, Any] = {
+        "device_id": str(getattr(device, "device_id", "") or ""),
+        "install_id": str(getattr(device, "install_id", "") or getattr(device, "iid", "") or ""),
+        "device_type": str(getattr(device, "device_type", "") or ""),
+        "device_brand": str(getattr(device, "device_brand", "") or ""),
+        "os_version": str(getattr(device, "os_version", "") or ""),
+        "channel": str(getattr(device, "channel", "") or "googleplay"),
+        "app_version": str(getattr(device, "app_version", "") or "48.0.4"),
+        "manifest_version_code": str(getattr(device, "manifest_version_code", "") or "2024800040"),
+        "language": str(getattr(device, "language", "") or "en"),
+        "region": str(getattr(device, "region", "") or "US"),
+        "tz_name": str(getattr(device, "tz_name", "") or "America/New_York"),
+        "tz_offset": int(getattr(device, "tz_offset", 0) or 0),
+        "openudid": str(getattr(device, "openudid", "") or ""),
+        "resolution": str(getattr(device, "resolution", "") or ""),
+        "dpi": int(getattr(device, "dpi", 0) or 0),
+    }
+    hw = getattr(device, "hw", None)
+    if hw is not None:
+        hw_d = hw.to_dict() if hasattr(hw, "to_dict") else (dict(hw) if isinstance(hw, dict) else {})
+        for k in ("hw_model", "chipset", "cpu_cores", "cpu_max_freq", "cpu_min_freq", "ram_total", "storage_total", "storage_available", "battery_capacity", "battery_pct"):
+            if hw_d.get(k):
+                snap[k] = hw_d[k]
+    sys_p = getattr(device, "sys", None)
+    if sys_p is not None:
+        sys_d = sys_p.to_dict() if hasattr(sys_p, "to_dict") else (dict(sys_p) if isinstance(sys_p, dict) else {})
+        if sys_d.get("build_id"):
+            snap["build_id"] = sys_d["build_id"]
+        if sys_d.get("last_install_time"):
+            snap["last_install_time"] = sys_d["last_install_time"]
+    net = getattr(device, "net", None)
+    if net is not None:
+        net_d = net.to_dict() if hasattr(net, "to_dict") else (dict(net) if isinstance(net, dict) else {})
+        if net_d.get("local_ip"):
+            snap["local_ip"] = net_d["local_ip"]
+    mssdk = getattr(device, "mssdk", None)
+    if mssdk is not None:
+        ms_d = mssdk.to_dict() if hasattr(mssdk, "to_dict") else (dict(mssdk) if isinstance(mssdk, dict) else {})
+        if ms_d.get("f16_token"):
+            snap["f16_token"] = ms_d["f16_token"]
+        if ms_d.get("mssdk_id"):
+            snap["kiid"] = ms_d["mssdk_id"]
+    return snap
+
+
+def _resolve_signer(transport: Any) -> Any:
+    return (
+        getattr(transport, "signer", None)
+        or getattr(transport, "_remote_signer", None)
+        or getattr(transport, "_signer", None)
+    )
+
+
+def _build_body_sync(transport: Any, endpoint: str, payload: bytes | dict[str, Any] | None) -> tuple[bytes, dict[str, str] | None]:
+    if payload is not None:
+        return _payload_bytes(payload), ({"Content-Type": "application/octet-stream"} if isinstance(payload, (bytes, bytearray)) else None)
+    signer = _resolve_signer(transport)
+    builder = getattr(signer, "build_mssdk", None) if signer is not None else None
+    if callable(builder):
+        try:
+            res = builder(endpoint=endpoint, device=_device_snapshot(transport.device))
+            b64 = res.get("body_b64", "") if isinstance(res, dict) else ""
+            if b64:
+                return base64.b64decode(b64), {"Content-Type": "application/octet-stream"}
+        except Exception:
+            pass
+    return b"", None
+
+
+async def _build_body_async(transport: Any, endpoint: str, payload: bytes | dict[str, Any] | None) -> tuple[bytes, dict[str, str] | None]:
+    if payload is not None:
+        return _payload_bytes(payload), ({"Content-Type": "application/octet-stream"} if isinstance(payload, (bytes, bytearray)) else None)
+    signer = _resolve_signer(transport)
+    builder = getattr(signer, "build_mssdk", None) if signer is not None else None
+    if callable(builder):
+        try:
+            res = builder(endpoint=endpoint, device=_device_snapshot(transport.device))
+            if hasattr(res, "__await__"):
+                res = await res
+            b64 = res.get("body_b64", "") if isinstance(res, dict) else ""
+            if b64:
+                return base64.b64decode(b64), {"Content-Type": "application/octet-stream"}
+        except Exception:
+            pass
+    return b"", None
+
+
+def _decode_raw_resp(resp: Any, signer_parsed: dict[str, Any] | None = None) -> dict[str, Any]:
+    if isinstance(resp, dict):
+        return resp
+    status = getattr(resp, "status_code", None)
+    content = getattr(resp, "content", None)
+    if signer_parsed:
+        out = {"status_code": 0 if (isinstance(status, int) and 200 <= status < 300) else status, "data": signer_parsed, **signer_parsed}
+        if isinstance(status, int):
+            out["_http_status"] = status
+        return out
+    if isinstance(content, (bytes, bytearray)) and content:
+        try:
+            parsed = _json.loads(bytes(content).decode("utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+        if isinstance(status, int) and 200 <= status < 300:
+            return {"status_code": 0, "_http_status": status, "raw_len": len(content)}
+    if isinstance(status, int) and 200 <= status < 300:
+        return {"status_code": 0, "_http_status": status}
+    return {"raw": resp}
+
+
+def _parse_resp_sync(transport: Any, endpoint: str, resp: Any) -> dict[str, Any]:
+    if isinstance(resp, dict):
+        return resp
+    content = getattr(resp, "content", None)
+    signer = _resolve_signer(transport)
+    parser = getattr(signer, "parse_mssdk", None) if signer is not None else None
+    parsed: dict[str, Any] | None = None
+    if isinstance(content, (bytes, bytearray)) and content and callable(parser):
+        try:
+            res = parser(data=bytes(content), endpoint=endpoint)
+            if isinstance(res, dict):
+                parsed = res
+        except Exception:
+            pass
+    return _decode_raw_resp(resp, parsed)
+
+
+async def _parse_resp_async(transport: Any, endpoint: str, resp: Any) -> dict[str, Any]:
+    if isinstance(resp, dict):
+        return resp
+    content = getattr(resp, "content", None)
+    signer = _resolve_signer(transport)
+    parser = getattr(signer, "parse_mssdk", None) if signer is not None else None
+    parsed: dict[str, Any] | None = None
+    if isinstance(content, (bytes, bytearray)) and content and callable(parser):
+        try:
+            res = parser(data=bytes(content), endpoint=endpoint)
+            if hasattr(res, "__await__"):
+                res = await res
+            if isinstance(res, dict):
+                parsed = res
+        except Exception:
+            pass
+    return _decode_raw_resp(resp, parsed)
+
+
+def _apply_ri_response(device: Any, resp: Any) -> None:
+    data = _extract_payload(resp)
+    rtk2 = data.get("f32_token") or data.get("rtk2_ms") or ""
+    mssdk = getattr(device, "mssdk", None)
+    if mssdk is not None and rtk2:
+        if isinstance(mssdk, dict):
+            mssdk["f32_token"] = str(rtk2)
+        else:
+            mssdk.f32_token = str(rtk2)
+
+
 def _extract_payload(resp: Any) -> dict[str, Any]:
     if not isinstance(resp, dict):
         return {}
@@ -110,16 +300,19 @@ def _extract_payload(resp: Any) -> dict[str, Any]:
 
 def _apply_seed_response(device: Any, resp: Any) -> None:
     data = _extract_payload(resp)
-    seed = data.get("dynamic_seed") or data.get("seed") or ""
+    seed = data.get("dynamic_seed") or data.get("dyn_seed") or data.get("seed") or ""
     dyn_ver = data.get("dynamic_version") or data.get("version")
     mssdk = getattr(device, "mssdk", None)
     if mssdk is not None and seed:
         if isinstance(mssdk, dict):
             mssdk["dynamic_seed"] = str(seed)
+            mssdk["f24_blob"] = str(seed)
             if isinstance(dyn_ver, int):
                 mssdk["dynamic_version"] = dyn_ver
         else:
             mssdk.dynamic_seed = str(seed)
+            if hasattr(mssdk, "f24_blob"):
+                mssdk.f24_blob = str(seed)
             if isinstance(dyn_ver, int):
                 mssdk.dynamic_version = dyn_ver
     if seed and hasattr(device, "mssdk_seed"):
@@ -227,10 +420,12 @@ class MSSDKAPI:
         """POST /ms/get_seed — fetch dynamic MSSDK seed and bump setting_count."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = self._t.post(_build_url(base, "/ms/get_seed"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _apply_seed_response(device, resp)
+        body, hdrs = _build_body_sync(self._t, "get_seed", payload)
+        resp = self._t.post(_build_url(base, "/ms/get_seed"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        out = _parse_resp_sync(self._t, "get_seed", resp)
+        _apply_seed_response(device, out)
         _bump_setting(device)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        return out
 
     def get_token(
         self,
@@ -241,10 +436,12 @@ class MSSDKAPI:
         """POST /sdi/get_token — fetch SDI SDK token and update device.mssdk."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = self._t.post(_build_url(base, "/sdi/get_token"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _apply_token_response(device, resp)
+        body, hdrs = _build_body_sync(self._t, "get_token", payload)
+        resp = self._t.post(_build_url(base, "/sdi/get_token"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        out = _parse_resp_sync(self._t, "get_token", resp)
+        _apply_token_response(device, out)
         _bump_setting(device)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        return out
 
     def ri_report(
         self,
@@ -255,9 +452,14 @@ class MSSDKAPI:
         """POST /ri/report — submit device telemetry report and update report counters."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = self._t.post(_build_url(base, "/ri/report"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _bump_report(device, resp)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        body, hdrs = _build_body_sync(self._t, "ri_report", payload)
+        params = _mssdk_params(device)
+        params["msgtk"] = "1"
+        resp = self._t.post(_build_url(base, "/ri/report"), params=params, content=body, headers=hdrs, bare=False, raw=True)
+        out = _parse_resp_sync(self._t, "ri_report", resp)
+        _apply_ri_response(device, out)
+        _bump_report(device, out)
+        return out
 
     def dyn_task(
         self,
@@ -268,8 +470,11 @@ class MSSDKAPI:
         """POST /ms/dyn/task — MSSDK dynamic task exchange (2nd cold-start call)."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = self._t.post(_build_url(base, "/ms/dyn/task"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        body, hdrs = _build_body_sync(self._t, "dyn_task", payload)
+        resp = self._t.post(_build_url(base, "/ms/dyn/task"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        out = _parse_resp_sync(self._t, "dyn_task", resp)
+        _apply_seed_response(device, out)
+        return out
 
     def dyn_report(
         self,
@@ -280,8 +485,9 @@ class MSSDKAPI:
         """POST /ms/dyn/report — MSSDK dynamic report (3rd cold-start call)."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = self._t.post(_build_url(base, "/ms/dyn/report"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        body, hdrs = _build_body_sync(self._t, "dyn_report", payload)
+        resp = self._t.post(_build_url(base, "/ms/dyn/report"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        return _parse_resp_sync(self._t, "dyn_report", resp)
 
     def get_dctoken(
         self,
@@ -338,11 +544,18 @@ class MSSDKAPI:
         the dyn pair right after the seed and only then reports.
         """
         device = self._t.device
-        seed = self.get_seed()
-        dyn_task = self.dyn_task()
-        dyn_report = self.dyn_report()
-        token = self.get_token()
-        report = self.ri_report()
+        if _is_android_48_device(device):
+            dyn_task = self.dyn_task()
+            seed = self.get_seed()
+            report = self.ri_report()
+            token = self.get_token()
+            dyn_report: dict[str, Any] = {"status_code": 0, "skipped": True}
+        else:
+            seed = self.get_seed()
+            dyn_task = self.dyn_task()
+            dyn_report = self.dyn_report()
+            token = self.get_token()
+            report = self.ri_report()
         result: dict[str, Any] = {
             "seed": seed,
             "dyn_task": dyn_task,
@@ -375,10 +588,12 @@ class AsyncMSSDKAPI:
         """POST /ms/get_seed — fetch dynamic MSSDK seed and bump setting_count."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = await self._t.post(_build_url(base, "/ms/get_seed"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _apply_seed_response(device, resp)
+        body, hdrs = await _build_body_async(self._t, "get_seed", payload)
+        resp = await self._t.post(_build_url(base, "/ms/get_seed"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        out = await _parse_resp_async(self._t, "get_seed", resp)
+        _apply_seed_response(device, out)
         _bump_setting(device)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        return out
 
     async def get_token(
         self,
@@ -389,10 +604,12 @@ class AsyncMSSDKAPI:
         """POST /sdi/get_token — fetch SDI SDK token and update device.mssdk."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = await self._t.post(_build_url(base, "/sdi/get_token"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _apply_token_response(device, resp)
+        body, hdrs = await _build_body_async(self._t, "get_token", payload)
+        resp = await self._t.post(_build_url(base, "/sdi/get_token"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        out = await _parse_resp_async(self._t, "get_token", resp)
+        _apply_token_response(device, out)
         _bump_setting(device)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        return out
 
     async def ri_report(
         self,
@@ -403,9 +620,14 @@ class AsyncMSSDKAPI:
         """POST /ri/report — submit device telemetry report and update report counters."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = await self._t.post(_build_url(base, "/ri/report"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _bump_report(device, resp)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        body, hdrs = await _build_body_async(self._t, "ri_report", payload)
+        params = _mssdk_params(device)
+        params["msgtk"] = "1"
+        resp = await self._t.post(_build_url(base, "/ri/report"), params=params, content=body, headers=hdrs, bare=False, raw=True)
+        out = await _parse_resp_async(self._t, "ri_report", resp)
+        _apply_ri_response(device, out)
+        _bump_report(device, out)
+        return out
 
     async def dyn_task(
         self,
@@ -416,8 +638,11 @@ class AsyncMSSDKAPI:
         """POST /ms/dyn/task — MSSDK dynamic task exchange (2nd cold-start call)."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = await self._t.post(_build_url(base, "/ms/dyn/task"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        body, hdrs = await _build_body_async(self._t, "dyn_task", payload)
+        resp = await self._t.post(_build_url(base, "/ms/dyn/task"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        out = await _parse_resp_async(self._t, "dyn_task", resp)
+        _apply_seed_response(device, out)
+        return out
 
     async def dyn_report(
         self,
@@ -428,8 +653,9 @@ class AsyncMSSDKAPI:
         """POST /ms/dyn/report — MSSDK dynamic report (3rd cold-start call)."""
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
-        resp = await self._t.post(_build_url(base, "/ms/dyn/report"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        body, hdrs = await _build_body_async(self._t, "dyn_report", payload)
+        resp = await self._t.post(_build_url(base, "/ms/dyn/report"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        return await _parse_resp_async(self._t, "dyn_report", resp)
 
     async def get_dctoken(
         self,
@@ -484,11 +710,18 @@ class AsyncMSSDKAPI:
         then optionally get_dctoken -> dc_at and xdevice/boot/.
         """
         device = self._t.device
-        seed = await self.get_seed()
-        dyn_task = await self.dyn_task()
-        dyn_report = await self.dyn_report()
-        token = await self.get_token()
-        report = await self.ri_report()
+        if _is_android_48_device(device):
+            dyn_task = await self.dyn_task()
+            seed = await self.get_seed()
+            report = await self.ri_report()
+            token = await self.get_token()
+            dyn_report: dict[str, Any] = {"status_code": 0, "skipped": True}
+        else:
+            seed = await self.get_seed()
+            dyn_task = await self.dyn_task()
+            dyn_report = await self.dyn_report()
+            token = await self.get_token()
+            report = await self.ri_report()
         result: dict[str, Any] = {
             "seed": seed,
             "dyn_task": dyn_task,
