@@ -148,6 +148,8 @@ class SocialAPI:
         aweme_id: str,
         *,
         action: int = 1,
+        enter_from: str = "homepage_hot",
+        channel_id: int = 0,
         via_oracle: bool | None = None,
         account_uid: str = "",
         oracle_wait: bool = True,
@@ -166,8 +168,11 @@ class SocialAPI:
             )
         return self._t.post("/aweme/v1/commit/item/digg/", params={
             "aweme_id": aweme_id,
+            "enter_from": enter_from,
+            "friends_upvote": "false",
             "type": action,
-        }, write=True, full_sign=True)
+            "channel_id": channel_id,
+        }, content=b"body=null", write=True, full_sign=True)
 
     def unlike(
         self,

@@ -220,6 +220,7 @@ class Device:
     passport_csrf_token: str = ""
     dtoken_sign: str = ""
     ts_sign: str = ""
+    guard_priv_d: str = ""
     opti_ut: str = ""
     bd_client_key: str = ""
     last_install_time: int = 0
@@ -709,6 +710,8 @@ class Device:
             self.token = secrets["TIKTOK_X_TT_TOKEN"]
         if secrets.get("TIKTOK_TS_SIGN"):
             self.ts_sign = secrets["TIKTOK_TS_SIGN"]
+        if secrets.get("TIKTOK_ECDSA_PRIVATE_KEY"):
+            self.guard_priv_d = secrets["TIKTOK_ECDSA_PRIVATE_KEY"]
         if secrets.get("TIKTOK_DEVICE_TOKEN"):
             self.device_token = secrets["TIKTOK_DEVICE_TOKEN"]
         if secrets.get("TIKTOK_DTOKEN_SIGN"):
