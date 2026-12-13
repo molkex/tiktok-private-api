@@ -606,7 +606,7 @@ class PassportAPI:
         data = self._oauth_params(platform, access_token, code, expires_in, platform_app_id, extra)
         return self._login_request("/passport/auth/login_only/", data)
 
-    def qr_get_qrcode(self, *, service: str | None = None) -> dict[str, Any]:
+    def qr_get_qrcode(self, *, service: str | None = "https://www.tiktok.com") -> dict[str, Any]:
         """/passport/mobile/get_qrcode/ — request a login QR code/token.
         Poll the result with qr_check_qrconnect(token) using the `token`
         field from this response; render/display the accompanying
@@ -622,7 +622,7 @@ class PassportAPI:
             data["service"] = service
         return self._t.post("/passport/mobile/get_qrcode/", data=data, full_sign=True)
 
-    def qr_check_qrconnect(self, token: str, *, service: str | None = None) -> dict[str, Any]:
+    def qr_check_qrconnect(self, token: str, *, service: str | None = "https://www.tiktok.com") -> dict[str, Any]:
         """/passport/mobile/check_qrconnect/ — poll QR login status. Call
         repeatedly with the token from qr_get_qrcode() until the status
         turns "confirmed"; captures session cookies once that happens.
@@ -633,6 +633,8 @@ class PassportAPI:
         if service:
             data["service"] = service
         return self._login_request("/passport/mobile/check_qrconnect/", data)
+
+    get_qrcode = qr_get_qrcode
 
     def qr_confirm(self, token: str, csrf_token: str, *, approve: bool = True) -> dict[str, Any]:
         """/passport/mobile/confirm_qrcode/ — approve or refuse a pending QR

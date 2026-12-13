@@ -12,6 +12,8 @@ succeeded, so callers can decide whether to attempt a write at all.
 """
 from __future__ import annotations
 
+import asyncio
+import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -96,7 +98,11 @@ class Enrollment:
 
         if _is_android_48_device(device):
             report.dyn_ok = _ok(step("dyn_task", self.mssdk.dyn_task))
-            report.seed_ok = _ok(step("get_seed", self.mssdk.get_seed))
+            seed_resp = step("get_seed", self.mssdk.get_seed)
+            if isinstance(seed_resp, dict) and seed_resp.get("status_code") == 13:
+                time.sleep(0.8)
+                seed_resp = step("get_seed", self.mssdk.get_seed)
+            report.seed_ok = _ok(seed_resp)
             report.ri_report_ok = _ok(step("ri_report", self.mssdk.ri_report))
             report.token_ok = _ok(step("get_token", self.mssdk.get_token))
         else:
@@ -146,7 +152,11 @@ class AsyncEnrollment:
 
         if _is_android_48_device(device):
             report.dyn_ok = _ok(await step("dyn_task", self.mssdk.dyn_task))
-            report.seed_ok = _ok(await step("get_seed", self.mssdk.get_seed))
+            seed_resp = await step("get_seed", self.mssdk.get_seed)
+            if isinstance(seed_resp, dict) and seed_resp.get("status_code") == 13:
+                await asyncio.sleep(0.8)
+                seed_resp = await step("get_seed", self.mssdk.get_seed)
+            report.seed_ok = _ok(seed_resp)
             report.ri_report_ok = _ok(await step("ri_report", self.mssdk.ri_report))
             report.token_ok = _ok(await step("get_token", self.mssdk.get_token))
         else:

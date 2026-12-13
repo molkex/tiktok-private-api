@@ -35,9 +35,9 @@ from ..core.telemetry import (
 )
 from ..profiles.android import ANDROID_BUILDS, build_android_telemetry, get_android_build
 
-TIKTOK_APP_VERSION = "47.4.3"
-TIKTOK_VERSION_CODE = "470403"
-TIKTOK_MANIFEST_VERSION_CODE = "2024704030"
+TIKTOK_APP_VERSION = "48.0.4"
+TIKTOK_VERSION_CODE = "480004"
+TIKTOK_MANIFEST_VERSION_CODE = "2024800040"
 TIKTOK_CHANNEL = "googleplay"
 
 DEVICE_PROFILES: dict[str, dict] = {
@@ -585,14 +585,20 @@ class Device:
 
         if self.token:
             hdrs["x-tt-token"] = self.token
+        build = get_android_build(self.app_version)
+        bdturing_ver = build.bdturing_sdk_version if build else "2.4.4"
+        if not bdturing_ver.endswith(".i18n"):
+            bdturing_ver = f"{bdturing_ver}.i18n"
+        oec_ver = (build.oec_cs_sdk_version if build else "") or "v10.03.00-ov-android_V65"
+
         hdrs["x-tt-trace-id"] = f"00-{trace_hex}-{trace_hex[:16]}-01"
         hdrs["X-SS-REQ-TICKET"] = ts_ms
         hdrs["x-ss-dp"] = TIKTOK_AID
         hdrs["x-bd-kmsv"] = "0"
-        hdrs["x-tt-pba-encode"] = "0020"
-        hdrs["x-vc-bdturing-sdk-version"] = "2.4.2.i18n"
+        hdrs["x-tt-pba-encode"] = "4040" if str(self.app_version).startswith("48.") else "0020"
+        hdrs["x-vc-bdturing-sdk-version"] = bdturing_ver
         hdrs["oec-cs-si-a"] = "2"
-        hdrs["oec-cs-sdk-version"] = "v10.02.11-ov-android_V34"
+        hdrs["oec-cs-sdk-version"] = oec_ver
         hdrs["x-tt-request-tag"] = req_tag
         hdrs["rpc-persist-pyxis-policy-v-tnc"] = "1"
         hdrs["get-svc"] = "1"

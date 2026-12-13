@@ -34,7 +34,7 @@ class AndroidBuild:
     release_build: str = ""
 
 
-ANDROID_APP_VERSION = "47.4.3"
+ANDROID_APP_VERSION = "48.0.4"
 
 ANDROID_BUILDS: dict[str, AndroidBuild] = {
     "48.0.4": AndroidBuild(
@@ -316,7 +316,7 @@ def build_android_telemetry(
 
 
 def get_android_build(version: str | None = None) -> AndroidBuild:
-    """Return the versioned AndroidBuild profile (defaults to 47.4.3)."""
+    """Return the versioned AndroidBuild profile (defaults to 48.0.4)."""
     if not version or version in ANDROID_BUILDS:
         return ANDROID_BUILDS[version or ANDROID_APP_VERSION]
     raise ValueError(f"Unknown Android build {version!r}; available: {sorted(ANDROID_BUILDS)}")

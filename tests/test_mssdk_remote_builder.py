@@ -88,6 +88,79 @@ class TestMSSDKRemoteBuilder(unittest.TestCase):
             ["task", "get_seed", "report", "get_token"],
         )
 
+    def test_android_48_is_default_and_get_seed_retries_on_13(self):
+        from unittest import mock
+        from tiktokflow.api.enrollment import Enrollment
+
+        default_dev = Device(region="US")
+        self.assertEqual(default_dev.app_version, "48.0.4")
+        self.assertEqual(default_dev.version_code, "480004")
+        self.assertEqual(default_dev.manifest_version_code, "2024800040")
+        self.assertEqual(default_dev.headers()["x-vc-bdturing-sdk-version"], "2.4.4.i18n")
+
+        signer = _MockSigner()
+
+        class _RetrySigner(_MockSigner):
+            def __init__(self) -> None:
+                super().__init__()
+                self.seed_calls = 0
+
+            def parse_mssdk(self, *, data: bytes, endpoint: str = "auto") -> dict:
+                if endpoint == "get_seed":
+                    self.seed_calls += 1
+                    if self.seed_calls == 1:
+                        return {"status_code": 13, "error_code": 13}
+                    return {"dynamic_seed": "dyn-seed-retry", "dynamic_version": 12}
+                return super().parse_mssdk(data=data, endpoint=endpoint)
+
+        rs = _RetrySigner()
+        t = _MockTransport(default_dev, rs)
+        with mock.patch("tiktokflow.api.enrollment.time.sleep"):
+            rep = Enrollment(t).run(include_dc=False)
+        self.assertTrue(rep.ready)
+        self.assertEqual(rs.seed_calls, 2)
+        self.assertEqual(default_dev.mssdk.dynamic_seed, "dyn-seed-retry")
+
+    def test_maliva_useast1a_server_error_fails_over_to_useast2a(self):
+        from tiktokflow.errors import ServerError
+
+        dev = Device(region="PL", store_idc="maliva")
+
+        class _FailoverTransport:
+            def __init__(self, device) -> None:
+                self.device = device
+                self.signer = _MockSigner()
+                self.urls: list[str] = []
+
+            def post(self, url: str, **kw):
+                self.urls.append(url)
+                if "useast1a" in url:
+                    raise ServerError("service discovery failure", http_status=500)
+                return SimpleNamespace(status_code=200, content=b"OK")
+
+        ft = _FailoverTransport(dev)
+        out = MSSDKAPI(ft).ri_report()
+        self.assertEqual(out["status_code"], 0)
+        self.assertEqual(len(ft.urls), 2)
+        self.assertIn("mssdk16-normal-useast1a.tiktokv.com", ft.urls[0])
+        self.assertIn("mssdk16-normal-useast2a.tiktokv.com", ft.urls[1])
+
+    def test_passport_get_qrcode_alias_and_default_service(self):
+        from tiktokflow.api.passport import PassportAPI
+
+        seen: list[tuple[str, dict]] = []
+
+        class _T:
+            def post(self, path: str, *, data=None, **kw):
+                seen.append((path, dict(data or {})))
+                return {"data": {"token": "qr_tok"}}
+
+        p = PassportAPI(_T())
+        res = p.get_qrcode()
+        self.assertEqual(res["data"]["token"], "qr_tok")
+        self.assertEqual(seen[0][0], "/passport/mobile/get_qrcode/")
+        self.assertEqual(seen[0][1]["service"], "https://www.tiktok.com")
+
 
 if __name__ == "__main__":
     unittest.main()

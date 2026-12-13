@@ -16,8 +16,10 @@ import json as _json
 from typing import Any
 
 from ..core.region import resolve_domain_selection
+from ..errors import ServerError
 
 DEFAULT_MSSDK_BASE = "https://mssdk16-normal-useast1a.tiktokv.com"
+FALLBACK_MSSDK_BASE = "https://mssdk16-normal-useast2a.tiktokv.com"
 MSSDK_VERSION = "v05.03.04-alpha.2-ov-android"
 MSSDK_VERSION_CODE = "84083744"
 MSSDK_LEGACY_VERSION = "v05.02.09-alpha.3-ov-android"
@@ -396,6 +398,50 @@ def _bump_action(device: Any) -> None:
         rec.bump_action()
 
 
+def _fallback_mssdk_base(base: str) -> str:
+    if base.rstrip("/") == DEFAULT_MSSDK_BASE:
+        return FALLBACK_MSSDK_BASE
+    return ""
+
+
+def _post_mssdk_sync(
+    transport: Any,
+    base: str,
+    path: str,
+    *,
+    allow_fallback: bool,
+    params: dict[str, str],
+    content: bytes,
+    headers: dict[str, str] | None,
+) -> Any:
+    try:
+        return transport.post(_build_url(base, path), params=params, content=content, headers=headers, bare=False, raw=True)
+    except ServerError:
+        fb = _fallback_mssdk_base(base) if allow_fallback else ""
+        if not fb:
+            raise
+        return transport.post(_build_url(fb, path), params=params, content=content, headers=headers, bare=False, raw=True)
+
+
+async def _post_mssdk_async(
+    transport: Any,
+    base: str,
+    path: str,
+    *,
+    allow_fallback: bool,
+    params: dict[str, str],
+    content: bytes,
+    headers: dict[str, str] | None,
+) -> Any:
+    try:
+        return await transport.post(_build_url(base, path), params=params, content=content, headers=headers, bare=False, raw=True)
+    except ServerError:
+        fb = _fallback_mssdk_base(base) if allow_fallback else ""
+        if not fb:
+            raise
+        return await transport.post(_build_url(fb, path), params=params, content=content, headers=headers, bare=False, raw=True)
+
+
 def _state_snapshot(device: Any) -> dict[str, Any]:
     mssdk = getattr(device, "mssdk", None)
     rec = getattr(device, "record", None)
@@ -421,7 +467,7 @@ class MSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         body, hdrs = _build_body_sync(self._t, "get_seed", payload)
-        resp = self._t.post(_build_url(base, "/ms/get_seed"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        resp = _post_mssdk_sync(self._t, base, "/ms/get_seed", allow_fallback=(base_url is None), params=_mssdk_params(device), content=body, headers=hdrs)
         out = _parse_resp_sync(self._t, "get_seed", resp)
         _apply_seed_response(device, out)
         _bump_setting(device)
@@ -437,7 +483,7 @@ class MSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         body, hdrs = _build_body_sync(self._t, "get_token", payload)
-        resp = self._t.post(_build_url(base, "/sdi/get_token"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        resp = _post_mssdk_sync(self._t, base, "/sdi/get_token", allow_fallback=(base_url is None), params=_mssdk_params(device), content=body, headers=hdrs)
         out = _parse_resp_sync(self._t, "get_token", resp)
         _apply_token_response(device, out)
         _bump_setting(device)
@@ -455,7 +501,7 @@ class MSSDKAPI:
         body, hdrs = _build_body_sync(self._t, "ri_report", payload)
         params = _mssdk_params(device)
         params["msgtk"] = "1"
-        resp = self._t.post(_build_url(base, "/ri/report"), params=params, content=body, headers=hdrs, bare=False, raw=True)
+        resp = _post_mssdk_sync(self._t, base, "/ri/report", allow_fallback=(base_url is None), params=params, content=body, headers=hdrs)
         out = _parse_resp_sync(self._t, "ri_report", resp)
         _apply_ri_response(device, out)
         _bump_report(device, out)
@@ -471,7 +517,7 @@ class MSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         body, hdrs = _build_body_sync(self._t, "dyn_task", payload)
-        resp = self._t.post(_build_url(base, "/ms/dyn/task"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        resp = _post_mssdk_sync(self._t, base, "/ms/dyn/task", allow_fallback=(base_url is None), params=_mssdk_params(device), content=body, headers=hdrs)
         out = _parse_resp_sync(self._t, "dyn_task", resp)
         _apply_seed_response(device, out)
         return out
@@ -486,7 +532,7 @@ class MSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         body, hdrs = _build_body_sync(self._t, "dyn_report", payload)
-        resp = self._t.post(_build_url(base, "/ms/dyn/report"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        resp = _post_mssdk_sync(self._t, base, "/ms/dyn/report", allow_fallback=(base_url is None), params=_mssdk_params(device), content=body, headers=hdrs)
         return _parse_resp_sync(self._t, "dyn_report", resp)
 
     def get_dctoken(
@@ -589,7 +635,7 @@ class AsyncMSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         body, hdrs = await _build_body_async(self._t, "get_seed", payload)
-        resp = await self._t.post(_build_url(base, "/ms/get_seed"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        resp = await _post_mssdk_async(self._t, base, "/ms/get_seed", allow_fallback=(base_url is None), params=_mssdk_params(device), content=body, headers=hdrs)
         out = await _parse_resp_async(self._t, "get_seed", resp)
         _apply_seed_response(device, out)
         _bump_setting(device)
@@ -605,7 +651,7 @@ class AsyncMSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         body, hdrs = await _build_body_async(self._t, "get_token", payload)
-        resp = await self._t.post(_build_url(base, "/sdi/get_token"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        resp = await _post_mssdk_async(self._t, base, "/sdi/get_token", allow_fallback=(base_url is None), params=_mssdk_params(device), content=body, headers=hdrs)
         out = await _parse_resp_async(self._t, "get_token", resp)
         _apply_token_response(device, out)
         _bump_setting(device)
@@ -623,7 +669,7 @@ class AsyncMSSDKAPI:
         body, hdrs = await _build_body_async(self._t, "ri_report", payload)
         params = _mssdk_params(device)
         params["msgtk"] = "1"
-        resp = await self._t.post(_build_url(base, "/ri/report"), params=params, content=body, headers=hdrs, bare=False, raw=True)
+        resp = await _post_mssdk_async(self._t, base, "/ri/report", allow_fallback=(base_url is None), params=params, content=body, headers=hdrs)
         out = await _parse_resp_async(self._t, "ri_report", resp)
         _apply_ri_response(device, out)
         _bump_report(device, out)
@@ -639,7 +685,7 @@ class AsyncMSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         body, hdrs = await _build_body_async(self._t, "dyn_task", payload)
-        resp = await self._t.post(_build_url(base, "/ms/dyn/task"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        resp = await _post_mssdk_async(self._t, base, "/ms/dyn/task", allow_fallback=(base_url is None), params=_mssdk_params(device), content=body, headers=hdrs)
         out = await _parse_resp_async(self._t, "dyn_task", resp)
         _apply_seed_response(device, out)
         return out
@@ -654,7 +700,7 @@ class AsyncMSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         body, hdrs = await _build_body_async(self._t, "dyn_report", payload)
-        resp = await self._t.post(_build_url(base, "/ms/dyn/report"), params=_mssdk_params(device), content=body, headers=hdrs, bare=False, raw=True)
+        resp = await _post_mssdk_async(self._t, base, "/ms/dyn/report", allow_fallback=(base_url is None), params=_mssdk_params(device), content=body, headers=hdrs)
         return await _parse_resp_async(self._t, "dyn_report", resp)
 
     async def get_dctoken(
