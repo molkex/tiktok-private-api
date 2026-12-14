@@ -75,7 +75,7 @@ class IOSDevice:
     device_brand: str = "Apple"
     device_platform: str = "iphone"
     os_version: str = ""
-    os_api: str = "18"  # iOS API tier
+    os_api: str = ""  # iOS API tier (derived from os_version when unset)
     app_version: str = IOS_APP_VERSION
     version_code: str = ""
     build_number: str = ""
@@ -149,6 +149,8 @@ class IOSDevice:
         self._sync_network_info()
 
     def __post_init__(self):
+        self._os_api_explicit = bool(self.os_api)
+        self._registered = bool(self.device_token)
         if not self.device_id:
             self.device_id = _random_digits(19)
         if not self.install_id:
@@ -174,6 +176,9 @@ class IOSDevice:
             self.device_type = random.choice(DEFAULT_RANDOM_IPHONE_MODELS)
         if not self.os_version:
             self.os_version = random.choice(OS_VERSIONS)
+        if not self.os_api:
+            major = self.os_version.split(".", 1)[0].strip() if self.os_version else ""
+            self.os_api = major if major.isdigit() else (build.os_api or "18")
         if not self.resolution:
             res, dpi = resolve_iphone_hardware(self.device_type)
             self.resolution = res
@@ -234,6 +239,7 @@ class IOSDevice:
         os_version: str = "",
         resolution: str = "",
         dpi: int | None = None,
+        os_api: str = "",
     ) -> None:
         """Update hardware identity and sync resolution/dpi for the iPhone model."""
         if device_type:
@@ -248,12 +254,20 @@ class IOSDevice:
                 self.dpi = dpi
         if os_version:
             self.os_version = os_version
+            if not os_api and not getattr(self, "_os_api_explicit", False):
+                major = os_version.split(".", 1)[0].strip()
+                if major.isdigit():
+                    self.os_api = major
+        if os_api:
+            self.os_api = os_api
+            self._os_api_explicit = True
         hw, sys_p, _, _, _ = build_ios_telemetry(
             self.device_type,
             self.os_version,
             region=self.region,
             carrier=self.carrier,
             mcc_mnc=self.mcc_mnc,
+            app_version=self.app_version,
         )
         self.hardware_info = hw
         self.system_info = sys_p
@@ -361,13 +375,14 @@ class IOSDevice:
         now = time.time()
         ts_ms = str(int(now * 1000))
         ts_s = str(int(now))
+        build = get_ios_build(self.app_version)
         if "x" in self.resolution:
             screen_width = self.resolution.split("x")[0]
         elif "*" in self.resolution:
             screen_width = self.resolution.split("*")[0]
         else:
             screen_width = "1179"
-        return {
+        params = {
             "device_platform": "iphone",
             "os": "iOS",
             "os_version": self.os_version,
@@ -417,6 +432,11 @@ class IOSDevice:
                 else {}
             ),
         }
+        if build.cronet_version:
+            params["cronet_version"] = build.cronet_version
+        if build.ttnet_version:
+            params["ttnet_version"] = build.ttnet_version
+        return params
 
     def headers(self, *, method: str = "GET") -> dict[str, str]:
         ts_ms = str(int(time.time() * 1000))

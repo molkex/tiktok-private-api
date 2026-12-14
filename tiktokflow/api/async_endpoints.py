@@ -1152,8 +1152,23 @@ class AsyncPassportAPI:
     def __init__(self, transport: AsyncMobileTransport):
         self._t = transport
 
-    async def _login_request(self, path: str, data: dict[str, Any]) -> dict[str, Any]:
-        resp = await self._t.post(path, data=data, raw=True)
+    async def _login_request(
+        self,
+        path: str,
+        data: dict[str, Any],
+        *,
+        sign_mode: str = "login",
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        kw: dict[str, Any] = {
+            "data": data,
+            "raw": True,
+            "skip_app_id": True,
+            "sign_mode": sign_mode,
+        }
+        if headers:
+            kw["headers"] = headers
+        resp = await self._t.post(self._p(path), **kw)
         cookies = dict(resp.cookies)
         body = _parse_aweme_envelope(resp)
         response_data = body.get("data") if isinstance(body, dict) else None
@@ -1167,8 +1182,13 @@ class AsyncPassportAPI:
         return await self._t.get("/passport/token/beat/v2/", full_sign=True)
 
     async def email_login(self, email: str, password: str) -> dict[str, Any]:
+        from .passport import _mix
+
         return await self._login_request("/passport/email/login/", {
-            "email": email, "password": password, "account_sdk_source": "app",
+            "mix_mode": "1",
+            "email": email,
+            "password": _mix(password),
+            "account_sdk_source": "app",
         })
 
     async def sms_login(self, mobile: str, code: str) -> dict[str, Any]:
@@ -1176,28 +1196,93 @@ class AsyncPassportAPI:
             "mobile": mobile, "code": code,
         })
 
-    async def send_sms_code(self, mobile: str, *, scene: str = "login") -> dict[str, Any]:
-        return await self._t.post("/passport/mobile/send_code/", data={
-            "mobile": mobile, "scene": scene,
-        }, full_sign=True)
+    async def send_sms_code(
+        self,
+        mobile: str,
+        *,
+        scene: str = "register",
+        type_: int | None = None,
+        captcha: str | None = None,
+        auto_captcha: bool = True,
+    ) -> dict[str, Any]:
+        from .passport import _mix
 
-    async def send_email_code(self, email: str, *, scene: str = "login") -> dict[str, Any]:
-        return await self._t.post("/passport/email/send_code/", data={
-            "email": email, "scene": scene,
-        }, full_sign=True)
+        if type_ is None:
+            type_ = 24 if scene == "register" else 1
+        data: dict[str, Any] = {
+            "mobile": _mix(mobile),
+            "type": _mix(str(type_)),
+            "unbind_exist": _mix("0"),
+            "mix_mode": "1",
+            "is6Digits": "1",
+            "auto_read": "0",
+        }
+        if scene == "register":
+            data["check_register"] = "1"
+        elif scene == "login":
+            data["check_register"] = "0"
+        if captcha:
+            data["captcha"] = captcha
+        return await self._t.post(
+            self._p("/passport/mobile/send_code/v1/"),
+            data=data,
+            full_sign=True,
+            sign_mode="sms" if scene == "login" else "register",
+        )
 
-    async def email_register(self, email: str, password: str, code: str) -> dict[str, Any]:
-        return await self._t.post("/passport/email/register/v2/", data={
-            "email": email, "password": password, "code": code,
-        }, full_sign=True)
+    async def send_email_code(
+        self,
+        email: str,
+        *,
+        scene: str = "login",
+        captcha: str | None = None,
+        auto_captcha: bool = True,
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = {"email": email, "scene": scene}
+        if captcha:
+            data["captcha"] = captcha
+        return await self._t.post(
+            self._p("/passport/email/send_code/"),
+            data=data,
+            full_sign=True,
+            skip_app_id=True,
+            sign_mode="register" if scene == "register" else "login",
+        )
+
+    async def email_register(
+        self,
+        email: str,
+        password: str,
+        code: str,
+        *,
+        recaptcha_token: str = "",
+        captcha: str | None = None,
+        auto_captcha: bool = True,
+    ) -> dict[str, Any]:
+        from .passport import _mix
+
+        data: dict[str, Any] = {
+            "email": _mix(email),
+            "password": _mix(password),
+            "code": _mix(code),
+            "mix_mode": "1",
+            "fixed_mix_mode": "1",
+            "type": "34",
+        }
+        if recaptcha_token:
+            data["recaptcha_token"] = recaptcha_token
+        if captcha:
+            data["captcha"] = captcha
+        return await self._login_request("/passport/email/register/v2/", data, sign_mode="register")
 
     async def logout(self) -> dict[str, Any]:
         return await self._t.post("/passport/user/logout/", full_sign=True)
 
-    async def check_email(self, email: str) -> dict[str, Any]:
-        return await self._t.get("/passport/email/check_code/", params={
-            "email": email,
-        }, full_sign=True)
+    async def check_email(self, email: str, code: str | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {"email": email}
+        if code:
+            params["code"] = code
+        return await self._t.get("/passport/email/check_code/", params=params, full_sign=True)
 
     async def account_set(self, **fields: Any) -> dict[str, Any]:
         return await self._t.post("/passport/account/set/", data=fields, full_sign=True)
@@ -1209,7 +1294,7 @@ class AsyncPassportAPI:
         return await self._t.get("/passport/password/check/", full_sign=True)
 
     async def user_settings(self) -> dict[str, Any]:
-        return await self._t.get("/passport/user/settings/", full_sign=True)
+        return await self._t.get("/passport/user/setting/", full_sign=True)
 
     async def switch_account(self) -> dict[str, Any]:
         return await self._t.post("/passport/account/switch/v2/", full_sign=True)
@@ -1302,17 +1387,19 @@ class AsyncPassportAPI:
             self._oauth_params(platform, access_token, code, expires_in, platform_app_id, extra),
         )
 
-    async def qr_get_qrcode(self, *, service: str | None = None) -> dict[str, Any]:
+    async def qr_get_qrcode(self, *, service: str | None = "https://www.tiktok.com") -> dict[str, Any]:
         data = {"scene": "0", "use_native": "0"}
         if service:
             data["service"] = service
         return await self._t.post("/passport/mobile/get_qrcode/", data=data, full_sign=True)
 
-    async def qr_check_qrconnect(self, token: str, *, service: str | None = None) -> dict[str, Any]:
+    async def qr_check_qrconnect(self, token: str, *, service: str | None = "https://www.tiktok.com") -> dict[str, Any]:
         data = {"token": token, "scene": "0", "use_native": "0"}
         if service:
             data["service"] = service
         return await self._login_request("/passport/mobile/check_qrconnect/", data)
+
+    get_qrcode = qr_get_qrcode
 
     async def qr_confirm(self, token: str, csrf_token: str, *, approve: bool = True) -> dict[str, Any]:
         return await self._t.post("/passport/mobile/confirm_qrcode/", data={
@@ -1333,7 +1420,7 @@ class AsyncPassportAPI:
             data["password"] = _mix(password)
         if captcha:
             data["captcha"] = captcha
-        return await self._login_request("/passport/mobile/register/", data)
+        return await self._login_request("/passport/mobile/register/", data, sign_mode="register")
 
     async def username_register(self, username: str, password: str) -> dict[str, Any]:
         return await self._login_request("/passport/username/register/", {
@@ -1450,7 +1537,7 @@ class AsyncPassportAPI:
         data: dict[str, Any] = {"aid": getattr(self._t.device, "aid", "") or "1233", "code": code}
         if ticket:
             data["ticket"] = ticket
-        return await self._login_request("/passport/totp/verify/", data)
+        return await self._login_request("/passport/totp/verify/", data, headers=self._csrf_headers())
 
     async def two_step_verification_list(self) -> dict[str, Any]:
         return await self._t.get(

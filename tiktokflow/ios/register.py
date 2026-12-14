@@ -18,7 +18,8 @@ from urllib.parse import urlencode
 import httpx
 
 from ..core.constants import TIKTOK_AID, TIKTOK_APP_NAME
-from ..core.region import live_utc_offset_seconds
+from ..core.region import live_utc_offset_seconds, resolve_region
+from ..profiles.ios import get_ios_build
 from .device import IOSDevice
 
 TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
@@ -45,13 +46,17 @@ def _screen_width(resolution: str) -> int:
         return 0
 
 
-def _ios_tz_offset(device: IOSDevice) -> int:
+def _ios_tz_offset(device: IOSDevice, default_offset: str = "0") -> int:
     raw = getattr(device, "timezone_offset", "")
     try:
-        return int(raw)
+        if raw not in ("", None):
+            return int(raw)
     except (TypeError, ValueError):
-        tz_name = str(getattr(device, "timezone_name", "") or "America/New_York")
-        return live_utc_offset_seconds(tz_name)
+        pass
+    reg = str(getattr(device, "region", "") or "US").upper()
+    prof = resolve_region(reg)
+    tz_name = str(getattr(device, "timezone_name", "") or prof.tz_name)
+    return int(live_utc_offset_seconds(tz_name, fallback=default_offset or prof.tz_offset))
 
 
 def _ensure_ios_identifiers(device: IOSDevice) -> tuple[str, str, str]:
@@ -73,15 +78,16 @@ def _ensure_ios_identifiers(device: IOSDevice) -> tuple[str, str, str]:
 def _build_ios_register_payload(device: IOSDevice) -> dict[str, Any]:
     """iOS 48.0.0 v4 ``header`` block matching live ``log-boot.tiktokv.com`` captures."""
     now_ms = int(time.time() * 1000)
-    tz_offset = _ios_tz_offset(device)
-    tz_name = str(getattr(device, "timezone_name", "") or "America/New_York")
-    resolution = _ios_resolution(device)
     reg = str(device.region or "US").upper()
-    lang = str(device.language or "en").lower()
+    prof = resolve_region(reg)
+    tz_offset = _ios_tz_offset(device, prof.tz_offset)
+    tz_name = str(getattr(device, "timezone_name", "") or prof.tz_name)
+    resolution = _ios_resolution(device)
+    lang = str(device.language or prof.language).lower()
     idfv, cdid, idfa = _ensure_ios_identifiers(device)
     build_num = str(getattr(device, "build_number", "") or getattr(device, "manifest_version_code", "") or "")
-    carrier = str(getattr(device, "carrier", "") or "Orange")
-    mcc_mnc = str(getattr(device, "mcc_mnc", "") or "26003")
+    carrier = str(getattr(device, "carrier", "") or prof.carrier)
+    mcc_mnc = str(getattr(device, "mcc_mnc", "") or prof.mcc_mnc)
 
     return {
         "magic_tag": "ss_app_log",
@@ -137,14 +143,18 @@ def _build_ios_register_payload(device: IOSDevice) -> dict[str, Any]:
 
 
 def _build_ios_register_query(device: IOSDevice) -> dict[str, str]:
-    tz_offset = _ios_tz_offset(device)
-    tz_name = str(getattr(device, "timezone_name", "") or "America/New_York")
-    resolution = _ios_resolution(device)
     reg = str(device.region or "US").upper()
-    lang = str(device.language or "en").lower()
+    prof = resolve_region(reg)
+    build = get_ios_build(getattr(device, "app_version", None))
+    tz_offset = _ios_tz_offset(device, prof.tz_offset)
+    tz_name = str(getattr(device, "timezone_name", "") or prof.tz_name)
+    resolution = _ios_resolution(device)
+    lang = str(device.language or prof.language).lower()
     build_num = str(getattr(device, "build_number", "") or getattr(device, "manifest_version_code", "") or "")
     idfv, cdid, idfa = _ensure_ios_identifiers(device)
-    mcc_mnc = str(getattr(device, "mcc_mnc", "") or "26003")
+    mcc_mnc = str(getattr(device, "mcc_mnc", "") or prof.mcc_mnc)
+    os_major = str(getattr(device, "os_version", "") or "").split(".", 1)[0].strip()
+    os_api = str(getattr(device, "os_api", "") or (os_major if os_major.isdigit() else build.os_api or IOS_OS_API))
     return {
         "tt_data": "a",
         "aid": TIKTOK_AID,
@@ -166,7 +176,7 @@ def _build_ios_register_query(device: IOSDevice) -> dict[str, str]:
         "screen_width": str(_screen_width(resolution)),
         "openudid": device.openudid,
         "cdid": cdid,
-        "os_api": str(getattr(device, "os_api", "") or IOS_OS_API),
+        "os_api": os_api,
         "idfv": idfv,
         "ac": "WIFI",
         "os_version": device.os_version,
@@ -177,8 +187,8 @@ def _build_ios_register_query(device: IOSDevice) -> dict[str, str]:
         "build_number": build_num,
         "device_type": device.device_type,
         "idfa": idfa,
-        "cronet_version": "0a4e76a8_2026-11-10",
-        "ttnet_version": "4.2.243.30-tiktok",
+        "cronet_version": build.cronet_version or "0a4e76a8_2026-11-10",
+        "ttnet_version": build.ttnet_version or "4.2.243.30-tiktok",
         "use_store_region_cookie": "1",
     }
 
@@ -189,14 +199,16 @@ def _build_ios_register_headers(
     sign_hdrs: dict[str, str],
 ) -> dict[str, str]:
     reg = str(device.region or "US").upper()
-    mcc_mnc = str(getattr(device, "mcc_mnc", "") or "26003")
+    prof = resolve_region(reg)
+    build = get_ios_build(getattr(device, "app_version", None))
+    mcc_mnc = str(getattr(device, "mcc_mnc", "") or prof.mcc_mnc)
     headers: dict[str, str] = {
         "aid": TIKTOK_AID,
         "sdk-version": "2",
         "content-type": "application/octet-stream;tt-data=a",
         "user-agent": device.user_agent,
         "tt-request-time": str(int(time.time() * 1000)),
-        "passport-sdk-version": "5.12.1",
+        "passport-sdk-version": build.passport_sdk_version or "5.12.1",
         "x-tt-dm-status": "login=0;ct=0;rt=0",
         "accept": "application/json",
         "x-tt-request-tag": "t=0;n=1",
@@ -210,12 +222,36 @@ def _build_ios_register_headers(
     return headers
 
 
+def _register_sign_extras(device: IOSDevice) -> dict[str, Any]:
+    mssdk_obj = getattr(device, "mssdk", None)
+    mssdk_payload = (
+        mssdk_obj.to_dict()
+        if hasattr(mssdk_obj, "to_dict")
+        else (mssdk_obj if isinstance(mssdk_obj, dict) else None)
+    )
+    rec = getattr(device, "record", None)
+    sign_count = getattr(rec, "sign_count", 0) if rec is not None else 0
+    record_payload = (
+        rec.to_sign_dict()
+        if rec is not None and hasattr(rec, "to_sign_dict")
+        else (rec if isinstance(rec, dict) else None)
+    )
+    hw_model = getattr(getattr(device, "hardware_info", None), "hw_model", "") or ""
+    return {
+        "hw_model": hw_model,
+        "mssdk": mssdk_payload,
+        "record": record_payload,
+        "sign_count": sign_count,
+        "mode": "register",
+    }
+
+
 def _prepare_request(device: IOSDevice, signer: Any) -> tuple[str, bytes, dict[str, str]]:
     _ensure_ios_identifiers(device)
     payload_bytes = json.dumps(_build_ios_register_payload(device), separators=(",", ":")).encode("utf-8")
     qs = urlencode(_build_ios_register_query(device))
     encrypted_body = signer.ttencrypt(payload_bytes)
-    hw_model = getattr(getattr(device, "hardware_info", None), "hw_model", "") or ""
+    extras = _register_sign_extras(device)
     sign_hdrs, _ = signer.sign(
         query_string=qs,
         body=encrypted_body,
@@ -231,8 +267,11 @@ def _prepare_request(device: IOSDevice, signer: Any) -> tuple[str, bytes, dict[s
         app_version=device.app_version,
         version_code=str(device.version_code or device.app_version),
         manifest_version_code=str(device.manifest_version_code or device.build_number or ""),
-        hw_model=hw_model,
+        **extras,
     )
+    rec = getattr(device, "record", None)
+    if rec is not None and hasattr(rec, "bump_sign"):
+        rec.bump_sign()
     headers = _build_ios_register_headers(device, encrypted_body, sign_hdrs)
     return f"{IOS_DEVICE_REGISTER_URL}?{qs}", encrypted_body, headers
 
@@ -248,7 +287,7 @@ async def _prepare_request_async(device: IOSDevice, signer: Any) -> tuple[str, b
     else:
         encrypted_body = signer.ttencrypt(payload_bytes)
 
-    hw_model = getattr(getattr(device, "hardware_info", None), "hw_model", "") or ""
+    extras = _register_sign_extras(device)
     sign_kw = dict(
         query_string=qs,
         body=encrypted_body,
@@ -264,12 +303,15 @@ async def _prepare_request_async(device: IOSDevice, signer: Any) -> tuple[str, b
         app_version=device.app_version,
         version_code=str(device.version_code or device.app_version),
         manifest_version_code=str(device.manifest_version_code or device.build_number or ""),
-        hw_model=hw_model,
+        **extras,
     )
     if inspect.iscoroutinefunction(signer.sign):
         sign_hdrs, _ = await signer.sign(**sign_kw)
     else:
         sign_hdrs, _ = signer.sign(**sign_kw)
+    rec = getattr(device, "record", None)
+    if rec is not None and hasattr(rec, "bump_sign"):
+        rec.bump_sign()
 
     headers = _build_ios_register_headers(device, encrypted_body, sign_hdrs)
     return f"{IOS_DEVICE_REGISTER_URL}?{qs}", encrypted_body, headers
@@ -291,6 +333,7 @@ def _apply_register_response(resp: httpx.Response, device: IOSDevice) -> IOSDevi
     device.device_id = did
     device.install_id = iid
     device.iid = iid
+    device._registered = True
     if data.get("device_token"):
         device.device_token = str(data["device_token"])
     if data.get("did_cert") and hasattr(device, "did_cert"):
@@ -298,7 +341,15 @@ def _apply_register_response(resp: httpx.Response, device: IOSDevice) -> IOSDevi
 
     mssdk = data.get("mssdk")
     if isinstance(mssdk, dict) and getattr(device, "mssdk", None) is not None:
-        for field in ("version", "default_version", "dynamic_seed", "dynamic_version", "token", "lanusk"):
+        for field in (
+            "version",
+            "default_version",
+            "dynamic_seed",
+            "dynamic_version",
+            "token",
+            "lanusk",
+            "report_string",
+        ):
             val = mssdk.get(field)
             if val not in (None, ""):
                 try:

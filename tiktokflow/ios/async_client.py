@@ -90,6 +90,103 @@ class AsyncIOSClient:
     def is_authenticated(self) -> bool:
         return self.device.is_authenticated
 
+    async def login_email(self, email: str, password: str) -> dict[str, Any]:
+        """Login with email/password and capture session cookies."""
+        return await self.passport.email_login(email, password)
+
+    async def login_sms(self, mobile: str, code: str) -> dict[str, Any]:
+        """Login with SMS code and capture session cookies."""
+        return await self.passport.sms_login(mobile, code)
+
+    async def register_sms(
+        self, mobile: str, code: str, *,
+        password: str | None = None, captcha: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a new account with phone number and SMS code."""
+        return await self.passport.mobile_register(
+            mobile, code, password=password, captcha=captcha,
+        )
+
+    async def send_sms_code(
+        self, mobile: str, *, scene: str = "register",
+        captcha: str | None = None,
+    ) -> dict[str, Any]:
+        """Request SMS verification code for registration or login."""
+        return await self.passport.send_sms_code(mobile, scene=scene, captcha=captcha)
+
+    async def setup_totp(self) -> dict[str, Any]:
+        """Initiate TOTP enrollment (returns shared secret and URI)."""
+        return await self.passport.totp_register()
+
+    async def confirm_totp(self, code: str) -> dict[str, Any]:
+        """Confirm and activate TOTP using the 6-digit authenticator code."""
+        bind_res = await self.passport.totp_bind_verify(code)
+        if bind_res.get("message") == "success" or \
+                bind_res.get("data", {}).get("error_code") == 0:
+            try:
+                await self.passport.totp_enable_2sv()
+            except Exception:
+                pass
+        return bind_res
+
+    async def enroll(
+        self, *, include_dc: bool = True, include_did_cert: bool = False,
+    ):
+        """Mint a fresh iOS device (if needed) and run the MSSDK cold start asynchronously."""
+        from ..api.enrollment import AsyncEnrollment
+        from ..errors import InvalidRequest
+        from .register import register_device_async
+
+        needs_register = (
+            not self.device.device_id
+            or self.device.device_id == "0"
+            or (
+                not getattr(self.device, "_registered", False)
+                and not getattr(self.device, "device_token", "")
+                and not getattr(self.device, "is_authenticated", False)
+            )
+        )
+        if needs_register:
+            if self._signer is None:
+                raise InvalidRequest(
+                    "AsyncIOSClient.enroll() requires a signer when device registration is needed"
+                )
+            proxies = getattr(self.transport, "_proxy_list", None) or None
+            proxy = (
+                self.transport._next_proxy()
+                if hasattr(self.transport, "_next_proxy")
+                else (proxies[0] if proxies else None)
+            )
+            await register_device_async(
+                self.device,
+                signer=self._signer,
+                proxy=proxy,
+                proxies=proxies,
+            )
+
+        return await AsyncEnrollment(self.transport, self.mssdk).run(
+            include_dc=include_dc,
+            include_did_cert=include_did_cert,
+        )
+
+    async def write_sticky(
+        self,
+        action: Any,
+        verify: Any,
+        *,
+        attempts: int = 3,
+    ):
+        """Run a write and prove it persisted, re-enrolling between tries."""
+        from ..api.writes import sticky_write_async
+
+        return await sticky_write_async(
+            action, verify, attempts=attempts, reenroll=self.enroll,
+        )
+
+    async def set_username(self, username: str) -> dict[str, Any]:
+        """Change public account handle (@username)."""
+        return await self.user.set_unique_id(username)
+
     async def close(self) -> None:
         await self.transport.close()
 

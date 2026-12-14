@@ -80,8 +80,14 @@ def TikTokAPI(
         variant = _WEB_PLATFORM_VARIANTS.get(plat, web_variant)
 
         eff_web_signer = web_signer
-        if eff_web_signer is None and os.environ.get(WEB_SIGNING_ENV, "").strip().lower() in (
-            "1", "true", "yes",
+        web_sign_env = os.environ.get(WEB_SIGNING_ENV, "").strip().lower()
+        web_sign_disabled = web_sign_env in ("0", "false", "no", "off")
+        web_sign_enabled = web_sign_env in ("1", "true", "yes")
+        if eff_web_signer is None and not web_sign_disabled and (
+            web_sign_enabled
+            or bool(api_key and api_key.strip())
+            or bool(signing_server and signing_server.strip())
+            or bool(os.environ.get(SIGNING_SERVER_ENV, "").strip())
         ):
             from .web.signer import RemoteWebSigner
 
@@ -89,6 +95,7 @@ def TikTokAPI(
                 signing_server or os.environ.get(SIGNING_SERVER_ENV) or DEFAULT_SIGNING_SERVER,
                 api_key,
                 endpoint="/v1/web/sign",
+                timeout=min(timeout, 10.0),
             )
 
         client = WebClient(

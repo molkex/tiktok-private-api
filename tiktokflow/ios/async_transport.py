@@ -169,6 +169,8 @@ class AsyncIOSTransport:
         method: str = "GET",
         use_full_sign: bool = True,
         skip_app_id: bool = False,
+        mode: str = "default",
+        argus_proto: dict[str, Any] | None = None,
     ) -> tuple[dict[str, str], int]:
         api_path = path.split("?")[0] if "?" in path else path
         mssdk_obj = getattr(self.device, "mssdk", None)
@@ -212,6 +214,8 @@ class AsyncIOSTransport:
             record=record_payload,
             hw_model=hw_model,
             sign_count=sign_count,
+            mode=mode,
+            argus_proto=argus_proto,
         )
         if inspect.iscoroutinefunction(self._remote_signer.sign):
             hdrs, ts = await self._remote_signer.sign(**sign_kwargs)
@@ -237,6 +241,8 @@ class AsyncIOSTransport:
         bare: bool = False,
         write: bool = False,
         proto_mode: str = "feed",
+        sign_mode: str | None = None,
+        argus_proto: dict[str, Any] | None = None,
     ) -> Any:
         if self.rate_limiter is not None:
             await asyncio.to_thread(
@@ -297,6 +303,8 @@ class AsyncIOSTransport:
                     method=method,
                     use_full_sign=True if write else use_full_sign,
                     skip_app_id=skip_app_id,
+                    mode=sign_mode or "default",
+                    argus_proto=argus_proto,
                 )
                 base_hdrs = dict(self.device.headers(method=method))
                 if skip_app_id:

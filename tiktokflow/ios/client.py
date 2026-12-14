@@ -102,6 +102,37 @@ class IOSClient:
         """Login with SMS code and capture session cookies."""
         return self.passport.sms_login(mobile, code)
 
+    def register_sms(
+        self, mobile: str, code: str, *,
+        password: str | None = None, captcha: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a new account with phone number and SMS code."""
+        return self.passport.mobile_register(
+            mobile, code, password=password, captcha=captcha,
+        )
+
+    def send_sms_code(
+        self, mobile: str, *, scene: str = "register",
+        captcha: str | None = None,
+    ) -> dict[str, Any]:
+        """Request SMS verification code for registration or login."""
+        return self.passport.send_sms_code(mobile, scene=scene, captcha=captcha)
+
+    def setup_totp(self) -> dict[str, Any]:
+        """Initiate TOTP enrollment (returns shared secret and URI)."""
+        return self.passport.totp_register()
+
+    def confirm_totp(self, code: str) -> dict[str, Any]:
+        """Confirm and activate TOTP using the 6-digit authenticator code."""
+        bind_res = self.passport.totp_bind_verify(code)
+        if bind_res.get("message") == "success" or \
+                bind_res.get("data", {}).get("error_code") == 0:
+            try:
+                self.passport.totp_enable_2sv()
+            except Exception:
+                pass
+        return bind_res
+
     def enroll(
         self, *, include_dc: bool = True, include_did_cert: bool = False,
     ):
@@ -110,21 +141,55 @@ class IOSClient:
         from ..errors import InvalidRequest
         from .register import register_device
 
-        if not self.device.device_id or self.device.device_id == "0":
+        needs_register = (
+            not self.device.device_id
+            or self.device.device_id == "0"
+            or (
+                not getattr(self.device, "_registered", False)
+                and not getattr(self.device, "device_token", "")
+                and not getattr(self.device, "is_authenticated", False)
+            )
+        )
+        if needs_register:
             if self._signer is None:
                 raise InvalidRequest(
-                    "IOSClient.enroll() requires a signer when device_id is empty"
+                    "IOSClient.enroll() requires a signer when device registration is needed"
                 )
+            proxies = getattr(self.transport, "_proxy_list", None) or None
+            proxy = (
+                self.transport._next_proxy()
+                if hasattr(self.transport, "_next_proxy")
+                else (proxies[0] if proxies else None)
+            )
             register_device(
                 self.device,
                 signer=self._signer,
-                proxy=getattr(self.transport, "_proxy", None),
+                proxy=proxy,
+                proxies=proxies,
             )
 
-        return Enrollment(self.transport).run(
+        return Enrollment(self.transport, self.mssdk).run(
             include_dc=include_dc,
             include_did_cert=include_did_cert,
         )
+
+    def write_sticky(
+        self,
+        action: Any,
+        verify: Any,
+        *,
+        attempts: int = 3,
+    ):
+        """Run a write and prove it persisted, re-enrolling between tries."""
+        from ..api.writes import sticky_write
+
+        return sticky_write(
+            action, verify, attempts=attempts, reenroll=self.enroll,
+        )
+
+    def set_username(self, username: str) -> dict[str, Any]:
+        """Change public account handle (@username)."""
+        return self.user.set_unique_id(username)
 
     def close(self) -> None:
         self.transport.close()

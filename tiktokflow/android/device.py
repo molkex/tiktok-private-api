@@ -33,7 +33,12 @@ from ..core.telemetry import (
     SessionRecord,
     SystemProfile,
 )
-from ..profiles.android import ANDROID_BUILDS, build_android_telemetry, get_android_build
+from ..profiles.android import (
+    ANDROID_APP_VERSION,
+    ANDROID_BUILDS,
+    build_android_telemetry,
+    get_android_build,
+)
 
 TIKTOK_APP_VERSION = "48.0.4"
 TIKTOK_VERSION_CODE = "480004"
@@ -154,8 +159,8 @@ TIMEZONE_MAP: dict[str, list[str]] = {
 # (tests/test_real_url.py's REAL_UA) — TikTok bumps this occasionally, so
 # treat it as a best-effort value to refresh from a fresh capture rather
 # than an exact constant.
-UA_CRONET_BUILD = "45466851"
-UA_CRONET_DATE = "2026-07-20"
+UA_CRONET_BUILD = "0a4e76a8"
+UA_CRONET_DATE = "2026-11-10"
 UA_TTOK_VERSION = "3.12.13.4"
 
 
@@ -244,9 +249,9 @@ class Device:
         if not self.openudid:
             self.openudid = _random_hex(16)
         if not self.cdid:
-            self.cdid = _random_hex(16)
+            self.cdid = str(uuid.uuid4())
         if not self.clientudid:
-            self.clientudid = _random_hex(20)
+            self.clientudid = str(uuid.uuid4())
         if not self.device_type:
             self.device_type = random.choice(DEVICE_MODELS)
         profile = DEVICE_PROFILES.get(self.device_type, {})
@@ -349,8 +354,9 @@ class Device:
                 self.mssdk = mssdk_p
             if self.record is None:
                 self.record = rec_p
-        # Non-field attribute: persistent HTTP client for state-drop Fix A (audit f002812)
+        # Non-field attributes: persistent HTTP client and registration state
         self._http_client = None
+        self._registered = bool(self.device_token)
 
     @property
     def persistent_client(self):
@@ -378,11 +384,17 @@ class Device:
         # "_{region}" suffix on locale, invented a "QuicVersion:..." segment
         # the real UA does not have, and omitted the trailing "tt-ok/x-tiktok"
         # TTNet-wrapper tag every real client sends.
+        build = ANDROID_BUILDS.get(self.app_version) or ANDROID_BUILDS.get(ANDROID_APP_VERSION)
+        cronet_ver = (build.cronet_version if build else "") or f"{UA_CRONET_BUILD}_{UA_CRONET_DATE}"
+        if "_" in cronet_ver:
+            cronet_build, _, cronet_date = cronet_ver.partition("_")
+        else:
+            cronet_build, cronet_date = cronet_ver, UA_CRONET_DATE
         return (
             f"com.zhiliaoapp.musically/{self.version_code} "
             f"(Linux; U; Android {self.os_version}; {self.language}_{self.region}; "
             f"{self.device_type}; Build/{self.build_id}; "
-            f"Cronet/TTNetVersion:{UA_CRONET_BUILD} {UA_CRONET_DATE}; "
+            f"Cronet/TTNetVersion:{cronet_build} {cronet_date}; "
             f"tt-ok/{UA_TTOK_VERSION}-tiktok)"
         )
 
@@ -586,11 +598,16 @@ class Device:
 
         if self.token:
             hdrs["x-tt-token"] = self.token
-        build = get_android_build(self.app_version)
+        build = (
+            get_android_build(self.app_version)
+            if self.app_version in ANDROID_BUILDS
+            else ANDROID_BUILDS.get(ANDROID_APP_VERSION)
+        )
         bdturing_ver = build.bdturing_sdk_version if build else "2.4.4"
         if not bdturing_ver.endswith(".i18n"):
             bdturing_ver = f"{bdturing_ver}.i18n"
         oec_ver = (build.oec_cs_sdk_version if build else "") or "v10.03.00-ov-android_V65"
+        passport_sdk_ver = (build.passport_sdk_version if build else "") or "6031790"
 
         hdrs["x-tt-trace-id"] = f"00-{trace_hex}-{trace_hex[:16]}-01"
         hdrs["X-SS-REQ-TICKET"] = ts_ms
@@ -615,7 +632,7 @@ class Device:
         if self.bd_client_key:
             hdrs["x-bd-client-key"] = self.bd_client_key
         hdrs["sdk-version"] = "2"
-        hdrs["passport-sdk-version"] = "1"
+        hdrs["passport-sdk-version"] = passport_sdk_ver
         hdrs["User-Agent"] = self.user_agent
         hdrs["Accept-Encoding"] = "gzip, deflate"
         cookie = self.cookie_string()

@@ -231,6 +231,7 @@ def _parse_register_response(resp: httpx.Response, device: Device) -> Device:
     device.install_id = str(install_id)
     device.iid = str(install_id)
     device.device_token = data.get("device_token", "")
+    device._registered = True
 
     # device_register?SdkToken=all&GetSeed=all returns the MSSDK seed/token
     # along with the device; keep them on the device state so signing can
@@ -293,6 +294,7 @@ def register_device(
             d = device if attempt == 0 else Device(
                 device_id="0", install_id="0", iid="0",
                 region=device.region, language=device.language,
+                device_type=device.device_type,
             )
         else:
             d = _make_seed_device()
@@ -342,6 +344,7 @@ async def register_device_async(
             d = device if attempt == 0 else Device(
                 device_id="0", install_id="0", iid="0",
                 region=device.region, language=device.language,
+                device_type=device.device_type,
             )
         else:
             d = _make_seed_device()

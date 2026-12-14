@@ -25,6 +25,8 @@ MSSDK_VERSION_CODE = "84083744"
 MSSDK_LEGACY_VERSION = "v05.02.09-alpha.3-ov-android"
 MSSDK_LEGACY_VERSION_CODE = "84019488"
 MSSDK_LC_ID = "2142840551"
+IOS_MSSDK_VERSION = "v05.03.03-alpha.1-ov-iOS"
+IOS_MSSDK_LC_ID = "466012054"
 
 
 def _resolve_mssdk_base(device: Any) -> str:
@@ -95,10 +97,15 @@ def _is_android_48_device(device: Any) -> bool:
 
 def _resolve_sdk_version(device: Any) -> tuple[str, str]:
     app_ver = str(getattr(device, "app_version", "") or "").strip()
+    plat = str(getattr(device, "device_platform", "") or "").lower()
     mssdk = getattr(device, "mssdk", None)
     ms_ver = ""
     if mssdk is not None:
         ms_ver = str(mssdk.get("version", "") if isinstance(mssdk, dict) else getattr(mssdk, "version", "") or "").strip()
+    if plat in ("iphone", "ios"):
+        sdk_ver = ms_ver or IOS_MSSDK_VERSION
+        sdk_ver_code = str(getattr(device, "mssdk_sdk_ver_code", "") or "")
+        return sdk_ver, sdk_ver_code
     head = app_ver.split(".", 1)[0]
     is_48 = (head.isdigit() and int(head) >= 48) or ("05.03.04" in ms_ver)
     if is_48:
@@ -111,18 +118,30 @@ def _resolve_sdk_version(device: Any) -> tuple[str, str]:
 def _mssdk_params(device: Any) -> dict[str, str]:
     """Query params the real app sends on every mssdk/ri call (captured)."""
     sdk_ver, sdk_ver_code = _resolve_sdk_version(device)
+    plat = str(getattr(device, "device_platform", "") or "android").lower()
+    is_ios = plat in ("iphone", "ios")
+    version_code = (
+        str(
+            getattr(device, "build_number", "")
+            or getattr(device, "manifest_version_code", "")
+            or getattr(device, "version_code", "")
+            or ""
+        )
+        if is_ios
+        else str(getattr(device, "manifest_version_code", "") or "")
+    )
     return {
-        "lc_id": MSSDK_LC_ID,
-        "platform": "android",
-        "device_platform": "android",
+        "lc_id": IOS_MSSDK_LC_ID if is_ios else MSSDK_LC_ID,
+        "platform": "ios" if is_ios else "android",
+        "device_platform": "iphone" if is_ios else "android",
         "sdk_ver": sdk_ver,
         "sdk_ver_code": sdk_ver_code,
         "app_ver": str(getattr(device, "app_version", "") or ""),
-        "version_code": str(getattr(device, "manifest_version_code", "") or ""),
+        "version_code": version_code,
         "aid": "1233",
         "sdkid": "",
         "subaid": "",
-        "iid": str(getattr(device, "iid", "") or ""),
+        "iid": str(getattr(device, "iid", "") or getattr(device, "install_id", "") or ""),
         "did": str(getattr(device, "device_id", "") or ""),
         "bd_did": "",
         "client_type": "inhouse",
@@ -133,9 +152,22 @@ def _mssdk_params(device: Any) -> dict[str, str]:
 
 def _device_snapshot(device: Any) -> dict[str, Any]:
     """Serialize safe public device metadata for remote MSSDK payload generation."""
+    tz_name = str(
+        getattr(device, "timezone_name", "")
+        or getattr(device, "tz_name", "")
+        or "America/New_York"
+    )
+    tz_raw = getattr(device, "timezone_offset", None)
+    if tz_raw in ("", None):
+        tz_raw = getattr(device, "tz_offset", 0)
+    try:
+        tz_offset = int(tz_raw or 0)
+    except (TypeError, ValueError):
+        tz_offset = 0
     snap: dict[str, Any] = {
         "device_id": str(getattr(device, "device_id", "") or ""),
         "install_id": str(getattr(device, "install_id", "") or getattr(device, "iid", "") or ""),
+        "device_platform": str(getattr(device, "device_platform", "") or "android"),
         "device_type": str(getattr(device, "device_type", "") or ""),
         "device_brand": str(getattr(device, "device_brand", "") or ""),
         "os_version": str(getattr(device, "os_version", "") or ""),
@@ -144,30 +176,36 @@ def _device_snapshot(device: Any) -> dict[str, Any]:
         "manifest_version_code": str(getattr(device, "manifest_version_code", "") or "2024800040"),
         "language": str(getattr(device, "language", "") or "en"),
         "region": str(getattr(device, "region", "") or "US"),
-        "tz_name": str(getattr(device, "tz_name", "") or "America/New_York"),
-        "tz_offset": int(getattr(device, "tz_offset", 0) or 0),
+        "tz_name": tz_name,
+        "tz_offset": tz_offset,
         "openudid": str(getattr(device, "openudid", "") or ""),
         "resolution": str(getattr(device, "resolution", "") or ""),
         "dpi": int(getattr(device, "dpi", 0) or 0),
     }
-    hw = getattr(device, "hw", None)
+    hw = getattr(device, "hardware_info", None) or getattr(device, "hw", None)
     if hw is not None:
         hw_d = hw.to_dict() if hasattr(hw, "to_dict") else (dict(hw) if isinstance(hw, dict) else {})
         for k in ("hw_model", "chipset", "cpu_cores", "cpu_max_freq", "cpu_min_freq", "ram_total", "storage_total", "storage_available", "battery_capacity", "battery_pct"):
             if hw_d.get(k):
                 snap[k] = hw_d[k]
-    sys_p = getattr(device, "sys", None)
+    sys_p = getattr(device, "system_info", None) or getattr(device, "sys", None)
     if sys_p is not None:
         sys_d = sys_p.to_dict() if hasattr(sys_p, "to_dict") else (dict(sys_p) if isinstance(sys_p, dict) else {})
         if sys_d.get("build_id"):
             snap["build_id"] = sys_d["build_id"]
         if sys_d.get("last_install_time"):
             snap["last_install_time"] = sys_d["last_install_time"]
-    net = getattr(device, "net", None)
+        if sys_d.get("os_api"):
+            snap["os_api"] = sys_d["os_api"]
+    net = getattr(device, "network_info", None) or getattr(device, "net", None)
     if net is not None:
         net_d = net.to_dict() if hasattr(net, "to_dict") else (dict(net) if isinstance(net, dict) else {})
         if net_d.get("local_ip"):
             snap["local_ip"] = net_d["local_ip"]
+        if net_d.get("carrier"):
+            snap["carrier"] = net_d["carrier"]
+        if net_d.get("mcc_mnc"):
+            snap["mcc_mnc"] = net_d["mcc_mnc"]
     mssdk = getattr(device, "mssdk", None)
     if mssdk is not None:
         ms_d = mssdk.to_dict() if hasattr(mssdk, "to_dict") else (dict(mssdk) if isinstance(mssdk, dict) else {})
@@ -345,6 +383,7 @@ def _apply_dc_response(device: Any, resp: Any) -> None:
     values = {
         "dctoken": data.get("dctoken") or data.get("dc_token") or "",
         "dc_at": data.get("dc_at") or data.get("dcat") or "",
+        "f18_token": data.get("f18_token") or data.get("f18") or "",
     }
     mssdk = getattr(device, "mssdk", None)
     if mssdk is None:
@@ -545,9 +584,10 @@ class MSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         resp = self._t.post(_build_url(base, "/dc/get_dctoken"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _apply_dc_response(device, resp)
+        out = _parse_resp_sync(self._t, "get_dctoken", resp)
+        _apply_dc_response(device, out)
         _bump_setting(device)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        return out
 
     def dc_at(
         self,
@@ -559,9 +599,10 @@ class MSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         resp = self._t.post(_build_url(base, "/dc_at"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _apply_dc_response(device, resp)
+        out = _parse_resp_sync(self._t, "dc_at", resp)
+        _apply_dc_response(device, out)
         _bump_setting(device)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        return out
 
     def common_setting(self, *, base_url: str | None = None) -> dict[str, Any]:
         """POST /ms/common_setting — fetch MSSDK remote settings."""
@@ -713,9 +754,10 @@ class AsyncMSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         resp = await self._t.post(_build_url(base, "/dc/get_dctoken"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _apply_dc_response(device, resp)
+        out = await _parse_resp_async(self._t, "get_dctoken", resp)
+        _apply_dc_response(device, out)
         _bump_setting(device)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        return out
 
     async def dc_at(
         self,
@@ -727,9 +769,10 @@ class AsyncMSSDKAPI:
         device = self._t.device
         base = base_url or _resolve_mssdk_base(device)
         resp = await self._t.post(_build_url(base, "/dc_at"), params=_mssdk_params(device), content=_payload_bytes(payload), bare=True, raw=True)
-        _apply_dc_response(device, resp)
+        out = await _parse_resp_async(self._t, "dc_at", resp)
+        _apply_dc_response(device, out)
         _bump_setting(device)
-        return resp if isinstance(resp, dict) else {"raw": resp}
+        return out
 
     async def common_setting(self, *, base_url: str | None = None) -> dict[str, Any]:
         """POST /ms/common_setting — fetch MSSDK remote settings."""

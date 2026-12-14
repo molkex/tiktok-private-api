@@ -120,38 +120,6 @@ class RemoteSigner:
         data = resp.json()
         return data["headers"], data["ts"]
 
-    async def ttencrypt(self, data: bytes) -> bytes:
-        """Encrypt a raw payload via the signing server's /v1/ttencrypt endpoint."""
-        resp = await self._client.post(f"{self._url}/v1/ttencrypt", json={
-            "data_b64": base64.b64encode(data).decode(),
-        })
-        _handle_error(resp)
-        return base64.b64decode(resp.json()["encrypted_b64"])
-
-    async def build_mssdk(
-        self,
-        *,
-        endpoint: str,
-        device: dict | None = None,
-        ts_ms: int | None = None,
-    ) -> dict:
-        """Build an encrypted Android MSSDK request body via /v1/mssdk/build."""
-        body: dict = {"endpoint": endpoint, "device": device or {}}
-        if ts_ms is not None:
-            body["ts_ms"] = ts_ms
-        resp = await self._client.post(f"{self._url}/v1/mssdk/build", json=body)
-        _handle_error(resp)
-        return resp.json()
-
-    async def parse_mssdk(self, *, data: bytes, endpoint: str = "auto") -> dict:
-        """Decrypt and parse a binary MSSDK server response via /v1/mssdk/parse."""
-        resp = await self._client.post(f"{self._url}/v1/mssdk/parse", json={
-            "body_b64": base64.b64encode(data).decode(),
-            "endpoint": endpoint,
-        })
-        _handle_error(resp)
-        return resp.json().get("parsed", {})
-
     def register(
         self,
         *,

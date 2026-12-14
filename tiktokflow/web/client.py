@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import json as _json
+import logging
 import re
 from http.cookies import SimpleCookie
 from typing import Any
@@ -16,6 +17,9 @@ from ..core.region import RegionProfile, resolve_region
 from ..core.session import SessionBundle, merge_raw_cookies
 from ..errors import InvalidRequest
 from ..profiles.web import WebDeviceContext, WebProfile, build_web_device, get_web_profile
+
+_logger = logging.getLogger(__name__)
+_CNN_USER_ID = "6971822573634978822"
 
 
 def _append_query_params(url: str, params: dict[str, Any] | None) -> str:
@@ -36,7 +40,7 @@ class WebClient:
         self,
         *,
         variant: str = "desktop",
-        region: str = "US",
+        region: str = "",
         language: str | None = None,
         locale: str | None = None,
         timezone: str | None = None,
@@ -45,7 +49,7 @@ class WebClient:
         proxies: list[str] | None = None,
         session: Any | None = None,
         timeout: float = 15.0,
-        auto_geo: bool = False,
+        auto_geo: bool | None = None,
         strict_audit: bool = False,
         web_signer: WebSigner | Any | None = None,
         device_context: WebDeviceContext | dict[str, Any] | None = None,
@@ -62,7 +66,16 @@ class WebClient:
         effective_region = session_region or explicit_region or "US"
         effective_tz: str | None = None
 
-        if auto_geo:
+        should_probe_geo = (
+            auto_geo is True
+            or (
+                auto_geo is None
+                and bool(self._proxies)
+                and not session_region
+                and not explicit_region
+            )
+        )
+        if should_probe_geo:
             probe = _geo.detect_geo_from_proxy(self._proxies[0] if self._proxies else None)
             self.geo_probe = probe
             if probe is not None:
@@ -111,6 +124,9 @@ class WebClient:
             self.device_context.mssdk.ms_token = self._web_cookies["msToken"]
         elif self.device_context.mssdk.ms_token and not self._web_cookies.get("msToken"):
             self._web_cookies["msToken"] = self.device_context.mssdk.ms_token
+        cookie_csrf = self._web_cookies.get("tt_csrf_token") or self._web_cookies.get("passport_csrf_token")
+        if cookie_csrf and not self.device_context.mssdk.csrf_token:
+            self.device_context.mssdk.csrf_token = cookie_csrf
 
     def _next_proxy(self) -> str | None:
         if self._proxy_iter is None:
@@ -256,19 +272,26 @@ class WebClient:
             body_payload = data
             body_str = data
 
-        if sign and self.web_signer is not None:
-            ua = self.custom_user_agent or self.profile.user_agent
-            sig: WebSignature = self.web_signer.sign(
-                target_url,
-                body=body_str,
-                user_agent=ua,
-                canvas_value=self.device_context.canvas,
-            )
-            if sig.signed_url:
-                target_url = sig.signed_url
-            if sig.ms_token:
-                self.device_context.mssdk.ms_token = sig.ms_token
-                self._web_cookies["msToken"] = sig.ms_token
+        if sign:
+            if self.web_signer is not None:
+                ua = self.custom_user_agent or self.profile.user_agent
+                sig: WebSignature = self.web_signer.sign(
+                    target_url,
+                    body=body_str,
+                    user_agent=ua,
+                    canvas_value=self.device_context.canvas,
+                )
+                if sig.signed_url:
+                    target_url = sig.signed_url
+                if sig.ms_token:
+                    self.device_context.mssdk.ms_token = sig.ms_token
+                    self._web_cookies["msToken"] = sig.ms_token
+            else:
+                _logger.warning(
+                    "WebClient %s %s requested signing without a configured web_signer; sending unsigned",
+                    method.upper(),
+                    url,
+                )
 
         status, _hdrs, text = self._send_raw(method, target_url, headers=req_headers, data=body_payload)
         if not text:
@@ -370,12 +393,37 @@ class WebClient:
     # Signed Web API & scraping endpoints
     # ------------------------------------------------------------------
 
+    def _engagement_headers(self, referer: str = "https://www.tiktok.com/") -> dict[str, str]:
+        hdrs: dict[str, str] = {
+            "Origin": "https://www.tiktok.com",
+            "Referer": referer,
+        }
+        csrf = (
+            self.device_context.mssdk.csrf_token
+            or self._web_cookies.get("tt_csrf_token")
+            or self._web_cookies.get("passport_csrf_token")
+            or ""
+        )
+        if csrf:
+            hdrs["x-secsdk-csrf-token"] = csrf
+        return hdrs
+
     def user_self(self) -> dict[str, Any]:
         """GET https://www.tiktok.com/passport/web/account/info/ (signed)."""
+        hdrs: dict[str, str] = {"Referer": "https://www.tiktok.com/"}
+        csrf = (
+            self.device_context.mssdk.csrf_token
+            or self._web_cookies.get("tt_csrf_token")
+            or self._web_cookies.get("passport_csrf_token")
+            or ""
+        )
+        if csrf:
+            hdrs["x-secsdk-csrf-token"] = csrf
         return self._request_json(
             "GET",
             "https://www.tiktok.com/passport/web/account/info/",
             params={"aid": self.device_context.aid},
+            headers=hdrs,
             sign=True,
         )
 
@@ -385,24 +433,30 @@ class WebClient:
             "POST",
             "https://www.tiktok.com/api/commit/item/digg/",
             params={
-                "aid": self.device_context.aid,
+                "aid": "1988",
                 "aweme_id": aweme_id,
                 "type": 0 if unlike else 1,
             },
+            headers=self._engagement_headers(f"https://www.tiktok.com/@_/video/{aweme_id}"),
             sign=True,
         )
 
     def follow_user(self, user_id: str, sec_uid: str, *, unfollow: bool = False) -> dict[str, Any]:
         """POST https://www.tiktok.com/api/commit/follow/user/ (signed)."""
+        if str(user_id).strip() == _CNN_USER_ID:
+            raise ValueError(
+                f"Inviolable constraint: cannot modify relationship with @cnn (uid {_CNN_USER_ID})"
+            )
         return self._request_json(
             "POST",
             "https://www.tiktok.com/api/commit/follow/user/",
             params={
-                "aid": self.device_context.aid,
+                "aid": "1988",
                 "user_id": user_id,
                 "sec_user_id": sec_uid,
                 "type": 0 if unfollow else 1,
             },
+            headers=self._engagement_headers(),
             sign=True,
         )
 
@@ -412,10 +466,11 @@ class WebClient:
             "POST",
             "https://www.tiktok.com/api/comment/publish/",
             params={
-                "aid": self.device_context.aid,
+                "aid": "1988",
                 "aweme_id": aweme_id,
                 "text": text,
             },
+            headers=self._engagement_headers(f"https://www.tiktok.com/@_/video/{aweme_id}"),
             sign=True,
         )
 

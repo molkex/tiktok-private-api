@@ -157,10 +157,36 @@ class AndroidClient:
         """
         from ..api.enrollment import Enrollment
 
-        if not getattr(self.device, "device_id", ""):
+        needs_register = (
+            not getattr(self.device, "device_id", "")
+            or self.device.device_id == "0"
+            or (
+                not getattr(self.device, "_registered", False)
+                and not getattr(self.device, "device_token", "")
+                and not getattr(self.device, "is_authenticated", False)
+            )
+        )
+        if needs_register:
             from .register import register_device
 
-            minted = register_device(signer=self._signer)
+            proxies = getattr(self.transport, "_proxy_list", None) or None
+            proxy = (
+                self.transport._next_proxy()
+                if hasattr(self.transport, "_next_proxy")
+                else (proxies[0] if proxies else None)
+            )
+            seed = self.device
+            if not getattr(seed, "device_id", ""):
+                seed.device_id = "0"
+            if not getattr(seed, "install_id", ""):
+                seed.install_id = "0"
+                seed.iid = "0"
+            minted = register_device(
+                device=seed,
+                signer=self._signer,
+                proxy=proxy,
+                proxies=proxies,
+            )
             self.device = minted
             self.transport.device = minted
         return Enrollment(self.transport, self.mssdk).run(

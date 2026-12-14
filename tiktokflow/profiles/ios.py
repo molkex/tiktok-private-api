@@ -394,10 +394,12 @@ def build_ios_telemetry(
     )
 
     build_id = IOS_OS_BUILD_IDS.get(os_version, "22A3354")
+    os_major = os_version.split(".", 1)[0].strip() if os_version else ""
+    os_api = os_major if os_major.isdigit() else "18"
     sys_prof = SystemProfile(
         os_name="iOS",
         os_version=os_version,
-        os_api="18",
+        os_api=os_api,
         build_id=build_id,
         bootloader="iBoot",
         rom_compile_utc=1700000000,

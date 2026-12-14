@@ -125,6 +125,8 @@ class MSSDKState:
     f32_token: str = ""
     dctoken: str = ""
     dc_at: str = ""
+    lanusk: str = ""
+    report_string: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -146,9 +148,11 @@ class SessionRecord:
     action_incremental: int = 0
     app_launch_time: int = field(default_factory=lambda: int(time.time()))
     app_usage: int = 0
+    last_sign_time: int = 0
 
     def bump_sign(self, n: int = 1) -> None:
         self.sign_count += n
+        self.last_sign_time = int(time.time())
 
     def bump_action(self, n: int = 1) -> None:
         self.action_incremental += n
@@ -164,7 +168,7 @@ class SessionRecord:
         self.setting_count += n
 
     def to_sign_dict(self) -> dict[str, int]:
-        return {
+        out = {
             "signCount": self.sign_count,
             "reportCount": self.report_count,
             "settingCount": self.setting_count,
@@ -174,6 +178,9 @@ class SessionRecord:
             "appLaunchTime": self.app_launch_time,
             "appUsage": self.app_usage,
         }
+        if self.last_sign_time > 0:
+            out["lastSignTime"] = self.last_sign_time
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

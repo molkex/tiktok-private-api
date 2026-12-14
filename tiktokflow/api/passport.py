@@ -76,6 +76,19 @@ def _is_captcha_blocked(resp: Any) -> tuple[bool, dict | None]:
     return False, None
 
 
+def _transport_proxy(transport: Any) -> str | None:
+    """Resolve an active proxy URL from a transport when configured."""
+    proxy_list = getattr(transport, "_proxy_list", None)
+    if proxy_list:
+        if hasattr(transport, "_next_proxy"):
+            try:
+                return transport._next_proxy()
+            except Exception:
+                return proxy_list[0]
+        return proxy_list[0]
+    return getattr(transport, "_proxy", None) or getattr(transport, "proxy", None) or None
+
+
 def _solve_bdturing_ticket(
     transport: MobileTransport, *, detail: str, challenge_code: int | None,
 ) -> str:
@@ -105,8 +118,14 @@ def _solve_bdturing_ticket(
 
     import httpx as _httpx
 
-    bg_bytes = _httpx.get(url1, timeout=30.0).content
-    piece_bytes = _httpx.get(url2, timeout=30.0).content
+    proxy = _transport_proxy(transport)
+    if proxy:
+        with _httpx.Client(timeout=30.0, proxy=proxy) as _http:
+            bg_bytes = _http.get(url1).content
+            piece_bytes = _http.get(url2).content
+    else:
+        bg_bytes = _httpx.get(url1, timeout=30.0).content
+        piece_bytes = _httpx.get(url2, timeout=30.0).content
     offset = bdturing.solve_slide(bg_bytes, piece_bytes)
     tip_y = int(question.get('tip_y', 0))
     reply = bdturing.gen_trajectory(offset, tip_y)
@@ -164,16 +183,17 @@ def _captcha_retry(
         last_exc = exc
 
         if exc is not None:
-            raise exc
+            needs = True
+            hint = None
+        else:
+            if isinstance(resp, dict) and resp.get("_empty") and resp.get("status_code") == -1:
+                _logger.warning(
+                    "%s: empty/-1 response (silent device-trust drop, no captcha descriptor); skipping bdturing",
+                    label,
+                )
+                return resp
 
-        if isinstance(resp, dict) and resp.get("_empty") and resp.get("status_code") == -1:
-            _logger.warning(
-                "%s: empty/-1 response (silent device-trust drop, no captcha descriptor); skipping bdturing",
-                label,
-            )
-            return resp
-
-        needs, hint = _is_captcha_blocked(resp)
+            needs, hint = _is_captcha_blocked(resp)
 
         if not needs:
             return resp
@@ -277,7 +297,12 @@ class PassportAPI:
         return f"{PASSPORT_BASE}{path}"
 
     def _login_request(
-        self, path: str, data: dict[str, Any], *, sign_mode: str = "login",
+        self,
+        path: str,
+        data: dict[str, Any],
+        *,
+        sign_mode: str = "login",
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Send a login request, capture session cookies, update device.
 
@@ -285,9 +310,15 @@ class PassportAPI:
         signs with the ``login`` Argus proto set by default (register flows
         override it).
         """
-        resp = self._t.post(
-            self._p(path), data=data, raw=True, skip_app_id=True, sign_mode=sign_mode,
-        )
+        kw: dict[str, Any] = {
+            "data": data,
+            "raw": True,
+            "skip_app_id": True,
+            "sign_mode": sign_mode,
+        }
+        if headers:
+            kw["headers"] = headers
+        resp = self._t.post(self._p(path), **kw)
         cookies = dict(resp.cookies)
         body = _parse_aweme_envelope(resp)
         response_data = body.get("data") if isinstance(body, dict) else None
@@ -384,9 +415,10 @@ class PassportAPI:
             if cap:
                 data["captcha"] = cap
             return self._t.post(
-                "/passport/email/send_code/",
+                self._p("/passport/email/send_code/"),
                 data=data,
                 full_sign=True,
+                skip_app_id=True,
                 sign_mode="register" if scene == "register" else "login",
             )
 
@@ -414,9 +446,9 @@ class PassportAPI:
         up to ``CAPTCHA_MAX_RETRIES`` times."""
         def _call(cap: str | None) -> dict[str, Any]:
             data: dict[str, Any] = {
-                "email": email,
-                "password": password,
-                "code": code,
+                "email": _mix(email),
+                "password": _mix(password),
+                "code": _mix(code),
                 "mix_mode": "1",
                 "fixed_mix_mode": "1",
                 "type": "34",
@@ -435,11 +467,12 @@ class PassportAPI:
         """/passport/user/logout/"""
         return self._t.post("/passport/user/logout/", full_sign=True)
 
-    def check_email(self, email: str) -> dict[str, Any]:
+    def check_email(self, email: str, code: str | None = None) -> dict[str, Any]:
         """/passport/email/check_code/ — verify email code."""
-        return self._t.get("/passport/email/check_code/", params={
-            "email": email,
-        }, full_sign=True)
+        params: dict[str, Any] = {"email": email}
+        if code:
+            params["code"] = code
+        return self._t.get("/passport/email/check_code/", params=params, full_sign=True)
 
     def account_set(self, **fields: Any) -> dict[str, Any]:
         """/passport/account/set/ — update account fields."""
@@ -892,42 +925,51 @@ class PassportAPI:
     # TWO-STEP VERIFICATION (TOTP / Authenticator App)
     # ------------------------------------------------------------------
 
+    def _csrf_headers(self) -> dict[str, str]:
+        tok = getattr(self._t.device, "passport_csrf_token", "")
+        return {"x-tt-passport-csrf-token": tok} if tok else {}
+
     def totp_status(self) -> dict[str, Any]:
         """/passport/totp/status/ — check if TOTP authenticator is configured/active."""
-        extra_headers: dict[str, str] = {}
-        if self._t.device.passport_csrf_token:
-            extra_headers["x-tt-passport-csrf-token"] = self._t.device.passport_csrf_token
-        return self._t.get(self._p("/passport/totp/status/"), extra_headers=extra_headers, full_sign=True)
+        return self._t.get(
+            self._p("/passport/totp/status/"),
+            headers=self._csrf_headers(),
+            full_sign=True,
+        )
 
     def totp_register(self, *, ticket: str | None = None) -> dict[str, Any]:
         """/passport/totp/register/v2/ — initiate TOTP enrollment.
         Returns the shared secret key, URI, and QR metadata for authenticator apps.
         Verified from TwoStepAuthApi.java."""
         data: dict[str, Any] = {
-            "aid": self._t.device.aid or "1233",
+            "aid": getattr(self._t.device, "aid", "") or "1233",
             "device_id": self._t.device.device_id,
         }
         if ticket:
             data["verify_ticket"] = ticket
-        extra_headers: dict[str, str] = {}
-        if self._t.device.passport_csrf_token:
-            extra_headers["x-tt-passport-csrf-token"] = self._t.device.passport_csrf_token
-        return self._t.post(self._p("/passport/totp/register/v2/"), data=data, extra_headers=extra_headers, full_sign=True)
+        return self._t.post(
+            self._p("/passport/totp/register/v2/"),
+            data=data,
+            headers=self._csrf_headers(),
+            full_sign=True,
+        )
 
     def totp_bind_verify(self, code: str, *, ticket: str | None = None) -> dict[str, Any]:
         """/passport/totp/bind_verify/ — confirm TOTP enrollment by submitting the 6-digit code.
         Activates TOTP two-step verification on the account.
         Verified from TwoStepAuthApi.java."""
         data: dict[str, Any] = {
-            "aid": self._t.device.aid or "1233",
+            "aid": getattr(self._t.device, "aid", "") or "1233",
             "code": code,
         }
         if ticket:
             data["verify_ticket"] = ticket
-        extra_headers: dict[str, str] = {}
-        if self._t.device.passport_csrf_token:
-            extra_headers["x-tt-passport-csrf-token"] = self._t.device.passport_csrf_token
-        return self._t.post(self._p("/passport/totp/bind_verify/"), data=data, extra_headers=extra_headers, full_sign=True)
+        return self._t.post(
+            self._p("/passport/totp/bind_verify/"),
+            data=data,
+            headers=self._csrf_headers(),
+            full_sign=True,
+        )
 
     def totp_enable_2sv(self) -> dict[str, Any]:
         """/passport/safe/two_step_verification/add_verification/v2/ — activate TOTP 2-step verification."""
@@ -935,27 +977,27 @@ class PassportAPI:
             "verify_way": "totp",
             "is_default": "1",
         }
-        extra_headers: dict[str, str] = {}
-        if self._t.device.passport_csrf_token:
-            extra_headers["x-tt-passport-csrf-token"] = self._t.device.passport_csrf_token
-        return self._t.post(self._p("/passport/safe/two_step_verification/add_verification/v2/"), data=data, extra_headers=extra_headers, full_sign=True)
+        return self._t.post(
+            self._p("/passport/safe/two_step_verification/add_verification/v2/"),
+            data=data,
+            headers=self._csrf_headers(),
+            full_sign=True,
+        )
 
     def totp_verify(self, code: str, *, ticket: str | None = None) -> dict[str, Any]:
         """/passport/totp/verify/ — verify 6-digit TOTP code during two-factor challenge."""
         data: dict[str, Any] = {
-            "aid": self._t.device.aid or "1233",
+            "aid": getattr(self._t.device, "aid", "") or "1233",
             "code": code,
         }
         if ticket:
             data["ticket"] = ticket
-        extra_headers: dict[str, str] = {}
-        if self._t.device.passport_csrf_token:
-            extra_headers["x-tt-passport-csrf-token"] = self._t.device.passport_csrf_token
-        return self._login_request("/passport/totp/verify/", data)
+        return self._login_request("/passport/totp/verify/", data, headers=self._csrf_headers())
 
     def two_step_verification_list(self) -> dict[str, Any]:
         """/passport/safe/two_step_verification/get_verification_list/ — list active 2SV methods."""
-        extra_headers: dict[str, str] = {}
-        if self._t.device.passport_csrf_token:
-            extra_headers["x-tt-passport-csrf-token"] = self._t.device.passport_csrf_token
-        return self._t.get(self._p("/passport/safe/two_step_verification/get_verification_list/"), extra_headers=extra_headers, full_sign=True)
+        return self._t.get(
+            self._p("/passport/safe/two_step_verification/get_verification_list/"),
+            headers=self._csrf_headers(),
+            full_sign=True,
+        )

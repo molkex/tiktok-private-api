@@ -29,15 +29,46 @@ _HEADERS = {
 }
 
 
-def _get_page(url: str, timeout: float = 15.0) -> str:
+def _http_get(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10.0,
+    impersonate: str | None = "chrome146",
+    allow_redirects: bool = False,
+    proxy: str | None = None,
+) -> Any:
+    req_headers = headers if headers is not None else _HEADERS
     try:
         from curl_cffi import requests as cr
-        resp = cr.get(url, headers=_HEADERS, impersonate="chrome146",
-                      timeout=timeout, allow_redirects=True)
+
+        kw: dict[str, Any] = {"headers": req_headers, "timeout": timeout}
+        if impersonate:
+            kw["impersonate"] = impersonate
+        if allow_redirects:
+            kw["allow_redirects"] = True
+        if proxy:
+            kw["proxies"] = {"http": proxy, "https": proxy}
+        return cr.get(url, **kw)
     except ImportError:
         import httpx
-        with httpx.Client(timeout=timeout, follow_redirects=True) as c:
-            resp = c.get(url, headers=_HEADERS)
+
+        with httpx.Client(timeout=timeout, follow_redirects=True, proxy=proxy) as c:
+            return c.get(url, headers=req_headers)
+
+
+def _get_json(url: str, *, timeout: float = 10.0, proxy: str | None = None) -> dict[str, Any] | None:
+    resp = _http_get(url, timeout=timeout, proxy=proxy)
+    if resp.status_code != 200 or not resp.content:
+        return None
+    try:
+        return resp.json()
+    except (ValueError, KeyError):
+        return None
+
+
+def _get_page(url: str, timeout: float = 15.0, *, proxy: str | None = None) -> str:
+    resp = _http_get(url, timeout=timeout, allow_redirects=True, proxy=proxy)
     if resp.status_code != 200:
         return ""
     return resp.text
@@ -54,12 +85,12 @@ def _extract_universal(html: str) -> dict[str, Any]:
         return {}
 
 
-def video_detail_web(aweme_id: str) -> dict[str, Any] | None:
+def video_detail_web(aweme_id: str, *, proxy: str | None = None) -> dict[str, Any] | None:
     """Scrape video detail from tiktok.com.
 
     Returns a dict with aweme_detail-compatible structure, or None on failure.
     """
-    html = _get_page(f"https://www.tiktok.com/@_/video/{aweme_id}")
+    html = _get_page(f"https://www.tiktok.com/@_/video/{aweme_id}", proxy=proxy)
     if not html:
         return None
 
@@ -72,9 +103,9 @@ def video_detail_web(aweme_id: str) -> dict[str, Any] | None:
     return _web_item_to_aweme(item)
 
 
-def user_detail_web(username: str) -> dict[str, Any] | None:
+def user_detail_web(username: str, *, proxy: str | None = None) -> dict[str, Any] | None:
     """Scrape user profile from tiktok.com/@username."""
-    html = _get_page(f"https://www.tiktok.com/@{username}")
+    html = _get_page(f"https://www.tiktok.com/@{username}", proxy=proxy)
     if not html:
         return None
 
@@ -103,38 +134,28 @@ def user_detail_web(username: str) -> dict[str, Any] | None:
     }
 
 
-def oembed(aweme_id: str) -> dict[str, Any] | None:
+def oembed(aweme_id: str, *, proxy: str | None = None) -> dict[str, Any] | None:
     """Fetch basic video info via TikTok oEmbed API (public, no auth)."""
     url = f"https://www.tiktok.com/oembed?url=https://www.tiktok.com/@_/video/{aweme_id}"
-    try:
-        from curl_cffi import requests as cr
-        resp = cr.get(url, headers={"User-Agent": _DEFAULT_UA}, timeout=10)
-    except ImportError:
-        import httpx
-        with httpx.Client(timeout=10) as c:
-            resp = c.get(url, headers={"User-Agent": _DEFAULT_UA})
+    resp = _http_get(
+        url,
+        headers={"User-Agent": _DEFAULT_UA},
+        timeout=10,
+        impersonate=None,
+        proxy=proxy,
+    )
     if resp.status_code != 200 or not resp.content:
         return None
     return resp.json()
 
 
-def comments_web(aweme_id: str, *, cursor: int = 0, count: int = 20) -> dict[str, Any] | None:
+def comments_web(
+    aweme_id: str, *, cursor: int = 0, count: int = 20, proxy: str | None = None,
+) -> dict[str, Any] | None:
     """Fetch comments via TikTok public web API."""
     url = (f"https://www.tiktok.com/api/comment/list/"
            f"?aid=1988&aweme_id={aweme_id}&cursor={cursor}&count={count}")
-    try:
-        from curl_cffi import requests as cr
-        resp = cr.get(url, headers=_HEADERS, impersonate="chrome146", timeout=10)
-    except ImportError:
-        import httpx
-        with httpx.Client(timeout=10, follow_redirects=True) as c:
-            resp = c.get(url, headers=_HEADERS)
-    if resp.status_code != 200 or not resp.content:
-        return None
-    try:
-        return resp.json()
-    except (ValueError, KeyError):
-        return None
+    return _get_json(url, proxy=proxy)
 
 
 def comment_replies_web(
@@ -143,29 +164,18 @@ def comment_replies_web(
     *,
     cursor: int = 0,
     count: int = 20,
+    proxy: str | None = None,
 ) -> dict[str, Any] | None:
     """Fetch comment replies via TikTok public web API."""
     url = (f"https://www.tiktok.com/api/comment/list/reply/"
            f"?aid=1988&item_id={aweme_id}&comment_id={comment_id}"
            f"&cursor={cursor}&count={count}")
-    try:
-        from curl_cffi import requests as cr
-        resp = cr.get(url, headers=_HEADERS, impersonate="chrome146", timeout=10)
-    except ImportError:
-        import httpx
-        with httpx.Client(timeout=10, follow_redirects=True) as c:
-            resp = c.get(url, headers=_HEADERS)
-    if resp.status_code != 200 or not resp.content:
-        return None
-    try:
-        return resp.json()
-    except (ValueError, KeyError):
-        return None
+    return _get_json(url, proxy=proxy)
 
 
-def music_detail_web(music_id: str) -> dict[str, Any] | None:
+def music_detail_web(music_id: str, *, proxy: str | None = None) -> dict[str, Any] | None:
     """Fetch music detail via TikTok public web API."""
-    html = _get_page(f"https://www.tiktok.com/music/-{music_id}")
+    html = _get_page(f"https://www.tiktok.com/music/-{music_id}", proxy=proxy)
     if not html:
         return None
     scope = _extract_universal(html)
@@ -176,89 +186,59 @@ def music_detail_web(music_id: str) -> dict[str, Any] | None:
     return info
 
 
-def user_posts_web(sec_user_id: str, *, cursor: int = 0, count: int = 35) -> dict[str, Any] | None:
+def user_posts_web(
+    sec_user_id: str, *, cursor: int = 0, count: int = 35, proxy: str | None = None,
+) -> dict[str, Any] | None:
     """Fetch user posts via TikTok public web API."""
     url = (f"https://www.tiktok.com/api/post/item_list/"
            f"?aid=1988&count={count}&cursor={cursor}&secUid={sec_user_id}")
-    try:
-        from curl_cffi import requests as cr
-        resp = cr.get(url, headers=_HEADERS, impersonate="chrome146", timeout=10)
-    except ImportError:
-        import httpx
-        with httpx.Client(timeout=10, follow_redirects=True) as c:
-            resp = c.get(url, headers=_HEADERS)
-    if resp.status_code != 200 or not resp.content:
-        return None
-    try:
-        return resp.json()
-    except (ValueError, KeyError):
-        return None
+    return _get_json(url, proxy=proxy)
 
 
-def user_followers_web(sec_user_id: str, *, min_cursor: int = 0, max_cursor: int = 0, count: int = 30) -> dict[str, Any] | None:
+def user_followers_web(
+    sec_user_id: str,
+    *,
+    min_cursor: int = 0,
+    max_cursor: int = 0,
+    count: int = 30,
+    proxy: str | None = None,
+) -> dict[str, Any] | None:
     """Fetch followers via TikTok public web API (scene=67)."""
     url = (f"https://www.tiktok.com/api/user/list/"
            f"?aid=1988&scene=67&secUid={sec_user_id}&minCursor={min_cursor}"
            f"&maxCursor={max_cursor}&count={count}")
-    try:
-        from curl_cffi import requests as cr
-        resp = cr.get(url, headers=_HEADERS, impersonate="chrome146", timeout=10)
-    except ImportError:
-        import httpx
-        with httpx.Client(timeout=10, follow_redirects=True) as c:
-            resp = c.get(url, headers=_HEADERS)
-    if resp.status_code != 200 or not resp.content:
-        return None
-    try:
-        return resp.json()
-    except (ValueError, KeyError):
-        return None
+    return _get_json(url, proxy=proxy)
 
 
-def user_following_web(sec_user_id: str, *, min_cursor: int = 0, max_cursor: int = 0, count: int = 30) -> dict[str, Any] | None:
+def user_following_web(
+    sec_user_id: str,
+    *,
+    min_cursor: int = 0,
+    max_cursor: int = 0,
+    count: int = 30,
+    proxy: str | None = None,
+) -> dict[str, Any] | None:
     """Fetch following via TikTok public web API (scene=21)."""
     url = (f"https://www.tiktok.com/api/user/list/"
            f"?aid=1988&scene=21&secUid={sec_user_id}&minCursor={min_cursor}"
            f"&maxCursor={max_cursor}&count={count}")
-    try:
-        from curl_cffi import requests as cr
-        resp = cr.get(url, headers=_HEADERS, impersonate="chrome146", timeout=10)
-    except ImportError:
-        import httpx
-        with httpx.Client(timeout=10, follow_redirects=True) as c:
-            resp = c.get(url, headers=_HEADERS)
-    if resp.status_code != 200 or not resp.content:
-        return None
-    try:
-        return resp.json()
-    except (ValueError, KeyError):
-        return None
+    return _get_json(url, proxy=proxy)
 
 
-def user_favorites_web(sec_user_id: str, *, cursor: int = 0, count: int = 35) -> dict[str, Any] | None:
+def user_favorites_web(
+    sec_user_id: str, *, cursor: int = 0, count: int = 35, proxy: str | None = None,
+) -> dict[str, Any] | None:
     """Fetch liked videos via TikTok public web API."""
     url = (f"https://www.tiktok.com/api/favorite/item_list/"
            f"?aid=1988&count={count}&cursor={cursor}&secUid={sec_user_id}")
-    try:
-        from curl_cffi import requests as cr
-        resp = cr.get(url, headers=_HEADERS, impersonate="chrome146", timeout=10)
-    except ImportError:
-        import httpx
-        with httpx.Client(timeout=10, follow_redirects=True) as c:
-            resp = c.get(url, headers=_HEADERS)
-    if resp.status_code != 200 or not resp.content:
-        return None
-    try:
-        return resp.json()
-    except (ValueError, KeyError):
-        return None
+    return _get_json(url, proxy=proxy)
 
 
-def multi_detail_web(aweme_ids: list[str]) -> dict[str, Any] | None:
+def multi_detail_web(aweme_ids: list[str], *, proxy: str | None = None) -> dict[str, Any] | None:
     """Fetch multiple video details via individual web scraping."""
     items = []
     for aid in aweme_ids[:20]:
-        detail = video_detail_web(aid)
+        detail = video_detail_web(aid, proxy=proxy)
         if detail and detail.get("aweme_detail"):
             items.append(detail["aweme_detail"])
     if not items:

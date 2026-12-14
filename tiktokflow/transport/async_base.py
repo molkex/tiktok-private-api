@@ -153,7 +153,9 @@ class AsyncMobileTransport:
         path: str,
         method: str,
         use_full_sign: bool,
+        skip_app_id: bool = False,
         mode: str = "default",
+        argus_proto: dict[str, Any] | None = None,
     ) -> tuple[dict[str, str], int]:
         api_path = path.split("?")[0] if "?" in path else path
         mssdk_obj = getattr(self.device, "mssdk", None)
@@ -179,6 +181,7 @@ class AsyncMobileTransport:
                 path=api_path,
                 method=method,
                 full_sign=use_full_sign,
+                skip_app_id=skip_app_id,
                 device_id=self.device.device_id,
                 install_id=self.device.install_id,
                 device_type=self.device.device_type,
@@ -199,6 +202,7 @@ class AsyncMobileTransport:
                 hw_model=hw_model,
                 sign_count=sign_count,
                 mode=mode,
+                argus_proto=argus_proto,
             )
 
         if inspect.iscoroutinefunction(self._remote_signer.sign):
@@ -281,14 +285,16 @@ class AsyncMobileTransport:
                 api_path = urlparse(api_path).path
             sign_headers, _ts = await self._sign_and_guard(
                 mode=sign_mode or getattr(self, "_sign_mode", "default") or "default",
+                argus_proto=argus_proto,
                 query_string=query_string,
                 body=body_bytes,
                 path=api_path,
                 method=method,
                 use_full_sign=use_full_sign,
+                skip_app_id=skip_app_id,
             )
 
-            hdrs = dict(self.device.headers())
+            hdrs = dict(self.device.headers(method=method))
             if skip_app_id:
                 hdrs.pop("x-ss-dp", None)
             hdrs.update(sign_headers)
