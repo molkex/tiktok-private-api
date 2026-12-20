@@ -6,6 +6,7 @@ from .capabilities import CapabilityMatrix, ExecutionMode, PlatformKind
 from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy, match_carrier_from_isp
 from .mailbox import InboxKitten, MailTm, Mailbox
 from .oracle import AsyncHybridOracleClient, CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
+from .quota import DEFAULT_UPGRADE_URL, QuotaStatus, maybe_warn_quota, parse_quota_headers
 from .hardware import (
     HardwareInfo,
     apply_hardware_to_device,
@@ -50,6 +51,7 @@ __all__ = [
     "NetworkProfile",
     "OracleJobResult",
     "PlatformKind",
+    "QuotaStatus",
     "REGION_TABLE",
     "RegionProfile",
     "SessionBundle",

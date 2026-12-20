@@ -8,21 +8,15 @@ Usage:
 from __future__ import annotations
 
 import base64
+from typing import Any
 
 import httpx
 
-from ..errors import AuthError, RateLimitError, ServerError
+from ..core.quota import QuotaStatus, raise_for_signer_error, record_quota_from_response
 
 
 def _handle_error(resp: httpx.Response) -> None:
-    if resp.status_code == 429:
-        detail = resp.json().get("detail", "rate limit exceeded") if resp.headers.get("content-type", "").startswith("application/json") else resp.text
-        raise RateLimitError(f"signing server: {detail}", http_status=429)
-    if resp.status_code == 403:
-        raise AuthError("signing server: invalid or revoked API key", http_status=403)
-    if resp.status_code >= 500:
-        raise ServerError(f"signing server error: {resp.status_code}", http_status=resp.status_code)
-    resp.raise_for_status()
+    raise_for_signer_error(resp, prefix="signing server")
 
 
 class RemoteSigner:
@@ -35,10 +29,23 @@ class RemoteSigner:
     ):
         self._url = server_url.rstrip("/")
         self._api_key = api_key
+        self.last_quota: QuotaStatus | None = None
+        self._quota_warned: set[str] = set()
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["X-API-Key"] = api_key
         self._client = httpx.Client(timeout=timeout, headers=headers)
+
+    def _record_quota(self, resp: httpx.Response) -> None:
+        record_quota_from_response(self, resp)
+
+    def check_auth(self) -> dict[str, Any]:
+        """Check API key validity and current quota via ``GET /v1/auth/check``."""
+        resp = self._client.get(f"{self._url}/v1/auth/check")
+        self._record_quota(resp)
+        _handle_error(resp)
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
 
     def sign(
         self,
@@ -116,6 +123,7 @@ class RemoteSigner:
         if sign_count > 0:
             payload["sign_count"] = sign_count
         resp = self._client.post(f"{self._url}/v1/sign", json=payload)
+        self._record_quota(resp)
         _handle_error(resp)
         data = resp.json()
         return data["headers"], data["ts"]
@@ -136,6 +144,7 @@ class RemoteSigner:
             "query_string": query_string,
             "cookie_string": cookie_string,
         })
+        self._record_quota(resp)
         _handle_error(resp)
         data = resp.json()
         return (
@@ -149,6 +158,7 @@ class RemoteSigner:
         resp = self._client.post(f"{self._url}/v1/ttencrypt", json={
             "data_b64": base64.b64encode(data).decode(),
         })
+        self._record_quota(resp)
         _handle_error(resp)
         return base64.b64decode(resp.json()["encrypted_b64"])
 
@@ -164,6 +174,7 @@ class RemoteSigner:
         if ts_ms is not None:
             body["ts_ms"] = ts_ms
         resp = self._client.post(f"{self._url}/v1/mssdk/build", json=body)
+        self._record_quota(resp)
         _handle_error(resp)
         return resp.json()
 
@@ -173,6 +184,7 @@ class RemoteSigner:
             "body_b64": base64.b64encode(data).decode(),
             "endpoint": endpoint,
         })
+        self._record_quota(resp)
         _handle_error(resp)
         return resp.json().get("parsed", {})
 
@@ -198,10 +210,23 @@ class AsyncRemoteSigner:
     ):
         self._url = server_url.rstrip("/")
         self._api_key = api_key
+        self.last_quota: QuotaStatus | None = None
+        self._quota_warned: set[str] = set()
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["X-API-Key"] = api_key
         self._client = httpx.AsyncClient(timeout=timeout, headers=headers)
+
+    def _record_quota(self, resp: httpx.Response) -> None:
+        record_quota_from_response(self, resp)
+
+    async def check_auth(self) -> dict[str, Any]:
+        """Check API key validity and current quota via ``GET /v1/auth/check``."""
+        resp = await self._client.get(f"{self._url}/v1/auth/check")
+        self._record_quota(resp)
+        _handle_error(resp)
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
 
     async def sign(
         self,
@@ -275,6 +300,7 @@ class AsyncRemoteSigner:
         if sign_count > 0:
             payload["sign_count"] = sign_count
         resp = await self._client.post(f"{self._url}/v1/sign", json=payload)
+        self._record_quota(resp)
         _handle_error(resp)
         data = resp.json()
         return data["headers"], data["ts"]
@@ -284,6 +310,7 @@ class AsyncRemoteSigner:
         resp = await self._client.post(f"{self._url}/v1/ttencrypt", json={
             "data_b64": base64.b64encode(data).decode(),
         })
+        self._record_quota(resp)
         _handle_error(resp)
         return base64.b64decode(resp.json()["encrypted_b64"])
 
@@ -299,6 +326,7 @@ class AsyncRemoteSigner:
         if ts_ms is not None:
             body["ts_ms"] = ts_ms
         resp = await self._client.post(f"{self._url}/v1/mssdk/build", json=body)
+        self._record_quota(resp)
         _handle_error(resp)
         return resp.json()
 
@@ -308,6 +336,7 @@ class AsyncRemoteSigner:
             "body_b64": base64.b64encode(data).decode(),
             "endpoint": endpoint,
         })
+        self._record_quota(resp)
         _handle_error(resp)
         return resp.json().get("parsed", {})
 

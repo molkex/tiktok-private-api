@@ -26,6 +26,11 @@ dependencies = [
 # automatically when installed.
 captcha = ["numpy>=1.26", "Pillow>=10.0"]
 captcha-fast = ["numpy>=1.26", "Pillow>=10.0", "opencv-python-headless>=4.9"]
+mcp = ["mcp>=1.0"]
+
+[project.scripts]
+tiktokflow = "tiktokflow.cli:main"
+tiktokflow-mcp = "tiktokflow.mcp_server:main"
 
 [project.urls]
 Homepage = "https://github.com/molkex/tiktok-private-api"
@@ -43,5 +48,5 @@ packages = ["tiktokflow"]
 exclude = ["**/__pycache__", "**/*.py[cod]"]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["tiktokflow", "README.md", "LICENSE", "pyproject.toml"]
+only-include = ["tiktokflow", "README.md", "LICENSE", "pyproject.toml", "SKILL.md", "llms.txt"]
 exclude = ["**/__pycache__", "**/*.py[cod]"]

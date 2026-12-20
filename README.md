@@ -12,15 +12,17 @@ Android and iOS apps use. Pure HTTP from your machine; request signing
 hosted service you call with an API key. Requests to TikTok leave your IP,
 not ours.
 
-> **Where the project is right now (Free during beta):** no paid plans — grab a free key via
-> [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`). Runs on **Linux / macOS / Windows**
+> **Free tier + self-serve upgrades:** grab a free key (**2,500 req/month**) via
+> [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage`,
+> or upgrade anytime with `/upgrade` (from **$19/mo**). Runs on **Linux / macOS / Windows**
 > (Python >=3.11, zero emulators). Reads and logins work well; writes like follow/like/comment are a
 > known dead end on pure HTTP. See [**STATUS.md**](https://github.com/molkex/tiktok-private-api/blob/main/STATUS.md)
 > for the honest capability matrix, dead ends, roadmap, and how to help.
 >
-> **Ecosystem:** [instagram-private-api](https://github.com/molkex/instagram-private-api) ·
+> **Ecosystem:** [tiktok-private-api](https://github.com/molkex/tiktok-private-api) ·
+> [instagram-private-api](https://github.com/molkex/instagram-private-api) ·
 > [threads-private-api](https://github.com/molkex/threads-private-api) ·
-> [tiktok-private-api](https://github.com/molkex/tiktok-private-api)
+> [mcp-flow-google](https://github.com/molkex/mcp-flow-google)
 
 ```bash
 pip install tiktok-private-api
@@ -38,14 +40,55 @@ for v in feed["aweme_list"]:
 That's it — no phone, no emulator, no login. The client mints a fresh
 device on first use.
 
-## Get a key
+## Get a key & Pricing
 
 Open [`@tiktok_private_api_bot`](https://t.me/tiktok_private_api_bot) on
-Telegram, send `/key`, save the key it replies with (shown once).
+Telegram, send `/key`, and save the key it replies with (shown once). Use `/usage`
+to inspect your monthly usage or `/upgrade` to unlock higher volume (Telegram Stars
+or Crypto) — or check from the terminal with `tiktokflow quota`.
 
-Keys are **free**, no daily or monthly quotas, same limit for everyone:
-**1000 req/s with burst 5000 per key**. Anything beyond `/key /rotate
-/revoke /stats` — ping [`@mxmtkchk`](https://t.me/mxmtkchk) directly.
+| Plan | Price | Monthly Quota | Rate Limit | Best For |
+|---|---|---|---|---|
+| **Free** | `$0` | `2,500 req/mo` | `2 req/s` (burst `20`) | Evaluation, hobby scripts, CI smoke tests |
+| **Starter** | `$19 / mo` | `100,000 req/mo` (`$0.19 / 1k`) | `10 req/s` (burst `100`) | Indie scrapers, AI shorts builders |
+| **Pro** | `$49 / mo` | `500,000 req/mo` (`$0.10 / 1k`) | `30 req/s` (burst `300`) | Agencies, affiliate SaaS, multi-account pipelines |
+| **Scale** | `$149 / mo` | `2,500,000 req/mo` (`$0.06 / 1k`) | `100 req/s` (burst `1,000`) | High-volume data pipelines & farms |
+| **PAYG** | `$10 / 25k` | Non-expiring credits | `15 req/s` (burst `150`) | Spiky or seasonal workloads |
+
+Bot commands: `/key`, `/usage`, `/upgrade`, `/rotate`, `/revoke`, `/stats`.
+Custom volume or invoices — ping [`@mxmtkchk`](https://t.me/mxmtkchk).
+
+## AI Agents (CLI, MCP, SKILL.md, llms.txt)
+
+Use the built-in JSON CLI (included with `pip install tiktok-private-api`), the
+optional stdio MCP server, or the agent docs ([SKILL.md](SKILL.md) and [llms.txt](llms.txt)):
+
+```bash
+export TIKTOKFLOW_API_KEY="sk_live_..."
+tiktokflow quota
+tiktokflow user tiktok
+tiktokflow video 7295000000000000000
+tiktokflow search "ai video" --count 10
+tiktokflow feed --count 10
+```
+
+Run as a stdio MCP server for Claude Code / Cursor / Codex:
+
+```bash
+pip install "tiktok-private-api[mcp]"
+TIKTOKFLOW_API_KEY="sk_live_..." tiktokflow-mcp
+```
+
+Tools exposed by `tiktokflow-mcp`: `get_user`, `get_video`, `search_videos`, `get_feed`, `get_quota`.
+
+## Molkex Social Suite
+
+| Project | Role | Repo |
+|---|---|---|
+| **tiktok-private-api** | TikTok Android / iOS / Web SDK, CLI & MCP | [molkex/tiktok-private-api](https://github.com/molkex/tiktok-private-api) |
+| **instagram-private-api** | Instagram Private API SDK & MCP | [molkex/instagram-private-api](https://github.com/molkex/instagram-private-api) |
+| **threads-private-api** | Threads Private API SDK | [molkex/threads-private-api](https://github.com/molkex/threads-private-api) |
+| **mcp-flow-google** | Google Flow / Veo / Imagen MCP for AI video & image generation | [molkex/mcp-flow-google](https://github.com/molkex/mcp-flow-google) |
 
 ## What works without login
 
@@ -176,8 +219,9 @@ tt_web = TikTokAPI(api_key="sk_live_...", platform="web")
 
 Android and iOS share 100% sync/async parity across all 13 API modules.
 
-## Rate limits & reliability
+## Rate limits & quota visibility
 
+<<<<<<< HEAD
 - **1000 req/s with burst 5000 per key.** This is a service safety ceiling,
   not a product cap — a thousand concurrent client accounts at normal
   activity stay well under it.
@@ -187,9 +231,14 @@ Android and iOS share 100% sync/async parity across all 13 API modules.
   doesn't double it.
 - **No daily or monthly quotas.** You pay nothing; usage is not capped by
   volume.
+=======
+- **Per-plan rate & monthly caps:** Limits follow your active plan (`2 req/s` · `2,500/mo` on Free up to `100 req/s` · `2.5M/mo` on Scale).
+- **Live quota headers:** Signing responses include `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, and `X-Quota-Reset` (stored on `signer.last_quota`). The SDK emits a `UserWarning` once when remaining quota reaches `<= 20%`.
+- **Actionable exceptions:** Exhausting your monthly cap or PAYG balance returns HTTP `402` and raises `QuotaExceededError` (a `RateLimitError` subclass with `.plan`, `.limit`, `.remaining`, `.reset_at`, `.upgrade_url`). Per-second bursts return HTTP `429` (`RateLimitError`).
+- **The limit is global per key**, not per process — running two workers shares the same bucket.
+>>>>>>> a0f5276 (feat(sdk): add quota DX, CLI, MCP server, SKILL.md, llms.txt, and pricing docs)
 
-Big farm (tens of thousands of accounts)? Per-key limits can be raised
-on request — ping [`@mxmtkchk`](https://t.me/mxmtkchk).
+Need higher throughput or dedicated capacity? Ping [`@mxmtkchk`](https://t.me/mxmtkchk) or run `/upgrade` in [`@tiktok_private_api_bot`](https://t.me/tiktok_private_api_bot).
 
 ## Advanced
 

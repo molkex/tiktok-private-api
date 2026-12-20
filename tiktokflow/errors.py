@@ -35,6 +35,29 @@ class RateLimitError(TikTokError):
         self.retry_after = retry_after
 
 
+class QuotaExceededError(RateLimitError):
+    """Monthly signing quota or PAYG credits exhausted (HTTP 402 / quota_exceeded)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        plan: str = "",
+        limit: int | None = None,
+        remaining: int | None = None,
+        reset_at: str = "",
+        upgrade_url: str = "",
+        retry_after: float | None = None,
+        **kw,
+    ):
+        super().__init__(message, retry_after=retry_after, **kw)
+        self.plan = plan
+        self.limit = limit
+        self.remaining = remaining
+        self.reset_at = reset_at
+        self.upgrade_url = upgrade_url
+
+
 class InvalidRequest(TikTokError):
     """4xx кроме auth/rate — кривые параметры, отклонённый контент, неверный creator_info."""
 

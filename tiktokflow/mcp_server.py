@@ -1,0 +1,128 @@
+"""Optional stdio MCP server for tiktok-private-api (`pip install "tiktok-private-api[mcp]"`)."""
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+from .cli import _error_payload, fetch_feed, fetch_quota, fetch_search, fetch_user, fetch_video
+from .errors import TikTokError
+
+
+def get_user(
+    username: str = "",
+    sec_user_id: str = "",
+    user_id: str = "",
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch a TikTok user profile by username, sec_user_id, or user_id."""
+    try:
+        return fetch_user(
+            username,
+            sec_user_id=sec_user_id,
+            user_id=user_id,
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def get_video(
+    aweme_id: str,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch TikTok video details and engagement stats by aweme_id."""
+    try:
+        return fetch_video(
+            aweme_id,
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def search_videos(
+    query: str,
+    count: int = 10,
+    offset: int = 0,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Search TikTok videos/users by keyword."""
+    try:
+        return fetch_search(
+            query,
+            count=count,
+            offset=offset,
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def get_feed(
+    count: int = 10,
+    pull_type: int = 0,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch TikTok For You feed items."""
+    try:
+        return fetch_feed(
+            count=count,
+            pull_type=pull_type,
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def get_quota() -> dict[str, Any]:
+    """Check the active TIKTOKFLOW_API_KEY plan, monthly limit, remaining quota, and reset timestamp."""
+    try:
+        return fetch_quota()
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def build_mcp_server(*, name: str = "tiktokflow") -> Any:
+    """Create and register tools on a FastMCP server instance."""
+    try:
+        from mcp.server.fastmcp import FastMCP
+    except ImportError as exc:
+        raise ImportError(
+            'MCP server requires the optional "mcp" package. '
+            'Install it with: pip install "tiktok-private-api[mcp]"'
+        ) from exc
+
+    server = FastMCP(name)
+    for fn in (get_user, get_video, search_videos, get_feed, get_quota):
+        server.tool()(fn)
+    return server
+
+
+def main() -> int:
+    try:
+        server = build_mcp_server()
+    except ImportError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    server.run(transport="stdio")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

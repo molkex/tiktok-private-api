@@ -7,7 +7,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from ..errors import AuthError, RateLimitError, ServerError
+from ..core.quota import QuotaStatus, raise_for_signer_error, record_quota_from_response
 
 
 @dataclass(frozen=True)
@@ -35,15 +35,7 @@ class WebSigner(Protocol):
 
 
 def _handle_error(resp: httpx.Response) -> None:
-    if resp.status_code == 429:
-        ct = resp.headers.get("content-type", "")
-        detail = resp.json().get("detail", "rate limit exceeded") if ct.startswith("application/json") else resp.text
-        raise RateLimitError(f"web signing server: {detail}", http_status=429)
-    if resp.status_code in (401, 403):
-        raise AuthError("web signing server: invalid or revoked API key", http_status=resp.status_code)
-    if resp.status_code >= 500:
-        raise ServerError(f"web signing server error: {resp.status_code}", http_status=resp.status_code)
-    resp.raise_for_status()
+    raise_for_signer_error(resp, prefix="web signing server")
 
 
 class RemoteWebSigner:
@@ -60,10 +52,15 @@ class RemoteWebSigner:
         self._url = server_url.rstrip("/")
         self._endpoint = "/" + endpoint.lstrip("/")
         self._api_key = api_key
+        self.last_quota: QuotaStatus | None = None
+        self._quota_warned: set[str] = set()
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["x-api-key"] = api_key
         self._client = httpx.Client(timeout=timeout, headers=headers)
+
+    def _record_quota(self, resp: httpx.Response) -> None:
+        record_quota_from_response(self, resp)
 
     def sign(
         self,
@@ -82,6 +79,7 @@ class RemoteWebSigner:
             "canvas_value": int(canvas_value or 0),
         }
         resp = self._client.post(f"{self._url}{self._endpoint}", json=payload)
+        self._record_quota(resp)
         _handle_error(resp)
         data = resp.json()
         return WebSignature(

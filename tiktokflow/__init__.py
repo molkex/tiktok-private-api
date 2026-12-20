@@ -15,6 +15,7 @@ from .core import (
     HybridOracleClient,
     OracleJobResult,
     PlatformKind,
+    QuotaStatus,
     SessionBundle,
     apply_hardware_to_device,
     audit_device,
@@ -27,7 +28,14 @@ from .core import (
     merge_raw_cookies,
     resolve_region,
 )
-from .errors import AuthError, InvalidRequest, RateLimitError, ServerError, TikTokError
+from .errors import (
+    AuthError,
+    InvalidRequest,
+    QuotaExceededError,
+    RateLimitError,
+    ServerError,
+    TikTokError,
+)
 
 __version__ = "0.5.0"
 
@@ -379,6 +387,8 @@ __all__ = [
     "InvalidRequest",
     "OracleJobResult",
     "PlatformKind",
+    "QuotaExceededError",
+    "QuotaStatus",
     "RateLimitError",
     "SIGNING_SERVER_ENV",
     "ServerError",
