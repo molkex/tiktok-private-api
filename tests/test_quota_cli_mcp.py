@@ -374,6 +374,10 @@ class TestCLIAndMCP(unittest.TestCase):
                     "get_feed",
                     "get_user_posts",
                     "get_comments",
+                    "get_transcript",
+                    "get_trending",
+                    "get_music",
+                    "get_hashtag",
                     "get_quota",
                 ],
             )

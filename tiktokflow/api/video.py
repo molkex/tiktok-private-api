@@ -19,12 +19,114 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+import re
+from pathlib import Path
+from typing import Any, Iterator
 
 from ..core.constants import USDS_BASE
-from ..errors import ServerError, TikTokError
+from ..errors import InvalidRequest, ServerError, TikTokError
 from ..transport.base import MobileTransport
 from ._response import has_error
+
+_VTT_TIMESTAMP_RE = re.compile(
+    r"^(?:\d{2}:)?\d{2}:\d{2}[.,]\d{3}\s*-->\s*(?:\d{2}:)?\d{2}:\d{2}[.,]\d{3}"
+)
+_VTT_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _extract_caption_tracks(detail: dict[str, Any]) -> list[dict[str, Any]]:
+    aweme = detail.get("aweme_detail") if isinstance(detail, dict) else None
+    if not isinstance(aweme, dict):
+        return []
+    video = aweme.get("video") or {}
+    cla_info = aweme.get("cla_info") or video.get("cla_info") or {}
+    raw_tracks = cla_info.get("caption_infos") or []
+    tracks: list[dict[str, Any]] = []
+    for t in raw_tracks:
+        if not isinstance(t, dict):
+            continue
+        urls = [u for u in (t.get("url_list") or []) if u]
+        url = t.get("url") or (urls[0] if urls else "")
+        if url and url not in urls:
+            urls.insert(0, url)
+        tracks.append({
+            "lang": t.get("lang") or t.get("language_code_name") or "",
+            "language_id": t.get("language_id") or "",
+            "format": (t.get("caption_format") or t.get("format") or "webvtt").lower(),
+            "url": url,
+            "url_list": urls,
+        })
+    return tracks
+
+
+def _select_caption_track(tracks: list[dict[str, Any]], lang: str = "") -> dict[str, Any] | None:
+    usable = [t for t in tracks if t.get("url") or t.get("url_list")]
+    if not usable:
+        return None
+    if lang:
+        want = lang.strip().lower()
+        for t in usable:
+            if (t.get("lang") or "").lower() == want:
+                return t
+        want_prefix = want.split("-", 1)[0]
+        for t in usable:
+            if (t.get("lang") or "").lower().split("-", 1)[0] == want_prefix:
+                return t
+    return usable[0]
+
+
+def _parse_webvtt(vtt_text: str) -> list[dict[str, str]]:
+    """Parse WebVTT (or SRT-like) text into [{start, end, text}, ...]."""
+    cues: list[dict[str, str]] = []
+    lines = vtt_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if _VTT_TIMESTAMP_RE.match(line):
+            parts = line.split("-->", 1)
+            start = parts[0].strip().split()[0]
+            end = parts[1].strip().split()[0]
+            i += 1
+            text_lines: list[str] = []
+            while i < len(lines) and lines[i].strip():
+                cleaned = _VTT_TAG_RE.sub("", lines[i]).strip()
+                if cleaned:
+                    text_lines.append(cleaned)
+                i += 1
+            if text_lines:
+                cues.append({"start": start, "end": end, "text": " ".join(text_lines)})
+        i += 1
+    return cues
+
+
+def _extract_video_urls(detail: dict[str, Any]) -> list[str]:
+    aweme = detail.get("aweme_detail") if isinstance(detail, dict) else None
+    if not isinstance(aweme, dict):
+        return []
+    video = aweme.get("video") or {}
+    urls: list[str] = []
+    for key in ("download_addr", "play_addr"):
+        addr = video.get(key) or {}
+        if isinstance(addr, dict):
+            for u in addr.get("url_list") or []:
+                if u and u not in urls:
+                    urls.append(u)
+    return urls
+
+
+def _normalize_posts_page(page: dict[str, Any]) -> tuple[list[dict[str, Any]], int | None, bool]:
+    items = list(page.get("aweme_list") or [])
+    if not items and isinstance(page.get("itemList"), list):
+        from ..web.scraper import _web_item_to_aweme
+
+        items = [_web_item_to_aweme(it)["aweme_detail"] for it in page["itemList"] if isinstance(it, dict)]
+    next_cursor_raw = page.get("max_cursor")
+    if next_cursor_raw is None:
+        next_cursor_raw = page.get("cursor")
+    next_cursor = int(next_cursor_raw) if next_cursor_raw is not None else None
+    has_more_raw = page.get("has_more") if "has_more" in page else page.get("hasMore")
+    has_more = bool(has_more_raw) and has_more_raw not in (0, "0", "false", False)
+    return items, next_cursor, has_more
 
 
 def _matches_video(detail: Any, aweme_id: str) -> bool:
@@ -433,3 +535,86 @@ class VideoAPI:
             return self._t.get("/aweme/v1/feed/", params=params)
         except ServerError:
             return self._t.get(f"{USDS_BASE}/aweme/v1/feed/", params=params)
+
+    def transcript(self, aweme_id: str, *, lang: str = "") -> dict[str, Any]:
+        """Fetch and parse WebVTT subtitles/transcript for a video."""
+        detail = self.detail(aweme_id)
+        tracks = _extract_caption_tracks(detail)
+        selected = _select_caption_track(tracks, lang=lang)
+        if selected is None:
+            return {
+                "aweme_id": aweme_id,
+                "language": lang,
+                "format": "",
+                "cues": [],
+                "text": "",
+                "tracks": tracks,
+            }
+
+        raw_text = ""
+        for url in selected.get("url_list") or ([selected["url"]] if selected.get("url") else []):
+            resp = self._t.request("GET", url, bare=True, raw=True)
+            status = getattr(resp, "status_code", 200)
+            content = getattr(resp, "content", b"")
+            if status == 200 and content:
+                raw_text = content.decode("utf-8", errors="replace") if isinstance(content, (bytes, bytearray)) else str(content)
+                break
+        cues = _parse_webvtt(raw_text) if raw_text else []
+        return {
+            "aweme_id": aweme_id,
+            "language": selected.get("lang") or lang,
+            "format": selected.get("format") or "webvtt",
+            "cues": cues,
+            "text": " ".join(c["text"] for c in cues if c.get("text")),
+            "tracks": tracks,
+        }
+
+    def download(self, aweme_id: str, dest: str | Path | None = None) -> bytes | Path:
+        """Download video media bytes (or save to `dest`) from `detail(aweme_id)`."""
+        detail = self.detail(aweme_id)
+        urls = _extract_video_urls(detail)
+        if not urls:
+            raise InvalidRequest(f"No playable/downloadable video URL found for aweme_id={aweme_id}")
+
+        payload = b""
+        for url in urls:
+            resp = self._t.request("GET", url, bare=True, raw=True)
+            status = getattr(resp, "status_code", 200)
+            content = getattr(resp, "content", b"")
+            if status == 200 and content:
+                payload = bytes(content)
+                break
+        if not payload:
+            raise ServerError(f"Failed to download video media for aweme_id={aweme_id}")
+
+        if dest is not None:
+            out_path = Path(dest)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(payload)
+            return out_path
+        return payload
+
+    def iter_my_posts(
+        self,
+        *,
+        sec_user_id: str = "",
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> Iterator[dict[str, Any]]:
+        """Iterate across pages of `my_posts()` up to `limit` items or `max_pages`."""
+        cursor = 0
+        yielded = 0
+        for _ in range(max_pages):
+            page = self.my_posts(sec_user_id=sec_user_id, max_cursor=cursor, count=count)
+            items, next_cursor, has_more = _normalize_posts_page(page or {})
+            if not items:
+                break
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            if not has_more or next_cursor is None or next_cursor == cursor:
+                break
+            cursor = next_cursor

@@ -7,7 +7,7 @@
 /aweme/v1/comment/digg/ — лайк/дизлайк комментария."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterator
 
 from ..errors import InvalidRequest, ServerError, TikTokError
 from ..transport.base import MobileTransport
@@ -201,3 +201,32 @@ class CommentAPI:
 
     def unpin(self, aweme_id: str, comment_id: str) -> dict[str, Any]:
         return self.pin(aweme_id, comment_id, op=2)
+
+    def iter_list(
+        self,
+        aweme_id: str,
+        *,
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> Iterator[dict[str, Any]]:
+        """Iterate across pages of comments for `aweme_id`."""
+        cursor = 0
+        yielded = 0
+        for _ in range(max_pages):
+            page = self.list(aweme_id, cursor=cursor, count=count)
+            items = list((page or {}).get("comments") or [])
+            if not items:
+                break
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            has_more_raw = page.get("has_more") if "has_more" in page else page.get("hasMore")
+            has_more = bool(has_more_raw) and has_more_raw not in (0, "0", "false", False)
+            next_cursor_raw = page.get("cursor")
+            next_cursor = int(next_cursor_raw) if next_cursor_raw is not None else None
+            if not has_more or next_cursor is None or next_cursor == cursor:
+                break
+            cursor = next_cursor

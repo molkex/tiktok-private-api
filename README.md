@@ -179,6 +179,62 @@ ticket manually, or set `RUCAPTCHA_API_KEY` for external 2captcha/rucaptcha solv
 For email account registration + MSSDK cold-start enrollment, see
 `tiktokflow.api.registration.register_email_account` and `tt.enroll()`.
 
+## Publish a video over HTTP with Direct Post
+
+`DirectPostAPI` and `AsyncDirectPostAPI` use the [TikTok Content Posting
+API](https://developers.tiktok.com/docs/en/content-posting-api-get-started).
+They run without a mobile client, remote signer, browser or device. Your app
+needs Direct Post enabled and a user OAuth access token for `video.publish`.
+The SDK signing key and mobile cookies cannot grant this permission.
+
+Fetch `creator_info()` when showing the creator a preview. Display the account,
+ask them to choose an available privacy level, and collect their consent for
+this particular video. Follow TikTok's [content sharing guidelines](https://developers.tiktok.com/docs/en/content-sharing-guidelines)
+for interaction options, disclosures and music permissions. Unaudited clients
+are restricted to private accounts and `SELF_ONLY`.
+
+```python
+import os
+from tiktokflow.api import DirectPostAPI, VideoPost, VideoTransferError
+
+
+def publish_selected_video(path, measured_seconds, show_preview_and_get_choices):
+    with DirectPostAPI(os.environ["TIKTOK_ACCESS_TOKEN"]) as api:
+        creator = api.creator_info()
+        # Your app provides this UI callback. Return None if the user cancels.
+        choices = show_preview_and_get_choices(path, creator)
+        if choices is None:
+            return None
+        # choices contains title, privacy_level, consent and any optional flags.
+        post = VideoPost(creator_username=creator["creator_username"],
+                         duration_sec=measured_seconds, **choices)
+        try:
+            return api.publish_video(path, post=post)
+        except VideoTransferError as exc:
+            # Keep the existing job for inspection. Do not resubmit.
+            return exc.publish_id
+```
+
+Save the returned `publish_id` and check its [status](https://developers.tiktok.com/docs/en/content-posting-api-reference-get-video-status)
+separately. The SDK performs one status request per call.
+
+```python
+with DirectPostAPI(os.environ["TIKTOK_ACCESS_TOKEN"]) as api:
+    result = api.get_status(publish_id)
+    if result.published:
+        print("Published", result.public_post_ids)
+    elif result.status == "FAILED":
+        print("Failed", result.fail_reason)
+    else:
+        print(result.status)
+```
+
+Use `async with AsyncDirectPostAPI(...)` and await the same three methods
+in async applications. The caller supplies the measured duration and a local
+MP4, MOV or WebM file. The SDK checks the current creator settings again
+before submitting. The last upload chunk confirms transfer only.
+`published` requires `PUBLISH_COMPLETE`. A private post can have no public ID.
+
 ## The write caveat (read this before shipping anything)
 
 Follow, like, comment publish, favorite — pure-HTTP writes return **200 OK**

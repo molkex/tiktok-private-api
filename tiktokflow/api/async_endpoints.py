@@ -18,18 +18,63 @@ import inspect
 import json
 import math
 import os
-from typing import Any, Iterable
+from pathlib import Path
+from typing import Any, AsyncIterator, Iterable
 
+from ..core.constants import SEARCH_BASE, USDS_BASE
+from ..core.media import (
+    extract_caption_tracks,
+    extract_video_download_url,
+    parse_webvtt,
+    validate_video_file,
+)
 from ..errors import AuthError, InvalidRequest, ServerError, TikTokError
 from ..transport.async_base import AsyncMobileTransport
-from ..core.constants import SEARCH_BASE, USDS_BASE
 from ..transport.base import _parse_aweme_envelope
-from .upload import CHUNK, CREATE_AWEME, CREATE_PHOTO, MIN_SINGLE_CHUNK
-from .upload import UPLOAD_AUTHKEY, UPLOAD_IMAGE_INIT, UPLOAD_VIDEO_INIT
-from .upload import _build_text, _chunking, _extract
-from .upload import _UPLOAD_ID_KEYS, _UPLOAD_URL_KEYS
+from .upload import (
+    CREATE_AWEME,
+    CREATE_PHOTO,
+    UPLOAD_AUTHKEY,
+    VOD_SERVICE_IMAGEX,
+    VOD_SERVICE_VOD,
+    _build_commit_body,
+    _build_image_item,
+    _build_photo_create_params,
+    _build_put_object_spec,
+    _build_video_create_params,
+    _build_vod_request_spec,
+    _extract_apply_upload_node,
+    _extract_vod_ref,
+    _parse_put_object_response,
+    _parse_vod_response,
+)
 from .user import _has_user_profile, _web_profile_fallback
 from .video import _keep_mobile_detail, _public_posts_web, _public_video_detail
+
+
+def _read_file_bytes(path: str | Path) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def _write_file_bytes(dest: Path, data: bytes) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    return dest
+
+
+def _raw_response_bytes(raw: Any) -> bytes:
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw)
+    if isinstance(raw, str):
+        return raw.encode("utf-8")
+    content = getattr(raw, "content", None)
+    if isinstance(content, (bytes, bytearray)):
+        return bytes(content)
+    text = getattr(raw, "text", None)
+    if isinstance(text, str):
+        return text.encode("utf-8")
+    return b""
 
 
 # ── Feed ─────────────────────────────────────────────────────────────
@@ -83,6 +128,31 @@ class AsyncFeedAPI:
             "longitude": longitude,
             "latitude": latitude,
         })
+
+    async def iter_for_you(
+        self,
+        *,
+        count: int = 6,
+        limit: int | None = None,
+        max_pages: int = 5,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Iterate For You feed pages using pull_type=0 then pull_type=2."""
+        yielded = 0
+        for page_idx in range(max(0, int(max_pages))):
+            if limit is not None and yielded >= limit:
+                break
+            pull_type = 0 if page_idx == 0 else 2
+            page = await self.for_you(count=count, pull_type=pull_type)
+            items = (page or {}).get("aweme_list") or []
+            if not items:
+                break
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            if not bool(page.get("has_more") if "has_more" in page else page.get("hasMore")):
+                break
 
 
 # ── User ─────────────────────────────────────────────────────────────
@@ -220,6 +290,91 @@ class AsyncUserAPI:
                 web["_source"] = "web_api"
                 return web
         return result
+
+    async def _iter_follow_list(
+        self,
+        fetcher: Any,
+        user_id: str,
+        *,
+        sec_user_id: str,
+        count: int,
+        limit: int | None,
+        max_pages: int,
+        primary_key: str,
+    ) -> AsyncIterator[dict[str, Any]]:
+        max_time = 0
+        yielded = 0
+        for _ in range(max(0, int(max_pages))):
+            if limit is not None and yielded >= limit:
+                break
+            page = await fetcher(user_id, max_time=max_time, count=count, sec_user_id=sec_user_id)
+            if not isinstance(page, dict):
+                break
+            items = (
+                page.get(primary_key)
+                or page.get("followers")
+                or page.get("followings")
+                or page.get("userList")
+                or []
+            )
+            if not items:
+                break
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            has_more = bool(page.get("has_more") if "has_more" in page else page.get("hasMore"))
+            next_cursor = (
+                page.get("min_time")
+                if "min_time" in page
+                else page.get("minCursor", page.get("max_time"))
+            )
+            if not has_more or next_cursor in (None, "", max_time, 0):
+                break
+            max_time = next_cursor
+
+    async def iter_followers(
+        self,
+        user_id: str = "",
+        *,
+        sec_user_id: str = "",
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Auto-paginate follower_list() across mobile and web fallback responses."""
+        async for item in self._iter_follow_list(
+            self.follower_list,
+            user_id,
+            sec_user_id=sec_user_id,
+            count=count,
+            limit=limit,
+            max_pages=max_pages,
+            primary_key="followers",
+        ):
+            yield item
+
+    async def iter_following(
+        self,
+        user_id: str = "",
+        *,
+        sec_user_id: str = "",
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Auto-paginate following_list() across mobile and web fallback responses."""
+        async for item in self._iter_follow_list(
+            self.following_list,
+            user_id,
+            sec_user_id=sec_user_id,
+            count=count,
+            limit=limit,
+            max_pages=max_pages,
+            primary_key="followings",
+        ):
+            yield item
 
     async def block_list(self, *, count: int = 20, offset: int = 0) -> dict[str, Any]:
         return await self._t.get("/aweme/v1/user/block/list/", params={
@@ -466,6 +621,91 @@ class AsyncVideoAPI:
             params["sec_user_id"] = sec_user_id
         return await self._t.get("/aweme/v1/aweme/post/", params=params)
 
+    async def iter_my_posts(
+        self,
+        *,
+        sec_user_id: str = "",
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Auto-paginate my_posts() across cursor pages."""
+        cursor = 0
+        yielded = 0
+        for _ in range(max(0, int(max_pages))):
+            if limit is not None and yielded >= limit:
+                break
+            page = await self.my_posts(sec_user_id=sec_user_id, max_cursor=cursor, count=count)
+            if not isinstance(page, dict):
+                break
+            items = page.get("aweme_list") or page.get("itemList") or []
+            if not items:
+                break
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            has_more = bool(page.get("has_more") if "has_more" in page else page.get("hasMore"))
+            next_cursor = page.get("max_cursor", page.get("cursor"))
+            if not has_more or next_cursor in (None, "", cursor, 0):
+                break
+            cursor = next_cursor
+
+    async def transcript(self, aweme_id: str, *, lang: str = "") -> dict[str, Any]:
+        """Fetch video detail, download best WebVTT caption track, and parse cues."""
+        detail = await self.detail(aweme_id)
+        tracks = extract_caption_tracks(detail)
+        selected: dict[str, Any] | None = None
+        if lang:
+            target = lang.strip().lower()
+            for tr in tracks:
+                if tr.get("url") and tr.get("language", "").lower() == target:
+                    selected = tr
+                    break
+            if selected is None:
+                for tr in tracks:
+                    if tr.get("url") and tr.get("language", "").lower().startswith(target):
+                        selected = tr
+                        break
+        if selected is None:
+            for tr in tracks:
+                if tr.get("url"):
+                    selected = tr
+                    break
+        if not selected or not selected.get("url"):
+            return {
+                "aweme_id": aweme_id,
+                "language": "",
+                "format": "",
+                "cues": [],
+                "text": "",
+                "tracks": tracks,
+            }
+        raw = await self._t.request("GET", selected["url"], bare=True, raw=True)
+        vtt_text = _raw_response_bytes(raw).decode("utf-8", errors="replace")
+        cues = parse_webvtt(vtt_text)
+        return {
+            "aweme_id": aweme_id,
+            "language": selected.get("language", ""),
+            "format": selected.get("format", "webvtt"),
+            "cues": cues,
+            "text": " ".join(c["text"] for c in cues if c.get("text")),
+            "tracks": tracks,
+        }
+
+    async def download(self, aweme_id: str, dest: str | Path | None = None) -> bytes | Path:
+        """Download video media bytes via play_addr/download_addr URL."""
+        detail = await self.detail(aweme_id)
+        url = extract_video_download_url(detail)
+        if not url:
+            raise InvalidRequest(f"no video URL found for {aweme_id}")
+        raw = await self._t.request("GET", url, bare=True, raw=True)
+        data = _raw_response_bytes(raw)
+        if dest is not None:
+            return await asyncio.to_thread(_write_file_bytes, Path(dest), data)
+        return data
+
     async def favorites(
         self, user_id: str = "", sec_user_id: str = "",
         *, max_cursor: int = 0, count: int = 20,
@@ -567,13 +807,8 @@ class AsyncUploadAPI:
         self._t = transport
 
     async def creator_info(self) -> dict[str, Any]:
-        """Mobile equivalent of the official /v2/post/publish/creator_info/query/.
-        See upload.py:creator_info for the full rationale.
-
-        Sync calls this with ``bare=True`` (unsigned, no device params);
-        the async transport doesn't implement that mode yet, so this uses
-        a normal signed request against the same endpoint."""
-        return await self._t.get(UPLOAD_AUTHKEY)
+        """Mobile equivalent of /v2/post/publish/creator_info/query/ via bare authkey."""
+        return await self._t.get(UPLOAD_AUTHKEY, bare=True)
 
     async def upload_video(
         self,
@@ -587,37 +822,35 @@ class AsyncUploadAPI:
         disable_duet: bool = False,
         disable_stitch: bool = False,
         cover_ts_ms: int = 0,
+        validate: bool = False,
     ) -> dict[str, Any]:
-        if not os.path.isfile(path):
+        """Full async flow: authkey -> VOD ApplyUploadInner -> POST bytes -> CommitUploadInner -> create/aweme."""
+        if not await asyncio.to_thread(os.path.isfile, path):
             raise InvalidRequest(f"no such file: {path}")
+        if validate:
+            await asyncio.to_thread(validate_video_file, path)
 
-        size = os.path.getsize(path)
-        chunk_size, total = _chunking(size)
+        creds = await self._authkey()
+        video_cfg = creds.get("video_config") or {}
+        auth2 = video_cfg.get("authorization2") or {}
+        if not auth2:
+            raise InvalidRequest(f"upload/authkey response missing video_config.authorization2: {creds}")
 
-        init = await self._t.post(UPLOAD_VIDEO_INIT, data={
-            "video_size": size, "chunk_size": chunk_size,
-            "total_chunk_count": total, "file_name": os.path.basename(path),
-        })
-        upload_url = _extract(init, _UPLOAD_URL_KEYS)
-        upload_id = _extract(init, _UPLOAD_ID_KEYS)
-        if not upload_url:
-            raise InvalidRequest(f"upload init did not return an upload URL: {init}")
-
-        await self._upload_chunks(upload_url, path, size, chunk_size, total, mime="video/mp4")
-
-        text = _build_text(title, hashtags)
-        data: dict[str, Any] = {
-            "text": text, "video_id": upload_id, "upload_id": upload_id,
-            "privacy_setting": privacy,
-            "disable_comment": int(disable_comment),
-            "disable_duet": int(disable_duet),
-            "disable_stitch": int(disable_stitch),
-        }
-        if music_id:
-            data["music_id"] = music_id
-        if cover_ts_ms:
-            data["cover_timestamp"] = cover_ts_ms
-        return await self._t.post(CREATE_AWEME, data=data)
+        data = await asyncio.to_thread(_read_file_bytes, path)
+        vid, meta = await self._vod_upload_file(data, auth2, service=VOD_SERVICE_VOD, file_type="video")
+        data_params = _build_video_create_params(
+            vid,
+            meta,
+            title=title,
+            hashtags=hashtags,
+            music_id=music_id,
+            privacy=privacy,
+            disable_comment=disable_comment,
+            disable_duet=disable_duet,
+            disable_stitch=disable_stitch,
+            cover_ts_ms=cover_ts_ms,
+        )
+        return await self._t.post(CREATE_AWEME, data=data_params, full_sign=True)
 
     async def upload_photo(
         self,
@@ -629,53 +862,110 @@ class AsyncUploadAPI:
         privacy: int = 0,
         cover_index: int = 0,
         disable_comment: bool = False,
+        max_workers: int = 4,
     ) -> dict[str, Any]:
+        """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes -> CommitImageUpload -> create/photo."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
         for p in paths:
-            if not os.path.isfile(p):
+            if not await asyncio.to_thread(os.path.isfile, p):
                 raise InvalidRequest(f"no such file: {p}")
 
-        image_ids: list[str] = []
-        for p in paths:
-            size = os.path.getsize(p)
-            chunk_size, total = _chunking(size)
-            init = await self._t.post(UPLOAD_IMAGE_INIT, data={
-                "image_size": size, "chunk_size": chunk_size,
-                "total_chunk_count": total, "file_name": os.path.basename(p),
-            })
-            upload_url = _extract(init, _UPLOAD_URL_KEYS)
-            image_id = _extract(init, _UPLOAD_ID_KEYS)
-            if not upload_url:
-                raise InvalidRequest(f"upload init did not return an upload URL: {init}")
-            await self._upload_chunks(upload_url, p, size, chunk_size, total, mime="image/jpeg")
-            image_ids.append(image_id or "")
+        creds = await self._authkey()
+        photo_cfg = creds.get("photo_upload_config") or {}
+        auth2 = photo_cfg.get("authorization2") or {}
+        if not auth2:
+            raise InvalidRequest(f"upload/authkey response missing photo_upload_config.authorization2: {creds}")
 
-        text = _build_text(title, hashtags)
-        data: dict[str, Any] = {
-            "text": text, "image_ids": ",".join(image_ids),
-            "privacy_setting": privacy, "photo_cover_index": cover_index,
-            "disable_comment": int(disable_comment),
-        }
-        if music_id:
-            data["music_id"] = music_id
-        return await self._t.post(CREATE_PHOTO, data=data)
+        workers = max(1, min(int(max_workers or 1), len(paths)))
+        sem = asyncio.Semaphore(workers)
 
-    async def _upload_chunks(
-        self, upload_url: str, path: str, size: int,
-        chunk_size: int, total: int, *, mime: str,
+        async def _upload_one(p: str) -> dict[str, Any]:
+            async with sem:
+                data = await asyncio.to_thread(_read_file_bytes, p)
+                ref, meta = await self._vod_upload_file(
+                    data, auth2, service=VOD_SERVICE_IMAGEX, file_type="image",
+                    apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
+                )
+                return _build_image_item(ref, meta)
+
+        image_items = list(await asyncio.gather(*(_upload_one(p) for p in paths)))
+        data_params = _build_photo_create_params(
+            self._t.device,
+            image_items,
+            title=title,
+            hashtags=hashtags,
+            music_id=music_id,
+            privacy=privacy,
+            cover_index=cover_index,
+            disable_comment=disable_comment,
+        )
+        return await self._t.post(CREATE_PHOTO, data=data_params, full_sign=True)
+
+    async def _authkey(self) -> dict[str, Any]:
+        return await self._t.get(UPLOAD_AUTHKEY, params={}, bare=True)
+
+    async def _vod_upload_file(
+        self,
+        data: bytes,
+        auth2: dict[str, Any],
+        *,
+        service: str,
+        file_type: str,
+        apply_action: str = "ApplyUploadInner",
+        commit_action: str = "CommitUploadInner",
+    ) -> tuple[str, dict[str, Any]]:
+        space = auth2.get("space_name", "")
+        apply_resp = await self._vod_call(apply_action, "GET", auth2, service=service, file_type=file_type)
+        upload_host, session_key, first_store = _extract_apply_upload_node(apply_resp, apply_action)
+
+        await self._put_object(data, first_store, upload_host, space=space, file_type=file_type)
+
+        commit_body = _build_commit_body(session_key, service)
+        commit_resp = await self._vod_call(
+            commit_action, "POST", auth2, service=service, file_type=file_type, body=commit_body,
+        )
+        vid, uri, meta = _extract_vod_ref(commit_resp)
+        if not vid and not uri:
+            raise InvalidRequest(f"{commit_action} did not return a Vid/Uri: {json.dumps(commit_resp)[:400]}")
+        return vid or uri, meta
+
+    async def _vod_call(
+        self,
+        action: str,
+        method: str,
+        auth2: dict[str, Any],
+        *,
+        service: str,
+        file_type: str,
+        body: bytes = b"",
+    ) -> dict[str, Any]:
+        full_url, headers = _build_vod_request_spec(
+            self._t, action, method, auth2, service=service, file_type=file_type, body=body,
+        )
+        try:
+            raw = await self._t.request(
+                method, full_url, bare=True, raw=True,
+                content=body if body else None, headers=headers,
+            )
+        except TikTokError as e:
+            raise InvalidRequest(f"VOD {action} failed: {e}") from e
+        return _parse_vod_response(raw, action)
+
+    async def _put_object(
+        self,
+        data: bytes,
+        store_info: dict[str, Any],
+        upload_host: str,
+        *,
+        space: str,
+        file_type: str,
     ) -> None:
-        with open(path, "rb") as f:
-            for idx in range(total):
-                start = idx * chunk_size
-                end = size - 1 if idx == total - 1 else start + chunk_size - 1
-                f.seek(start)
-                blob = f.read(end - start + 1)
-                await self._t.request("PUT", upload_url, content=blob, raw=True, headers={
-                    "Content-Type": mime,
-                    "Content-Length": str(len(blob)),
-                    "Content-Range": f"bytes {start}-{end}/{size}",
-                })
+        url, headers = _build_put_object_spec(
+            data, store_info, upload_host, space=space, file_type=file_type,
+        )
+        resp = await self._t.request("POST", url, content=data, bare=True, raw=True, headers=headers)
+        _parse_put_object_response(resp)
 
 
 # ── Search ───────────────────────────────────────────────────────────
@@ -845,6 +1135,37 @@ class AsyncCommentAPI(_AsyncOracleMixin):
                 web["_source"] = "web_api"
                 return web
         return result
+
+    async def iter_list(
+        self,
+        aweme_id: str,
+        *,
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Auto-paginate comment list() across cursor pages."""
+        cursor = 0
+        yielded = 0
+        for _ in range(max(0, int(max_pages))):
+            if limit is not None and yielded >= limit:
+                break
+            page = await self.list(aweme_id, cursor=cursor, count=count)
+            if not isinstance(page, dict):
+                break
+            items = page.get("comments") or []
+            if not items:
+                break
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            has_more = bool(page.get("has_more") if "has_more" in page else page.get("hasMore"))
+            next_cursor = page.get("cursor")
+            if not has_more or next_cursor in (None, "", cursor):
+                break
+            cursor = next_cursor
 
     async def replies(
         self, aweme_id: str, comment_id: str, *, cursor: int = 0, count: int = 20,

@@ -30,7 +30,7 @@
     implemented by analogy to twitter and marked UNVERIFIED."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterator
 
 from ..core.constants import USDS_BASE
 from ..errors import TikTokError, ServerError
@@ -293,6 +293,91 @@ class UserAPI:
                 web["_source"] = "web_api"
                 return web
         return result
+
+    @staticmethod
+    def _normalize_follow_page(page: dict[str, Any], *list_keys: str) -> tuple[list[dict[str, Any]], int | None, bool]:
+        items: list[dict[str, Any]] = []
+        for key in (*list_keys, "userList"):
+            raw = page.get(key)
+            if isinstance(raw, list) and raw:
+                items = list(raw)
+                break
+        next_cursor_raw = page.get("min_time")
+        if next_cursor_raw is None:
+            next_cursor_raw = page.get("minCursor")
+        if next_cursor_raw is None:
+            next_cursor_raw = page.get("max_time")
+        next_cursor = int(next_cursor_raw) if next_cursor_raw is not None else None
+        has_more_raw = page.get("has_more") if "has_more" in page else page.get("hasMore")
+        has_more = bool(has_more_raw) and has_more_raw not in (0, "0", "false", False)
+        return items, next_cursor, has_more
+
+    def _iter_follow_pages(
+        self,
+        fetcher: Any,
+        list_key: str,
+        user_id: str,
+        *,
+        sec_user_id: str = "",
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> Iterator[dict[str, Any]]:
+        cursor = 0
+        yielded = 0
+        for _ in range(max_pages):
+            page = fetcher(user_id, max_time=cursor, count=count, sec_user_id=sec_user_id)
+            items, next_cursor, has_more = self._normalize_follow_page(page or {}, list_key)
+            if not items:
+                break
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            if not has_more or next_cursor is None or next_cursor == cursor:
+                break
+            cursor = next_cursor
+
+    def iter_followers(
+        self,
+        user_id: str = "",
+        *,
+        sec_user_id: str = "",
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> Iterator[dict[str, Any]]:
+        """Iterate across pages of followers (normalizes mobile `followers` and web `userList`)."""
+        return self._iter_follow_pages(
+            self.follower_list,
+            "followers",
+            user_id,
+            sec_user_id=sec_user_id,
+            count=count,
+            limit=limit,
+            max_pages=max_pages,
+        )
+
+    def iter_following(
+        self,
+        user_id: str = "",
+        *,
+        sec_user_id: str = "",
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> Iterator[dict[str, Any]]:
+        """Iterate across pages of following (normalizes mobile `followings` and web `userList`)."""
+        return self._iter_follow_pages(
+            self.following_list,
+            "followings",
+            user_id,
+            sec_user_id=sec_user_id,
+            count=count,
+            limit=limit,
+            max_pages=max_pages,
+        )
 
     def block_list(self, *, count: int = 20, offset: int = 0) -> dict[str, Any]:
         """/aweme/v1/user/block/list/"""

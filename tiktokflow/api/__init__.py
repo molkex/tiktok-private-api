@@ -17,6 +17,7 @@ from .async_endpoints import (
     AsyncVideoAPI,
 )
 from .comment import CommentAPI
+from .direct_post import AsyncDirectPostAPI, DirectPostAPI, PostStatus, VideoPost, VideoTransferError
 from .dm import DMAPI
 from .effect import EffectAPI
 from .feed import FeedAPI
@@ -39,6 +40,11 @@ __all__ = [
     "UserAPI",
     "VideoAPI",
     "UploadAPI",
+    "DirectPostAPI",
+    "AsyncDirectPostAPI",
+    "VideoPost",
+    "PostStatus",
+    "VideoTransferError",
     "SearchAPI",
     "CommentAPI",
     "SocialAPI",

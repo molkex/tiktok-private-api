@@ -205,6 +205,159 @@ def fetch_comments(
         return client.comment.list(aweme_id, cursor=cursor, count=count)
 
 
+def fetch_transcript(
+    aweme_id: str,
+    *,
+    lang: str = "",
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    with _open_client(
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+    ) as client:
+        if platform == "web":
+            from .api.video import _extract_caption_tracks, _parse_webvtt, _select_caption_track
+            detail = client.video_detail(aweme_id) or {}
+            tracks = _extract_caption_tracks(detail)
+            selected = _select_caption_track(tracks, lang=lang)
+            if selected is None:
+                return {
+                    "aweme_id": aweme_id,
+                    "language": lang,
+                    "format": "",
+                    "cues": [],
+                    "text": "",
+                    "tracks": tracks,
+                }
+            raw_text = ""
+            for url in selected.get("url_list") or ([selected["url"]] if selected.get("url") else []):
+                status, _hdrs, text = client._send_raw("GET", url)
+                if status == 200 and text:
+                    raw_text = text
+                    break
+            cues = _parse_webvtt(raw_text) if raw_text else []
+            return {
+                "aweme_id": aweme_id,
+                "language": selected.get("lang") or lang,
+                "format": selected.get("format") or "webvtt",
+                "cues": cues,
+                "text": " ".join(c["text"] for c in cues if c.get("text")),
+                "tracks": tracks,
+            }
+        return client.video.transcript(aweme_id, lang=lang)
+
+
+def fetch_trending(
+    *,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    if platform == "web":
+        raise InvalidRequest("trending requires platform='android' or 'ios'")
+    with _open_client(
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+    ) as client:
+        categories = client.search.hot_list()
+        hot_music: dict[str, Any] = {}
+        try:
+            hot_music = client.music.hot()
+        except TikTokError:
+            hot_music = {}
+        out = dict(categories) if isinstance(categories, dict) else {"categories": categories}
+        if isinstance(hot_music, dict) and hot_music.get("music_list"):
+            out["music_list"] = hot_music["music_list"]
+        return out
+
+
+def fetch_music(
+    music_id: str,
+    *,
+    count: int = 20,
+    cursor: int = 0,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    with _open_client(
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+    ) as client:
+        if platform == "web":
+            from .web.scraper import music_detail_web
+            info = music_detail_web(music_id, proxy=proxy or None)
+            return {"music_info": info} if info else {}
+        detail = client.music.detail(music_id)
+        videos = client.music.videos(music_id, cursor=cursor, count=count)
+        out = dict(detail) if isinstance(detail, dict) else {}
+        if isinstance(videos, dict) and "aweme_list" in videos:
+            out["aweme_list"] = videos["aweme_list"]
+            if "cursor" in videos:
+                out["cursor"] = videos["cursor"]
+            if "has_more" in videos:
+                out["has_more"] = videos["has_more"]
+        return out
+
+
+def fetch_hashtag(
+    name_or_id: str,
+    *,
+    count: int = 10,
+    cursor: int = 0,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    if platform == "web":
+        raise InvalidRequest("hashtag requires platform='android' or 'ios'")
+    target = name_or_id.lstrip("#").strip()
+    if not target:
+        raise InvalidRequest("Provide a hashtag name or challenge_id")
+    with _open_client(
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+    ) as client:
+        if target.isdigit():
+            detail = client.search.hashtag_detail(challenge_id=target)
+        else:
+            detail = client.search.hashtag_detail(challenge_name=target)
+        ch_info = (detail or {}).get("ch_info") or {}
+        cid = str(ch_info.get("cid") or (target if target.isdigit() else ""))
+        out = dict(detail) if isinstance(detail, dict) else {}
+        if cid:
+            videos = client.search.hashtag_videos(cid, cursor=cursor, count=count)
+            if isinstance(videos, dict) and "aweme_list" in videos:
+                out["aweme_list"] = videos["aweme_list"]
+                if "cursor" in videos:
+                    out["cursor"] = videos["cursor"]
+                if "has_more" in videos:
+                    out["has_more"] = videos["has_more"]
+        return out
+
+
 def fetch_quota(
     *,
     api_key: str = "",
@@ -418,6 +571,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p_comments.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
     p_comments.add_argument("--count", type=int, default=20, help="Number of comments")
 
+    p_transcript = sub.add_parser("transcript", parents=[common_sub], help="Fetch parsed WebVTT transcript for a video")
+    p_transcript.add_argument("aweme_id", help="Video aweme_id")
+    p_transcript.add_argument("--lang", default="", help="Preferred language code (e.g. eng-US)")
+
+    sub.add_parser("trending", parents=[common_sub], help="Fetch trending categories and hot music")
+
+    p_music = sub.add_parser("music", parents=[common_sub], help="Fetch music details and videos")
+    p_music.add_argument("music_id", help="Music ID")
+    p_music.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
+    p_music.add_argument("--count", type=int, default=20, help="Number of videos")
+
+    p_hashtag = sub.add_parser("hashtag", parents=[common_sub], help="Fetch hashtag details and videos")
+    p_hashtag.add_argument("hashtag", help="Hashtag name or numeric challenge ID")
+    p_hashtag.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
+    p_hashtag.add_argument("--count", type=int, default=10, help="Number of videos")
+
     sub.add_parser("quota", parents=[common_sub], help="Check API key plan and remaining quota")
 
     p_doctor = sub.add_parser("doctor", parents=[common_sub], help="Diagnose API key, quota, proxy, and live reads")
@@ -507,6 +676,46 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.aweme_id,
                 cursor=args.cursor,
                 count=args.count,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "transcript":
+            result = fetch_transcript(
+                args.aweme_id,
+                lang=args.lang,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "trending":
+            result = fetch_trending(
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "music":
+            result = fetch_music(
+                args.music_id,
+                count=args.count,
+                cursor=args.cursor,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "hashtag":
+            result = fetch_hashtag(
+                args.hashtag,
+                count=args.count,
+                cursor=args.cursor,
                 api_key=args.api_key,
                 signing_server=args.signing_server,
                 platform=args.platform,

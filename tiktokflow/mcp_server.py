@@ -8,8 +8,12 @@ from .cli import (
     _error_payload,
     fetch_comments,
     fetch_feed,
+    fetch_hashtag,
+    fetch_music,
     fetch_quota,
     fetch_search,
+    fetch_transcript,
+    fetch_trending,
     fetch_user,
     fetch_user_posts,
     fetch_video,
@@ -153,6 +157,86 @@ def get_quota() -> dict[str, Any]:
         return _error_payload(exc)
 
 
+def get_transcript(
+    aweme_id: str,
+    lang: str = "",
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch and parse WebVTT subtitles/transcript for a TikTok video by aweme_id."""
+    try:
+        return fetch_transcript(
+            aweme_id,
+            lang=lang,
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def get_trending(
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch trending categories and hot music."""
+    try:
+        return fetch_trending(
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def get_music(
+    music_id: str,
+    count: int = 20,
+    cursor: int = 0,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch TikTok music track details and videos using that music."""
+    try:
+        return fetch_music(
+            music_id,
+            count=count,
+            cursor=cursor,
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def get_hashtag(
+    hashtag: str,
+    count: int = 10,
+    cursor: int = 0,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch TikTok hashtag/challenge details and videos."""
+    try:
+        return fetch_hashtag(
+            hashtag,
+            count=count,
+            cursor=cursor,
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
 def build_mcp_server(*, name: str = "tiktokflow") -> Any:
     """Create and register tools on a FastMCP server instance."""
     try:
@@ -171,6 +255,10 @@ def build_mcp_server(*, name: str = "tiktokflow") -> Any:
         get_feed,
         get_user_posts,
         get_comments,
+        get_transcript,
+        get_trending,
+        get_music,
+        get_hashtag,
         get_quota,
     ):
         server.tool()(fn)
