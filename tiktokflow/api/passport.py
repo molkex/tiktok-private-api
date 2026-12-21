@@ -248,6 +248,30 @@ def _mix(value: str) -> str:
     return "".join("%02x" % (b ^ 0x05) for b in value.encode("utf-8"))
 
 
+def _email_send_code_data(email: str, scene: str) -> dict[str, Any]:
+    """Build the email/send_code form body.
+
+    The register payload is a verbatim match of the live TikTok Android 48.2.4
+    request (captured 2026-12-21): the app hex-mixes the email and sends the
+    numeric scene/type plus the account-selection flags.  Sending just
+    ``email`` + ``scene=register`` (the old shape) got an HTTP 200 empty body.
+    """
+    if scene != "register":
+        return {"email": email, "scene": scene}
+    return {
+        "account_sdk_source": "app",
+        "rule_strategies": "2",
+        "mix_mode": "1",
+        "enable_account_selection": "1",
+        "multi_login": "1",
+        "type": "3433",
+        "email": _mix(email),
+        "email_theme": "2",
+        "use_passport_ticket": "1",
+        "scene": "3",
+    }
+
+
 # RSA public keys embedded in the v46.7.3 APK (base64 DER SubjectPublicKeyInfo),
 # candidates for password encryption (RSA/ECB/OAEPWithSHA*). classes3 key is
 # co-located with /passport/user/login/ → primary passport candidate.
@@ -411,7 +435,7 @@ class PassportAPI:
         solved via bdturing and the request is replayed up to
         ``CAPTCHA_MAX_RETRIES`` times."""
         def _call(cap: str | None) -> dict[str, Any]:
-            data: dict[str, Any] = {"email": email, "scene": scene}
+            data: dict[str, Any] = _email_send_code_data(email, scene)
             if cap:
                 data["captcha"] = cap
             return self._t.post(

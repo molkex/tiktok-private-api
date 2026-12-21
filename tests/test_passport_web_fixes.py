@@ -156,6 +156,13 @@ class TestPassportAPIFixes(unittest.TestCase):
         self.assertEqual(send_call["path"], f"{PASSPORT_BASE}/passport/email/send_code/")
         self.assertTrue(send_call["skip_app_id"])
         self.assertEqual(send_call["sign_mode"], "register")
+        # Live 48.2.4 app shape: mixed email + numeric scene/type + account-selection flags.
+        self.assertEqual(send_call["data"]["email"], _mix("user@example.com"))
+        self.assertEqual(send_call["data"]["mix_mode"], "1")
+        self.assertEqual(send_call["data"]["scene"], "3")
+        self.assertEqual(send_call["data"]["type"], "3433")
+        self.assertEqual(send_call["data"]["use_passport_ticket"], "1")
+        self.assertEqual(send_call["data"]["account_sdk_source"], "app")
 
         api.email_register("user@example.com", "pw123", "654321", auto_captcha=False)
         reg_call = tr.calls[-1]

@@ -1728,7 +1728,9 @@ class AsyncPassportAPI:
         captcha: str | None = None,
         auto_captcha: bool = True,
     ) -> dict[str, Any]:
-        data: dict[str, Any] = {"email": email, "scene": scene}
+        from .passport import _email_send_code_data
+
+        data: dict[str, Any] = _email_send_code_data(email, scene)
         if captcha:
             data["captcha"] = captcha
         return await self._t.post(
