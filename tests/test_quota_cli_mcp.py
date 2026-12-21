@@ -19,9 +19,11 @@ from tiktokflow.cli import main as cli_main
 from tiktokflow.core.quota import maybe_warn_quota, parse_quota_headers
 from tiktokflow.mcp_server import (
     build_mcp_server,
+    get_comments,
     get_feed,
     get_quota,
     get_user,
+    get_user_posts,
     get_video,
     main as mcp_main,
     search_videos,
@@ -205,6 +207,8 @@ class TestCLIAndMCP(unittest.TestCase):
         mock_client.video.detail.return_value = {"aweme_detail": {"aweme_id": "123"}}
         mock_client.search.general.return_value = {"data": [{"item": 1}]}
         mock_client.feed.for_you.return_value = {"aweme_list": [{"aweme_id": "999"}]}
+        mock_client.video.public_posts.return_value = {"aweme_list": [{"aweme_id": "777"}], "_partial": True}
+        mock_client.comment.list.return_value = {"comments": [{"cid": "c1"}]}
 
         with patch("tiktokflow.cli.TikTokAPI", return_value=mock_client):
             for argv, key in (
@@ -212,6 +216,8 @@ class TestCLIAndMCP(unittest.TestCase):
                 (["--api-key", "sk_t", "video", "123"], "aweme_detail"),
                 (["--api-key", "sk_t", "search", "ai", "--count", "5"], "data"),
                 (["--api-key", "sk_t", "feed", "--count", "3"], "aweme_list"),
+                (["--api-key", "sk_t", "user-posts", "tiktok", "--count", "5"], "aweme_list"),
+                (["--api-key", "sk_t", "comments", "123", "--count", "10"], "comments"),
             ):
                 buf = io.StringIO()
                 with patch("sys.stdout", buf):
@@ -249,11 +255,15 @@ class TestCLIAndMCP(unittest.TestCase):
                 patch("tiktokflow.mcp_server.fetch_video", return_value={"aweme_detail": {"aweme_id": "1"}}), \
                 patch("tiktokflow.mcp_server.fetch_search", return_value={"data": []}), \
                 patch("tiktokflow.mcp_server.fetch_feed", return_value={"aweme_list": []}), \
+                patch("tiktokflow.mcp_server.fetch_user_posts", return_value={"aweme_list": [{"aweme_id": "5"}]}), \
+                patch("tiktokflow.mcp_server.fetch_comments", return_value={"comments": [{"cid": "c1"}]}), \
                 patch("tiktokflow.mcp_server.fetch_quota", return_value={"plan": "starter", "remaining": 99999}):
             self.assertEqual(get_user("tiktok")["user"]["unique_id"], "tiktok")
             self.assertEqual(get_video("1")["aweme_detail"]["aweme_id"], "1")
             self.assertEqual(search_videos("ai")["data"], [])
             self.assertEqual(get_feed()["aweme_list"], [])
+            self.assertEqual(get_user_posts("tiktok")["aweme_list"][0]["aweme_id"], "5")
+            self.assertEqual(get_comments("1")["comments"][0]["cid"], "c1")
             self.assertEqual(get_quota()["plan"], "starter")
 
         with patch(
@@ -286,7 +296,18 @@ class TestCLIAndMCP(unittest.TestCase):
         with patch.dict(sys.modules, {"mcp": fake_pkg, "mcp.server": fake_server, "mcp.server.fastmcp": fake_fastmcp}):
             srv = build_mcp_server()
             self.assertEqual(srv.name, "tiktokflow")
-            self.assertEqual(registered, ["get_user", "get_video", "search_videos", "get_feed", "get_quota"])
+            self.assertEqual(
+                registered,
+                [
+                    "get_user",
+                    "get_video",
+                    "search_videos",
+                    "get_feed",
+                    "get_user_posts",
+                    "get_comments",
+                    "get_quota",
+                ],
+            )
 
         err_buf = io.StringIO()
         with patch("tiktokflow.mcp_server.build_mcp_server", side_effect=ImportError("install mcp")), \

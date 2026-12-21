@@ -11,6 +11,13 @@ import json
 import re
 from typing import Any
 
+import httpx
+
+_CREATOR_STATE_RE = re.compile(
+    r"""<script\b[^>]*\bid=["']__FRONTITY_CONNECT_STATE__["'][^>]*>(.*?)</script>""",
+    re.DOTALL,
+)
+
 _UNIVERSAL_RE = re.compile(
     r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>',
     re.DOTALL,
@@ -103,12 +110,9 @@ def video_detail_web(aweme_id: str, *, proxy: str | None = None) -> dict[str, An
     return _web_item_to_aweme(item)
 
 
-def user_detail_web(username: str, *, proxy: str | None = None) -> dict[str, Any] | None:
-    """Scrape user profile from tiktok.com/@username."""
-    html = _get_page(f"https://www.tiktok.com/@{username}", proxy=proxy)
+def _parse_user_info_scope(html: str) -> dict[str, Any] | None:
     if not html:
         return None
-
     scope = _extract_universal(html)
     ud = scope.get("webapp.user-detail", {})
     info = ud.get("userInfo")
@@ -117,6 +121,8 @@ def user_detail_web(username: str, *, proxy: str | None = None) -> dict[str, Any
 
     user = info.get("user", {})
     stats = info.get("stats", {})
+    if not (user.get("id") or user.get("uniqueId")):
+        return None
     return {
         "user": {
             "uid": user.get("id", ""),
@@ -132,6 +138,33 @@ def user_detail_web(username: str, *, proxy: str | None = None) -> dict[str, Any
             "total_favorited": stats.get("heartCount", 0),
         }
     }
+
+
+def user_detail_web(username: str, *, proxy: str | None = None) -> dict[str, Any] | None:
+    """Scrape user profile from tiktok.com/@username."""
+    handle = username.lstrip("@").strip()
+    if not handle:
+        return None
+    html = _get_page(f"https://www.tiktok.com/@{handle}", proxy=proxy)
+    return _parse_user_info_scope(html)
+
+
+def user_detail_by_sec_uid_web(sec_user_id: str, *, proxy: str | None = None) -> dict[str, Any] | None:
+    """Scrape public user profile from tiktok.com/@{sec_user_id}."""
+    sec_uid = sec_user_id.strip()
+    if not sec_uid or not re.fullmatch(r"[A-Za-z0-9._-]+", sec_uid):
+        return None
+    html = _get_page(f"https://www.tiktok.com/@{sec_uid}", proxy=proxy)
+    return _parse_user_info_scope(html)
+
+
+def user_detail_by_uid_web(user_id: str | int, *, proxy: str | None = None) -> dict[str, Any] | None:
+    """Scrape public user profile via tiktok.com/share/user/{user_id} redirect."""
+    uid = str(user_id).strip()
+    if not uid or not uid.isdigit():
+        return None
+    html = _get_page(f"https://www.tiktok.com/share/user/{uid}", proxy=proxy)
+    return _parse_user_info_scope(html)
 
 
 def oembed(aweme_id: str, *, proxy: str | None = None) -> dict[str, Any] | None:
@@ -184,6 +217,54 @@ def music_detail_web(music_id: str, *, proxy: str | None = None) -> dict[str, An
     if not info:
         return None
     return info
+
+
+def creator_posts_web(
+    username: str, *, proxy: str | None = None, timeout: float = 15.0,
+) -> dict[str, Any] | None:
+    """Read the public Creator Profile Embed. This is a selection, never a full timeline."""
+    handle = username.removeprefix("@").lower()
+    if not re.fullmatch(r"[a-z0-9._]+", handle):
+        raise ValueError("expected a TikTok handle")
+    path = f"/embed/@{handle}"
+    response = httpx.get(f"https://www.tiktok.com{path}", proxy=proxy, timeout=timeout)
+    if response.status_code != 200:
+        return None
+    match = _CREATOR_STATE_RE.search(response.text)
+    if not match:
+        return None
+    try:
+        card = json.loads(match[1])["source"]["data"][path]
+        user = card["userInfo"]
+        videos = card["videoList"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if (
+        card.get("isError") or not isinstance(user, dict) or not isinstance(videos, list)
+        or user.get("privateAccount") is not False or user.get("code") != 200
+        or str(user.get("uniqueId", "")).lower() != handle
+        or not re.fullmatch(r"[1-9][0-9]*", str(user.get("id", "")))
+    ):
+        return None
+
+    posts = []
+    for item in videos:
+        if (
+            not isinstance(item, dict) or item.get("privateItem") is not False
+            or str(item.get("authorUniqueId", "")).lower() != handle
+            or not re.fullmatch(r"[1-9][0-9]*", str(item.get("id", "")))
+        ):
+            continue
+        posts.append({
+            "aweme_id": str(item["id"]),
+            "desc": item.get("desc", ""),
+            "author": {"uid": str(user["id"]), "unique_id": user["uniqueId"]},
+            "video": {key: item[key] for key in ("height", "width", "ratio") if key in item},
+            "statistics": {"play_count": item["playCount"]} if "playCount" in item else {},
+        })
+    if not posts:
+        return None
+    return {"aweme_list": posts, "_source": "creator_embed", "_partial": True}
 
 
 def user_posts_web(

@@ -144,6 +144,67 @@ def fetch_feed(
         return client.feed.for_you(count=count, pull_type=pull_type)
 
 
+def fetch_user_posts(
+    username: str = "",
+    *,
+    sec_user_id: str = "",
+    count: int = 10,
+    max_cursor: int = 0,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    if not (username or sec_user_id):
+        raise InvalidRequest("Provide username or --sec-uid")
+    with _open_client(
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+    ) as client:
+        if platform == "web":
+            if not username:
+                from .web.scraper import user_posts_web
+                return user_posts_web(sec_user_id, cursor=max_cursor, count=count, proxy=proxy or None) or {}
+            res = client.user_posts(username) or {}
+            if res.get("aweme_list") and count > 0:
+                res = {**res, "aweme_list": res["aweme_list"][:count]}
+            return res
+        return client.video.public_posts(
+            username,
+            sec_user_id=sec_user_id,
+            count=count,
+            max_cursor=max_cursor,
+        ) or {}
+
+
+def fetch_comments(
+    aweme_id: str,
+    *,
+    cursor: int = 0,
+    count: int = 20,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    with _open_client(
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+    ) as client:
+        if platform == "web":
+            from .web.scraper import comments_web
+            return comments_web(aweme_id, cursor=cursor, count=count, proxy=proxy or None) or {}
+        return client.comment.list(aweme_id, cursor=cursor, count=count)
+
+
 def fetch_quota(
     *,
     api_key: str = "",
@@ -206,6 +267,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_feed = sub.add_parser("feed", parents=[common_sub], help="Fetch For You feed")
     p_feed.add_argument("--count", type=int, default=10, help="Number of videos")
     p_feed.add_argument("--pull-type", type=int, default=0, help="Feed pull_type")
+
+    p_uposts = sub.add_parser("user-posts", parents=[common_sub], help="Fetch a creator's public posts")
+    p_uposts.add_argument("username", nargs="?", default="", help="TikTok @username")
+    p_uposts.add_argument("--sec-uid", default="", help="sec_user_id")
+    p_uposts.add_argument("--count", type=int, default=10, help="Max posts to return")
+    p_uposts.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
+
+    p_comments = sub.add_parser("comments", parents=[common_sub], help="Fetch comments for a video")
+    p_comments.add_argument("aweme_id", help="Video aweme_id")
+    p_comments.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
+    p_comments.add_argument("--count", type=int, default=20, help="Number of comments")
 
     sub.add_parser("quota", parents=[common_sub], help="Check API key plan and remaining quota")
     return parser
@@ -270,6 +342,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = fetch_feed(
                 count=args.count,
                 pull_type=args.pull_type,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "user-posts":
+            result = fetch_user_posts(
+                args.username,
+                sec_user_id=args.sec_uid,
+                count=args.count,
+                max_cursor=args.cursor,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "comments":
+            result = fetch_comments(
+                args.aweme_id,
+                cursor=args.cursor,
+                count=args.count,
                 api_key=args.api_key,
                 signing_server=args.signing_server,
                 platform=args.platform,

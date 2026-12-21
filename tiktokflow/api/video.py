@@ -24,28 +24,112 @@ from typing import Any
 from ..core.constants import USDS_BASE
 from ..errors import ServerError, TikTokError
 from ..transport.base import MobileTransport
+from ._response import has_error
+
+
+def _matches_video(detail: Any, aweme_id: str) -> bool:
+    return (
+        isinstance(detail, dict)
+        and bool(detail.get("aweme_id"))
+        and str(detail["aweme_id"]) == str(aweme_id)
+    )
+
+
+def _keep_mobile_detail(result: dict[str, Any], aweme_id: str) -> bool:
+    """Keep mobile data and explicit errors. Only missing detail needs a fallback."""
+    detail = result.get("aweme_detail")
+    if detail:
+        if not _matches_video(detail, aweme_id):
+            raise TikTokError("Video detail does not match the requested ID")
+        return True
+    if result.get("_http_status", 200) == 200:
+        fields = result.keys() - {"_headers", "_http_status"}
+        if not fields or (fields <= {"_empty", "status_code"} and result.get("_empty")):
+            return result.get("status_code") not in (None, -1, 0, "0")
+    return has_error(result)
+
+
+def _public_video_detail(transport: Any, aweme_id: str) -> dict[str, Any] | None:
+    from ..web.scraper import video_detail_web
+
+    proxies = getattr(transport, "_proxy_list", ())
+    if isinstance(proxies, (list, tuple)) and len(proxies) > 1:
+        return None
+    if isinstance(proxies, (list, tuple)) and len(proxies) == 1:
+        proxy = proxies[0]
+        if not isinstance(proxy, str) or not proxy.strip():
+            return None
+        web = video_detail_web(aweme_id, proxy=proxy)
+    else:
+        web = video_detail_web(aweme_id)
+    if isinstance(web, dict) and not has_error(web) and _matches_video(web.get("aweme_detail"), aweme_id):
+        return web
+    return None
+
+
+def _public_posts_proxy_and_timeout(transport: Any) -> tuple[str | None, float]:
+    proxy_fn = getattr(transport, "_next_proxy", None)
+    proxy = proxy_fn() if callable(proxy_fn) else None
+    if not isinstance(proxy, str):
+        proxy = None
+    raw_timeout = getattr(transport, "_timeout", 15.0)
+    timeout = float(raw_timeout) if isinstance(raw_timeout, (int, float)) else 15.0
+    return proxy, timeout
+
+
+def _public_posts_web(
+    transport: Any,
+    username: str = "",
+    *,
+    sec_user_id: str = "",
+    count: int = 10,
+    max_cursor: int = 0,
+) -> dict[str, Any] | None:
+    from ..web.scraper import (
+        creator_posts_web,
+        user_detail_by_sec_uid_web,
+        user_posts_web,
+    )
+
+    proxy, timeout = _public_posts_proxy_and_timeout(transport)
+    if username:
+        res = creator_posts_web(username, proxy=proxy, timeout=timeout)
+        if isinstance(res, dict) and res.get("aweme_list") and count > 0:
+            res = {**res, "aweme_list": res["aweme_list"][:count]}
+        return res
+    if sec_user_id:
+        web = user_posts_web(sec_user_id, cursor=max_cursor, count=count, proxy=proxy)
+        if isinstance(web, dict) and (web.get("itemList") or web.get("aweme_list")):
+            web["_source"] = "web_api"
+            return web
+        prof = user_detail_by_sec_uid_web(sec_user_id, proxy=proxy)
+        handle = ((prof or {}).get("user") or {}).get("unique_id", "")
+        if handle:
+            res = creator_posts_web(handle, proxy=proxy, timeout=timeout)
+            if isinstance(res, dict) and res.get("aweme_list") and count > 0:
+                res = {**res, "aweme_list": res["aweme_list"][:count]}
+            return res
+    return None
+
 
 class VideoAPI:
     def __init__(self, transport: MobileTransport):
         self._t = transport
 
     def detail(self, aweme_id: str, *, web_fallback: bool = True) -> dict[str, Any]:
-        """/aweme/v1/aweme/detail/ with web scraping fallback."""
-        result: dict[str, Any] | None = None
+        """Return the matching video, optionally checking its public page on missing data or 5xx."""
         try:
             result = self._t.get("/aweme/v1/aweme/detail/", params={
                 "aweme_id": aweme_id,
-            })
-        except TikTokError:
-            pass
-        if result and result.get("aweme_detail"):
-            return result
-        if web_fallback:
-            from ..web.scraper import video_detail_web
-            web = video_detail_web(aweme_id)
+            }) or {}
+        except ServerError:
+            web = _public_video_detail(self._t, aweme_id) if web_fallback else None
             if web:
                 return web
-        return result or {}
+            raise
+        if _keep_mobile_detail(result, aweme_id) or not web_fallback:
+            return result
+        return _public_video_detail(self._t, aweme_id) or result
 
     def multi_detail(self, aweme_ids: list[str], *, web_fallback: bool = True) -> dict[str, Any]:
         """/aweme/v1/multi/aweme/detail/ — batch fetch multiple videos."""
@@ -61,6 +145,35 @@ class VideoAPI:
             if web:
                 return web
         return result
+
+    def public_posts(
+        self,
+        username: str = "",
+        *,
+        sec_user_id: str = "",
+        count: int = 10,
+        max_cursor: int = 0,
+    ) -> dict[str, Any] | None:
+        """Public creator posts by handle or sec_user_id (mobile if authenticated, else creator embed)."""
+        if not username and not sec_user_id:
+            raise ValueError("expected a TikTok handle or sec_user_id")
+        is_auth = getattr(getattr(self._t, "device", None), "is_authenticated", False) is True
+        if is_auth and sec_user_id:
+            mobile = self.my_posts(
+                sec_user_id=sec_user_id,
+                max_cursor=max_cursor,
+                count=count,
+                web_fallback=False,
+            )
+            if isinstance(mobile, dict) and mobile.get("aweme_list"):
+                return mobile
+        return _public_posts_web(
+            self._t,
+            username,
+            sec_user_id=sec_user_id,
+            count=count,
+            max_cursor=max_cursor,
+        )
 
     def my_posts(
         self,

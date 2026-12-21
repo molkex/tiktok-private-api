@@ -78,6 +78,50 @@ def _extract_avatar_uri(resp: Any) -> str:
     return _walk(resp)
 
 
+def _has_user_profile(result: Any) -> bool:
+    if not isinstance(result, dict) or result.get("_empty"):
+        return False
+    user = result.get("user")
+    return isinstance(user, dict) and bool(user.get("uid") or user.get("unique_id"))
+
+
+def _single_proxy(transport: Any) -> str | None:
+    proxies = getattr(transport, "_proxy_list", None)
+    if isinstance(proxies, (list, tuple)) and len(proxies) == 1:
+        p = proxies[0]
+        if isinstance(p, str) and p.strip():
+            return p
+    return None
+
+
+def _web_profile_fallback(
+    transport: Any,
+    *,
+    username: str = "",
+    sec_user_id: str = "",
+    user_id: str = "",
+) -> dict[str, Any] | None:
+    from ..web.scraper import (
+        user_detail_by_sec_uid_web,
+        user_detail_by_uid_web,
+        user_detail_web,
+    )
+
+    proxy = _single_proxy(transport)
+    kw = {"proxy": proxy} if proxy else {}
+    web: dict[str, Any] | None = None
+    if username:
+        web = user_detail_web(username, **kw)
+    elif sec_user_id:
+        web = user_detail_by_sec_uid_web(sec_user_id, **kw)
+    elif user_id:
+        web = user_detail_by_uid_web(user_id, **kw)
+    if isinstance(web, dict) and _has_user_profile(web):
+        web["_source"] = "web_scraping"
+        return web
+    return None
+
+
 class UserAPI:
     def __init__(self, transport: MobileTransport):
         self._t = transport
@@ -119,7 +163,7 @@ class UserAPI:
         if user_id:
             try:
                 result = self._t.get("/aweme/v1/user/", params={"user_id": user_id})
-                if result.get("user", {}).get("uid"):
+                if _has_user_profile(result):
                     return result
             except (TikTokError, ServerError):
                 pass
@@ -131,19 +175,22 @@ class UserAPI:
         if params:
             try:
                 result = self._t.get("/aweme/v1/user/profile/other/", params=params)
-                if not result.get("_empty"):
+                if _has_user_profile(result):
                     return result
             except (TikTokError, ServerError):
                 pass
         if username:
-            resolved = self.resolve_username(username)
-            if resolved and not resolved.get("_empty"):
+            resolved = self.resolve_username(username, web_fallback=web_fallback)
+            if _has_user_profile(resolved):
                 return resolved
-        if web_fallback and username:
-            from ..web.scraper import user_detail_web
-            web = user_detail_web(username)
+        if web_fallback:
+            web = _web_profile_fallback(
+                self._t,
+                username=username,
+                sec_user_id=sec_user_id,
+                user_id=user_id,
+            )
             if web:
-                web["_source"] = "web_scraping"
                 return web
         return {}
 

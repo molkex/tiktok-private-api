@@ -4,7 +4,16 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-from .cli import _error_payload, fetch_feed, fetch_quota, fetch_search, fetch_user, fetch_video
+from .cli import (
+    _error_payload,
+    fetch_comments,
+    fetch_feed,
+    fetch_quota,
+    fetch_search,
+    fetch_user,
+    fetch_user_posts,
+    fetch_video,
+)
 from .errors import TikTokError
 
 
@@ -90,6 +99,52 @@ def get_feed(
         return _error_payload(exc)
 
 
+def get_user_posts(
+    username: str = "",
+    sec_user_id: str = "",
+    count: int = 10,
+    cursor: int = 0,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch public posts for a TikTok creator by username or sec_user_id."""
+    try:
+        return fetch_user_posts(
+            username,
+            sec_user_id=sec_user_id,
+            count=count,
+            max_cursor=cursor,
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def get_comments(
+    aweme_id: str,
+    cursor: int = 0,
+    count: int = 20,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch comments on a TikTok video by aweme_id."""
+    try:
+        return fetch_comments(
+            aweme_id,
+            cursor=cursor,
+            count=count,
+            platform=platform,
+            region=region,
+            proxy=proxy,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
 def get_quota() -> dict[str, Any]:
     """Check the active TIKTOKFLOW_API_KEY plan, monthly limit, remaining quota, and reset timestamp."""
     try:
@@ -109,7 +164,15 @@ def build_mcp_server(*, name: str = "tiktokflow") -> Any:
         ) from exc
 
     server = FastMCP(name)
-    for fn in (get_user, get_video, search_videos, get_feed, get_quota):
+    for fn in (
+        get_user,
+        get_video,
+        search_videos,
+        get_feed,
+        get_user_posts,
+        get_comments,
+        get_quota,
+    ):
         server.tool()(fn)
     return server
 

@@ -9,7 +9,7 @@ from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from .scraper import _extract_universal, _web_item_to_aweme
+from .scraper import _extract_universal, _web_item_to_aweme, creator_posts_web
 from .signer import WebSignature, WebSigner
 from ..core import geo as _geo
 from ..core.audit import AuditIssue, audit_web_headers
@@ -512,13 +512,21 @@ class WebClient:
         }
 
     def user_posts(self, unique_id: str) -> dict[str, Any] | None:
+        """Public posts from profile HTML or a partial selection from the creator card."""
         handle = unique_id.lstrip("@")
         html = self.fetch_page(f"https://www.tiktok.com/@{handle}")
         if not html:
             return None
         scope = self.extract_universal_data(html)
-        item_list = scope.get("webapp.user-detail", {}).get("itemList") or []
+        profile = scope.get("webapp.user-detail") or {}
+        item_list = profile.get("itemList") or []
         if not item_list:
+            user = (profile.get("userInfo") or {}).get("user") or {}
+            if user.get("privateAccount") or str(user.get("uniqueId", "")).lower() != handle.lower():
+                return None
+            posts = creator_posts_web(handle, proxy=self._next_proxy(), timeout=self.timeout)
+            if posts and str(user.get("id")) == posts["aweme_list"][0]["author"]["uid"]:
+                return posts
             return None
         return {
             "aweme_list": [_web_item_to_aweme(it)["aweme_detail"] for it in item_list],

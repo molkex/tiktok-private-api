@@ -28,6 +28,8 @@ from .upload import CHUNK, CREATE_AWEME, CREATE_PHOTO, MIN_SINGLE_CHUNK
 from .upload import UPLOAD_AUTHKEY, UPLOAD_IMAGE_INIT, UPLOAD_VIDEO_INIT
 from .upload import _build_text, _chunking, _extract
 from .upload import _UPLOAD_ID_KEYS, _UPLOAD_URL_KEYS
+from .user import _has_user_profile, _web_profile_fallback
+from .video import _keep_mobile_detail, _public_posts_web, _public_video_detail
 
 
 # ── Feed ─────────────────────────────────────────────────────────────
@@ -134,6 +136,13 @@ class AsyncUserAPI:
         username: str = "",
         web_fallback: bool = True,
     ) -> dict[str, Any]:
+        if user_id:
+            try:
+                result = await self._t.get("/aweme/v1/user/", params={"user_id": user_id})
+                if _has_user_profile(result):
+                    return result
+            except (TikTokError, ServerError):
+                pass
         params: dict[str, Any] = {}
         if user_id:
             params["user_id"] = user_id
@@ -142,19 +151,23 @@ class AsyncUserAPI:
         if params:
             try:
                 result = await self._t.get("/aweme/v1/user/profile/other/", params=params)
-                if not result.get("_empty"):
+                if _has_user_profile(result):
                     return result
             except (TikTokError, ServerError):
                 pass
         if username:
             resolved = await self.resolve_username(username, web_fallback=web_fallback)
-            if resolved and not resolved.get("_empty"):
+            if _has_user_profile(resolved):
                 return resolved
-        if web_fallback and username:
-            from ..web.scraper import user_detail_web
-            web = await asyncio.to_thread(user_detail_web, username)
+        if web_fallback:
+            web = await asyncio.to_thread(
+                _web_profile_fallback,
+                self._t,
+                username=username,
+                sec_user_id=sec_user_id,
+                user_id=user_id,
+            )
             if web:
-                web["_source"] = "web_scraping"
                 return web
         return {}
 
@@ -236,11 +249,12 @@ class AsyncUserAPI:
         web_fallback: bool = True,
     ) -> dict[str, Any]:
         """Lookup user profile by username, sec_user_id, or numeric user_id."""
-        if username and not (user_id or sec_user_id):
-            resolved = await self.resolve_username(username)
-            if resolved is not None:
-                return resolved
-        return await self.profile_other(user_id=user_id, sec_user_id=sec_user_id)
+        return await self.profile_other(
+            user_id=user_id,
+            sec_user_id=sec_user_id,
+            username=username,
+            web_fallback=web_fallback,
+        )
 
     async def _commit_user(self, **field: Any) -> dict[str, Any]:
         return await self._t.post("/aweme/v1/commit/user/", data=field)
@@ -391,15 +405,55 @@ class AsyncVideoAPI:
     def __init__(self, transport: AsyncMobileTransport):
         self._t = transport
 
-    async def detail(self, aweme_id: str) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/aweme/detail/", params={
-            "aweme_id": aweme_id,
-        })
+    async def detail(self, aweme_id: str, *, web_fallback: bool = True) -> dict[str, Any]:
+        """Return the matching video, optionally checking its public page on missing data or 5xx."""
+        try:
+            result = await self._t.get("/aweme/v1/aweme/detail/", params={
+                "aweme_id": aweme_id,
+            }) or {}
+        except ServerError:
+            if web_fallback:
+                web = await asyncio.to_thread(_public_video_detail, self._t, aweme_id)
+                if web:
+                    return web
+            raise
+        if _keep_mobile_detail(result, aweme_id) or not web_fallback:
+            return result
+        return await asyncio.to_thread(_public_video_detail, self._t, aweme_id) or result
 
     async def multi_detail(self, aweme_ids: list[str]) -> dict[str, Any]:
         return await self._t.post("/aweme/v1/multi/aweme/detail/", data={
             "aweme_ids": json.dumps(aweme_ids),
         })
+
+    async def public_posts(
+        self,
+        username: str = "",
+        *,
+        sec_user_id: str = "",
+        count: int = 10,
+        max_cursor: int = 0,
+    ) -> dict[str, Any] | None:
+        """Public creator posts by handle or sec_user_id (mobile if authenticated, else creator embed)."""
+        if not username and not sec_user_id:
+            raise ValueError("expected a TikTok handle or sec_user_id")
+        is_auth = getattr(getattr(self._t, "device", None), "is_authenticated", False) is True
+        if is_auth and sec_user_id:
+            mobile = await self.my_posts(
+                sec_user_id=sec_user_id,
+                max_cursor=max_cursor,
+                count=count,
+            )
+            if isinstance(mobile, dict) and mobile.get("aweme_list"):
+                return mobile
+        return await asyncio.to_thread(
+            _public_posts_web,
+            self._t,
+            username,
+            sec_user_id=sec_user_id,
+            count=count,
+            max_cursor=max_cursor,
+        )
 
     async def my_posts(
         self, user_id: str = "", sec_user_id: str = "",
