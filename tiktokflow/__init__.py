@@ -6,6 +6,8 @@ import random
 from typing import Any
 
 from .core import (
+    AccountStore,
+    AsyncAccountFleet,
     AsyncHybridOracleClient,
     AuditIssue,
     CapabilityMatrix,
@@ -13,9 +15,13 @@ from .core import (
     GeoProbeResult,
     HardwareInfo,
     HybridOracleClient,
+    JsonAccountStore,
+    MemoryAccountStore,
     OracleJobResult,
     PlatformKind,
+    PostgresAccountStore,
     QuotaStatus,
+    RedisAccountStore,
     SessionBundle,
     apply_hardware_to_device,
     audit_device,
@@ -37,7 +43,7 @@ from .errors import (
     TikTokError,
 )
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 SIGNING_SERVER_ENV = "TIKTOKFLOW_SIGNING_SERVER"
 WEB_SIGNING_ENV = "TIKTOKFLOW_WEB_SIGNING"
@@ -374,8 +380,50 @@ def TikTokAPI(
     return client
 
 
+def _create_async_client(
+    *,
+    platform: str = "android",
+    session: Any = None,
+    api_key: str | None = None,
+    signing_server: str | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Create an async platform client (used by ``AsyncAccountFleet`` to keep ``core`` OS-agnostic)."""
+    plat = (platform or "android").strip().lower()
+    if plat == "web" or plat in _WEB_PLATFORM_VARIANTS:
+        from .web import AsyncWebClient
+
+        variant = _WEB_PLATFORM_VARIANTS.get(plat, kwargs.pop("web_variant", "desktop"))
+        return AsyncWebClient(variant=variant, session=session, **kwargs)
+
+    if plat == "ios":
+        from .ios.async_client import AsyncIOSClient
+
+        return AsyncIOSClient.from_session(
+            session if session is not None else SessionBundle(),
+            api_key=api_key,
+            signing_server=signing_server,
+            **kwargs,
+        )
+
+    if plat == "android":
+        from .android.async_client import AsyncAndroidClient
+
+        return AsyncAndroidClient.from_session(
+            session if session is not None else SessionBundle(),
+            api_key=api_key,
+            signing_server=signing_server,
+            **kwargs,
+        )
+
+    raise ValueError(f"Unsupported async fleet platform: {platform!r}")
+
+
 __all__ = [
+    "AccountStore",
+    "AsyncAccountFleet",
     "AsyncHybridOracleClient",
+    "AsyncWebClient",
     "AuditIssue",
     "AuthError",
     "CapabilityMatrix",
@@ -385,11 +433,15 @@ __all__ = [
     "HardwareInfo",
     "HybridOracleClient",
     "InvalidRequest",
+    "JsonAccountStore",
+    "MemoryAccountStore",
     "OracleJobResult",
     "PlatformKind",
+    "PostgresAccountStore",
     "QuotaExceededError",
     "QuotaStatus",
     "RateLimitError",
+    "RedisAccountStore",
     "SIGNING_SERVER_ENV",
     "ServerError",
     "SessionBundle",
@@ -404,8 +456,8 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
-    if name == "WebClient":
-        from .web import WebClient
+    if name in ("WebClient", "AsyncWebClient"):
+        from . import web
 
-        return WebClient
+        return getattr(web, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

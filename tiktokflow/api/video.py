@@ -618,3 +618,53 @@ class VideoAPI:
             if not has_more or next_cursor is None or next_cursor == cursor:
                 break
             cursor = next_cursor
+
+    def iter_public_posts(
+        self,
+        username: str = "",
+        *,
+        sec_user_id: str = "",
+        count: int = 10,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> Iterator[dict[str, Any]]:
+        """Iterate across public posts for `username` or `sec_user_id`."""
+        if not username and not sec_user_id:
+            raise ValueError("expected a TikTok handle or sec_user_id")
+
+        is_auth = getattr(getattr(self._t, "device", None), "is_authenticated", False) is True
+        if is_auth and sec_user_id:
+            yielded = 0
+            for item in self.iter_my_posts(
+                sec_user_id=sec_user_id,
+                count=count,
+                limit=limit,
+                max_pages=max_pages,
+            ):
+                yield item
+                yielded += 1
+            if yielded:
+                return
+
+        cursor = 0
+        yielded = 0
+        for page_idx in range(max_pages):
+            page = self.public_posts(
+                username,
+                sec_user_id=sec_user_id,
+                count=count,
+                max_cursor=cursor,
+            )
+            items, next_cursor, has_more = _normalize_posts_page(page or {})
+            if not items:
+                break
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            if not sec_user_id and page_idx == 0 and (not has_more or next_cursor is None):
+                break
+            if not has_more or next_cursor is None or next_cursor == cursor:
+                break
+            cursor = next_cursor

@@ -196,3 +196,39 @@ class AsyncAndroidClient:
     @classmethod
     def from_file(cls, path: str | Path, **kwargs) -> "AsyncAndroidClient":
         return cls(Device.load(path), **kwargs)
+
+    @classmethod
+    def from_session(
+        cls,
+        session: Any = None,
+        cookies: dict[str, str] | str | None = None,
+        *,
+        api_key: str | None = None,
+        proxy: str | None = None,
+        signing_server: str | None = None,
+        build: str | None = None,
+        region: str | None = None,
+        device: Device | None = None,
+        user_id: str | None = None,
+        signer: Any | None = None,
+        **client_kwargs: Any,
+    ) -> "AsyncAndroidClient":
+        """Build an AsyncAndroidClient from SessionBundle, dict, file path, cookies, or raw sessionid."""
+        from ..core.fleet import prepare_session_client_args
+
+        target_device, kwargs = prepare_session_client_args(
+            "android",
+            session,
+            cookies=cookies,
+            api_key=api_key,
+            proxy=proxy,
+            signing_server=signing_server,
+            build=build,
+            region=region,
+            device=device,
+            user_id=user_id,
+            signer=signer,
+            is_async=True,
+            client_kwargs=client_kwargs,
+        )
+        return cls(target_device, **kwargs)

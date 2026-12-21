@@ -232,46 +232,35 @@ class AndroidClient:
     @classmethod
     def from_session(
         cls,
-        sessionid: str,
+        session: Any = None,
         cookies: dict[str, str] | str | None = None,
         *,
+        api_key: str | None = None,
+        proxy: str | None = None,
+        signing_server: str | None = None,
+        build: str | None = None,
+        region: str | None = None,
         device: Device | None = None,
         user_id: str | None = None,
         signer: Any | None = None,
         **client_kwargs: Any,
     ) -> "AndroidClient":
-        """Build an authenticated client from an existing TikTok session.
+        """Build an AndroidClient from SessionBundle, dict, file path, cookies, or raw sessionid."""
+        from ..core.fleet import prepare_session_client_args
 
-        A fresh ``Device`` is minted via ``register_device`` when
-        ``device`` is not supplied, which requires a ``signer`` just like
-        the client itself.
-        """
-        if not sessionid:
-            raise ValueError("from_session requires a non-empty sessionid")
-
-        sign = signer or client_kwargs.get("signer")
-
-        if device is None:
-            from .register import register_device
-            device = register_device(signer=sign)
-
-        cookie_str: str | None = None
-        if isinstance(cookies, dict):
-            cookie_str = "; ".join(f"{k}={v}" for k, v in cookies.items() if v)
-        elif isinstance(cookies, str):
-            cookie_str = cookies.strip() or None
-
-        if cookie_str and "sessionid=" not in cookie_str:
-            cookie_str = f"sessionid={sessionid}; " + cookie_str
-        elif not cookie_str:
-            cookie_str = f"sessionid={sessionid}; sessionid_ss={sessionid}"
-
-        device.import_cookies(cookie_str)
-        if not device.session_id:
-            device.session_id = sessionid
-        if user_id:
-            device.user_id = str(user_id)
-
-        if signer is not None and "signer" not in client_kwargs:
-            client_kwargs["signer"] = signer
-        return cls(device, **client_kwargs)
+        target_device, kwargs = prepare_session_client_args(
+            "android",
+            session,
+            cookies=cookies,
+            api_key=api_key,
+            proxy=proxy,
+            signing_server=signing_server,
+            build=build,
+            region=region,
+            device=device,
+            user_id=user_id,
+            signer=signer,
+            is_async=False,
+            client_kwargs=client_kwargs,
+        )
+        return cls(target_device, **kwargs)

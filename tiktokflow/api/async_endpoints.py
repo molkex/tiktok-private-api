@@ -49,7 +49,7 @@ from .upload import (
     _parse_vod_response,
 )
 from .user import _has_user_profile, _web_profile_fallback
-from .video import _keep_mobile_detail, _public_posts_web, _public_video_detail
+from .video import _keep_mobile_detail, _normalize_posts_page, _public_posts_web, _public_video_detail
 
 
 def _read_file_bytes(path: str | Path) -> bytes:
@@ -652,6 +652,56 @@ class AsyncVideoAPI:
                 break
             cursor = next_cursor
 
+    async def iter_public_posts(
+        self,
+        username: str = "",
+        *,
+        sec_user_id: str = "",
+        count: int = 10,
+        limit: int | None = None,
+        max_pages: int = 10,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Iterate across public posts for ``username`` or ``sec_user_id``."""
+        if not username and not sec_user_id:
+            raise ValueError("expected a TikTok handle or sec_user_id")
+
+        is_auth = getattr(getattr(self._t, "device", None), "is_authenticated", False) is True
+        if is_auth and sec_user_id:
+            yielded = 0
+            async for item in self.iter_my_posts(
+                sec_user_id=sec_user_id,
+                count=count,
+                limit=limit,
+                max_pages=max_pages,
+            ):
+                yield item
+                yielded += 1
+            if yielded:
+                return
+
+        cursor = 0
+        yielded = 0
+        for page_idx in range(max(0, int(max_pages))):
+            page = await self.public_posts(
+                username,
+                sec_user_id=sec_user_id,
+                count=count,
+                max_cursor=cursor,
+            )
+            items, next_cursor, has_more = _normalize_posts_page(page or {})
+            if not items:
+                break
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            if not sec_user_id and page_idx == 0 and (not has_more or next_cursor is None):
+                break
+            if not has_more or next_cursor is None or next_cursor == cursor:
+                break
+            cursor = next_cursor
+
     async def transcript(self, aweme_id: str, *, lang: str = "") -> dict[str, Any]:
         """Fetch video detail, download best WebVTT caption track, and parse cues."""
         detail = await self.detail(aweme_id)
@@ -1010,11 +1060,33 @@ class AsyncSearchAPI:
     async def videos(
         self, keyword: str, *, offset: int = 0, count: int = 10,
         sort_type: int = 0, publish_time: int = 0,
+        web_fallback: bool = True,
     ) -> dict[str, Any]:
-        return await self._search_get("/aweme/v1/search/item/", params={
-            "keyword": keyword, "offset": offset, "count": count,
-            "sort_type": sort_type, "publish_time": publish_time,
-        })
+        try:
+            result = await self._search_get("/aweme/v1/search/item/", params={
+                "keyword": keyword, "offset": offset, "count": count,
+                "sort_type": sort_type, "publish_time": publish_time,
+            }) or {}
+        except (AuthError, InvalidRequest, ServerError):
+            if not web_fallback:
+                raise
+            result = {"_empty": True}
+
+        if web_fallback and not (result.get("aweme_list") or result.get("data")):
+            from urllib.parse import urlencode
+            from ..web.scraper import _get_json
+
+            qs = urlencode({
+                "aid": "1988",
+                "keyword": keyword,
+                "offset": offset,
+                "count": count,
+            })
+            web = await asyncio.to_thread(_get_json, f"https://www.tiktok.com/api/search/item/full/?{qs}")
+            if isinstance(web, dict) and (web.get("item_list") or web.get("data")):
+                web["_source"] = "web_api"
+                return web
+        return result
 
     async def suggestions(self, keyword: str, *, count: int = 10) -> dict[str, Any]:
         return await self._search_get("/aweme/v1/search/sug/", params={
@@ -1027,10 +1099,53 @@ class AsyncSearchAPI:
         except (InvalidRequest, ServerError):
             return await self._t.get(f"{USDS_BASE}/aweme/v2/category/list/")
 
-    async def hashtag_search(self, keyword: str, *, offset: int = 0, count: int = 10) -> dict[str, Any]:
-        return await self._search_get("/aweme/v1/challenge/search/", params={
-            "keyword": keyword, "offset": offset, "count": count,
-        })
+    async def hashtag_search(
+        self, keyword: str, *, offset: int = 0, count: int = 10,
+        web_fallback: bool = True,
+    ) -> dict[str, Any]:
+        try:
+            result = await self._search_get("/aweme/v1/challenge/search/", params={
+                "keyword": keyword, "offset": offset, "count": count,
+            }) or {}
+        except (AuthError, InvalidRequest, ServerError):
+            if not web_fallback:
+                raise
+            result = {"_empty": True}
+
+        if web_fallback and not (result.get("challenge_list") or result.get("data")):
+            from ..web.scraper import _extract_universal, _get_page
+
+            tag = keyword.lstrip("#").strip()
+            if tag:
+                html = await asyncio.to_thread(_get_page, f"https://www.tiktok.com/tag/{tag}")
+                if html:
+                    scope = _extract_universal(html)
+                    cd = scope.get("webapp.challenge-detail") or {}
+                    info = cd.get("challengeInfo") or cd
+                    challenge = info.get("challenge") if isinstance(info, dict) else None
+                    stats = info.get("stats") if isinstance(info, dict) else {}
+                    if isinstance(challenge, dict) and (challenge.get("id") or challenge.get("title")):
+                        return {
+                            "challenge_list": [{
+                                "challenge_info": {
+                                    "cid": str(challenge.get("id", "")),
+                                    "cha_name": challenge.get("title", tag),
+                                    "desc": challenge.get("desc", ""),
+                                    "user_count": (stats or {}).get("videoCount", 0),
+                                    "view_count": (stats or {}).get("viewCount", 0),
+                                },
+                            }],
+                            "_source": "web_scraping",
+                        }
+        return result
+
+    async def hashtags(
+        self, keyword: str, *, offset: int = 0, count: int = 10,
+        web_fallback: bool = True,
+    ) -> dict[str, Any]:
+        return await self.hashtag_search(
+            keyword, offset=offset, count=count, web_fallback=web_fallback,
+        )
 
     async def hashtag_detail(self, challenge_id: str = "", challenge_name: str = "") -> dict[str, Any]:
         params: dict[str, Any] = {}

@@ -201,11 +201,40 @@ class AsyncIOSClient:
         return cls(IOSDevice.load(path), **kwargs)
 
     @classmethod
-    def from_session(cls, session: Any, *, build: str | None = None, **kwargs) -> "AsyncIOSClient":
-        from ..core.session import SessionBundle
+    def from_session(
+        cls,
+        session: Any = None,
+        cookies: dict[str, str] | str | None = None,
+        *,
+        api_key: str | None = None,
+        proxy: str | None = None,
+        signing_server: str | None = None,
+        build: str | None = None,
+        region: str | None = None,
+        device: IOSDevice | None = None,
+        user_id: str | None = None,
+        signer: Any | None = None,
+        **kwargs: Any,
+    ) -> "AsyncIOSClient":
+        """Build an AsyncIOSClient from SessionBundle, dict, file path, cookies, or raw sessionid."""
+        from ..core.fleet import prepare_session_client_args
 
-        device = SessionBundle.from_any(session).to_device("ios", build=build)
-        return cls(device, **kwargs)
+        target_device, resolved_kwargs = prepare_session_client_args(
+            "ios",
+            session,
+            cookies=cookies,
+            api_key=api_key,
+            proxy=proxy,
+            signing_server=signing_server,
+            build=build,
+            region=region,
+            device=device,
+            user_id=user_id,
+            signer=signer,
+            is_async=True,
+            client_kwargs=kwargs,
+        )
+        return cls(target_device, **resolved_kwargs)
 
     @classmethod
     def from_session_env(cls, path: str = "~/.secrets.env", **kwargs) -> "AsyncIOSClient":

@@ -3,6 +3,19 @@ from __future__ import annotations
 
 from .audit import AuditIssue, audit_device, audit_web_headers
 from .capabilities import CapabilityMatrix, ExecutionMode, PlatformKind
+from .fleet import (
+    AccountStore,
+    AsyncAccountFleet,
+    FleetAccountHealth,
+    JsonAccountStore,
+    MemoryAccountStore,
+    PostgresAccountStore,
+    RedisAccountStore,
+    bundle_from_device,
+    bundle_to_dict,
+    resolve_client_signer,
+    resolve_session_input,
+)
 from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy, match_carrier_from_isp
 from .mailbox import InboxKitten, MailTm, Mailbox
 from .oracle import AsyncHybridOracleClient, CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
@@ -35,24 +48,31 @@ from .telemetry import (
 )
 
 __all__ = [
+    "AccountStore",
+    "AsyncAccountFleet",
     "AsyncHybridOracleClient",
     "AuditIssue",
     "CONFIRM_TOKEN",
     "CapabilityMatrix",
     "DomainSelection",
     "ExecutionMode",
+    "FleetAccountHealth",
     "GeoProbeResult",
     "HardwareInfo",
     "HardwareProfile",
     "HybridOracleClient",
     "IDC_BASE_URLS",
     "IDC_DOMAIN_SELECTION",
+    "JsonAccountStore",
     "MSSDKState",
+    "MemoryAccountStore",
     "NetworkProfile",
     "OracleJobResult",
     "PlatformKind",
+    "PostgresAccountStore",
     "QuotaStatus",
     "REGION_TABLE",
+    "RedisAccountStore",
     "RegionProfile",
     "SessionBundle",
     "SessionRecord",
@@ -60,6 +80,8 @@ __all__ = [
     "apply_hardware_to_device",
     "audit_device",
     "audit_web_headers",
+    "bundle_from_device",
+    "bundle_to_dict",
     "clear_geo_cache",
     "detect_connected_android",
     "detect_connected_device",
@@ -68,7 +90,9 @@ __all__ = [
     "live_utc_offset_seconds",
     "match_carrier_from_isp",
     "merge_raw_cookies",
+    "resolve_client_signer",
     "resolve_domain_selection",
     "resolve_idc_base_url",
     "resolve_region",
+    "resolve_session_input",
 ]

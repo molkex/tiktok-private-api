@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana or Telegram Stars).
 
-Last updated: 2026-12-21 (`v0.7.0`).
+Last updated: 2026-12-21 (`v0.8.0`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -49,8 +49,8 @@ Access levels:
 |---|---|---|---|
 | **feed** | ✅ `for_you`, `iter_for_you` (sync & async auto-pagination) | ✅ `following`, `friends` | — |
 | **user** | ✅ `profile_other` (`username`, `sec_user_id`, and `user_id` with automatic web/share fallback), `by_id`, `resolve_username`, `info`, `followers` / `following`, `iter_followers` / `iter_following` (`aid=1988` `web_api` fallbacks) | ✅ `block`, `unblock` | ✅ `profile_self`, `settings`, edits (`nickname`, `signature`, `avatar`, `privacy`, `dm_privacy`, `link_social`) — server throttles rapid edits |
-| **video** | ✅ `detail`, `multi_detail`, `stats`, `related`, `public_posts` (`creator_embed` / authenticated `my_posts`), `transcript` (WebVTT parser + `subtitleInfos` fallback), `download` | 🔴 `collect` (returns ok, does not persist) | ✅ `my_posts`, `iter_my_posts`, `favorites`, `liked`, `watch_history`, `collections`, `insights`, `delete`, `pin`, `unpin` |
-| **search** | ✅ `suggestions` (USDS fallback), `hot_list` (USDS fallback), `users` | 🟡 `general`, `videos`, `music`, `hashtags` (often empty without login) | ✅ `search_history` |
+| **video** | ✅ `detail`, `multi_detail`, `stats`, `related`, `public_posts`, `iter_public_posts` (`creator_embed` / authenticated `my_posts`), `transcript` (WebVTT parser + `subtitleInfos` fallback), `download` | 🔴 `collect` (returns ok, does not persist) | ✅ `my_posts`, `iter_my_posts`, `favorites`, `liked`, `watch_history`, `collections`, `insights`, `delete`, `pin`, `unpin` |
+| **search** | ✅ `suggestions` (USDS fallback), `hot_list` (USDS fallback), `users`, `videos` / `hashtags` (`web_fallback=True`) | 🟡 `general`, `videos`, `music`, `hashtags` (often empty without login; `videos`/`hashtags` fall back to Web) | ✅ `search_history` |
 | **music** | ✅ `detail`, `videos`, `search`, `hot` (USDS), `recommended` (`/aweme/v1/music/choices/`) | — | ✅ `collect`, `collection`, `user_collected` |
 | **comment** | ✅ `list`, `iter_list`, `replies` (`aid=1988` `web_api` fallbacks) | 🔴 `publish`, `digg` (pure HTTP drops; use `HybridOracleClient`) | ✅ `delete`, `pin`, `unpin` |
 | **social** | ✅ `digg_list` | 🔴 `follow`, `like`, `repost`, `dislike`<br>✅ `unfollow`, `unlike`, `unrepost`, `block`, `remove_follower` (removals persist) | ✅ `friend_list`, `recommend_users` |
@@ -143,6 +143,7 @@ live-verified on a real Android Pixel 4 device).
 | 13 API modules | ✅ same for both (incl. `effect`, `/webcast/*` `live`, `transcript`/`download`/`iter_*`, `validate_video_file`) | ✅ same for both |
 | engagement writes | ✅ `HybridOracleClient` / `AsyncHybridOracleClient` (live-verified) | 🟡 reads/enrollment live; UI oracle Android-only |
 | CLI & MCP | ✅ `tiktokflow` (`user`, `video`, `search`, `feed`, `user-posts`, `comments`, `transcript`, `trending`, `music`, `hashtag`, `quota`, `doctor`) & `tiktokflow-mcp` (11 tools, `[mcp]`) | ✅ same (`--platform ios`) |
+| Web & Fleet | ✅ `WebClient` / `AsyncWebClient` (full read, media, and iterator parity); OS-agnostic `AccountStore` (`Memory` / `Json` / `Redis` / `Postgres`), `AsyncAccountFleet`, and unified `from_session()` across all 4 mobile clients | ✅ same |
 | select | `TikTokAPI(platform="android")` (default) | `TikTokAPI(platform="ios")` |
 
 ## Plans, Quotas & Reliability
@@ -160,7 +161,7 @@ Roughly in order. No committed dates.
 2. ~~**Registration flow**~~ — shipped 2026-12-12: `register_email_account()` with pluggable mailboxes and a local bdturing slide solver. Remaining: residential-proxy adapter and a live success-rate measurement; still not a substitute for a real device at volume.
 3. **DM parity** — re-verify every DM method against live traffic, mark unverified ones honestly.
 4. **iOS parity** — `register_device` v4, `IOSDevice`, `AsyncIOSClient`, and full 13-module parity shipped; remaining gap is `HybridOracleClient` UI bridge (currently Android-only).
-5. ~~**Per-key usage & quota visibility**~~ — shipped in `v0.6.0`/`v0.6.1`/`v0.7.0`: `/usage` and `/upgrade` in `@tiktok_private_api_bot`, `GET /v1/auth/check`, `X-Quota-*` headers, `QuotaExceededError`, `tiktokflow quota`, `tiktokflow doctor`, plus `v0.7.0` `AsyncUploadAPI` VOD/ImageX rewrite, `DirectPostAPI`, `validate_video_file`, `video.transcript()`, `video.download()`, `iter_*` pagination, and `transcript`/`trending`/`music`/`hashtag` CLI & MCP tools.
+5. ~~**Per-key usage & quota visibility**~~ — shipped in `v0.6.0`–`v0.8.0`: `/usage` and `/upgrade` in `@tiktok_private_api_bot`, `GET /v1/auth/check`, `X-Quota-*` headers, `QuotaExceededError`, `tiktokflow quota`, `tiktokflow doctor`, `v0.7.0` `AsyncUploadAPI` VOD/ImageX rewrite, `DirectPostAPI`, `validate_video_file`, `transcript()`, `download()`, `iter_*` pagination, expanded CLI/MCP tools, plus `v0.8.0` `AsyncWebClient`, full `WebClient` read parity, `iter_public_posts`, anonymous `search` web fallback, `AccountStore` / `AsyncAccountFleet`, and unified `from_session()`.
 6. **Rust signing module (server-side)** — faster, harder to extract. Opt-in on the service, no client change.
 7. **Public release-guard tooling** — the fail-closed guard that keeps private code out of the public SDK is open-sourceable as a standalone tool.
 

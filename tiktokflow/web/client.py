@@ -6,16 +6,28 @@ import json as _json
 import logging
 import re
 from http.cookies import SimpleCookie
-from typing import Any
+from pathlib import Path
+from typing import Any, Iterator
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from .scraper import _extract_universal, _web_item_to_aweme, creator_posts_web
+from .scraper import (
+    _extract_universal,
+    _web_item_to_aweme,
+    comment_replies_web,
+    comments_web,
+    creator_posts_web,
+    music_detail_web,
+    user_followers_web,
+    user_following_web,
+    user_posts_web,
+)
 from .signer import WebSignature, WebSigner
 from ..core import geo as _geo
 from ..core.audit import AuditIssue, audit_web_headers
+from ..core.media import extract_caption_tracks, extract_video_download_url, parse_webvtt
 from ..core.region import RegionProfile, resolve_region
 from ..core.session import SessionBundle, merge_raw_cookies
-from ..errors import InvalidRequest
+from ..errors import InvalidRequest, ServerError
 from ..profiles.web import WebDeviceContext, WebProfile, build_web_device, get_web_profile
 
 _logger = logging.getLogger(__name__)
@@ -532,6 +544,249 @@ class WebClient:
             "aweme_list": [_web_item_to_aweme(it)["aweme_detail"] for it in item_list],
             "_source": "web_scraping",
         }
+
+    def comments(
+        self,
+        aweme_id: str,
+        *,
+        cursor: int = 0,
+        count: int = 20,
+    ) -> dict[str, Any] | None:
+        """Fetch comments for a video via TikTok web API using client proxy."""
+        return comments_web(
+            aweme_id,
+            cursor=cursor,
+            count=count,
+            proxy=self._next_proxy(),
+        )
+
+    def comment_replies(
+        self,
+        aweme_id: str,
+        comment_id: str,
+        *,
+        cursor: int = 0,
+        count: int = 20,
+    ) -> dict[str, Any] | None:
+        """Fetch replies to a comment via TikTok web API using client proxy."""
+        return comment_replies_web(
+            aweme_id,
+            comment_id,
+            cursor=cursor,
+            count=count,
+            proxy=self._next_proxy(),
+        )
+
+    def followers(
+        self,
+        sec_uid: str,
+        *,
+        count: int = 30,
+        min_cursor: int = 0,
+    ) -> dict[str, Any] | None:
+        """Fetch followers via TikTok web API using client proxy."""
+        return user_followers_web(
+            sec_uid,
+            min_cursor=min_cursor,
+            max_cursor=min_cursor,
+            count=count,
+            proxy=self._next_proxy(),
+        )
+
+    def following(
+        self,
+        sec_uid: str,
+        *,
+        count: int = 30,
+        min_cursor: int = 0,
+    ) -> dict[str, Any] | None:
+        """Fetch following list via TikTok web API using client proxy."""
+        return user_following_web(
+            sec_uid,
+            min_cursor=min_cursor,
+            max_cursor=min_cursor,
+            count=count,
+            proxy=self._next_proxy(),
+        )
+
+    def search_videos(
+        self,
+        keyword: str,
+        *,
+        count: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Search TikTok videos via web search endpoint."""
+        return self._request_json(
+            "GET",
+            "https://www.tiktok.com/api/search/item/full/",
+            params={
+                "aid": "1988",
+                "keyword": keyword,
+                "offset": offset,
+                "count": count,
+            },
+            headers=self._engagement_headers("https://www.tiktok.com/search"),
+            sign=True,
+        )
+
+    def hashtag_info(self, hashtag: str) -> dict[str, Any] | None:
+        """Fetch public hashtag/challenge metadata from tiktok.com/tag/<name>."""
+        tag = hashtag.lstrip("#").strip()
+        if not tag:
+            return None
+        html = self.fetch_page(f"https://www.tiktok.com/tag/{tag}")
+        if not html:
+            return None
+        scope = self.extract_universal_data(html)
+        cd = scope.get("webapp.challenge-detail") or {}
+        info = cd.get("challengeInfo") or cd
+        challenge = info.get("challenge") if isinstance(info, dict) else None
+        stats = info.get("stats") if isinstance(info, dict) else {}
+        if not isinstance(challenge, dict) or not (challenge.get("id") or challenge.get("title")):
+            return None
+        return {
+            "ch_info": {
+                "cid": str(challenge.get("id", "")),
+                "cha_name": challenge.get("title", tag),
+                "desc": challenge.get("desc", ""),
+                "user_count": (stats or {}).get("videoCount", 0),
+                "view_count": (stats or {}).get("viewCount", 0),
+            },
+            "_source": "web_scraping",
+        }
+
+    def music_info(self, music_id: str) -> dict[str, Any] | None:
+        """Fetch public music detail from tiktok.com/music/-<id>."""
+        info = music_detail_web(music_id, proxy=self._next_proxy())
+        if not info:
+            return None
+        return {"music_info": info, "_source": "web_scraping"}
+
+    def transcript(self, aweme_id: str, *, lang: str = "") -> dict[str, Any]:
+        """Fetch and parse WebVTT subtitles/transcript for a video."""
+        detail = self.video_detail(aweme_id) or {}
+        tracks = extract_caption_tracks(detail)
+        usable = [t for t in tracks if t.get("url")]
+        selected = None
+        if usable:
+            if lang:
+                want = lang.strip().lower()
+                for t in usable:
+                    if (t.get("language") or "").lower() == want:
+                        selected = t
+                        break
+                if selected is None:
+                    prefix = want.split("-", 1)[0]
+                    for t in usable:
+                        if (t.get("language") or "").lower().split("-", 1)[0] == prefix:
+                            selected = t
+                            break
+            if selected is None:
+                selected = usable[0]
+        if selected is None:
+            return {
+                "aweme_id": aweme_id,
+                "language": lang,
+                "format": "",
+                "cues": [],
+                "text": "",
+                "tracks": tracks,
+            }
+        status, _hdrs, raw_text = self._send_raw("GET", selected["url"])
+        cues = parse_webvtt(raw_text) if status == 200 and raw_text else []
+        return {
+            "aweme_id": aweme_id,
+            "language": selected.get("language") or lang,
+            "format": selected.get("format") or "webvtt",
+            "cues": cues,
+            "text": " ".join(c["text"] for c in cues if c.get("text")),
+            "tracks": tracks,
+        }
+
+    def download_video(self, aweme_id: str, dest: str | Path | None = None) -> bytes | Path:
+        """Download video media bytes (or save to `dest`) from `video_detail(aweme_id)`."""
+        detail = self.video_detail(aweme_id) or {}
+        url = extract_video_download_url(detail)
+        if not url:
+            raise InvalidRequest(f"No playable/downloadable video URL found for aweme_id={aweme_id}")
+
+        proxy = self._next_proxy()
+        req_headers = self.headers()
+        req_headers["Referer"] = f"https://www.tiktok.com/@_/video/{aweme_id}"
+        try:
+            from curl_cffi import requests as cr
+
+            kw: dict[str, Any] = {
+                "headers": req_headers,
+                "impersonate": self.profile.impersonate,
+                "timeout": self.timeout,
+                "allow_redirects": True,
+            }
+            if proxy:
+                kw["proxies"] = {"http": proxy, "https": proxy}
+            resp = cr.get(url, **kw)
+            status = resp.status_code
+            content = resp.content
+        except ImportError:
+            import httpx
+
+            with httpx.Client(timeout=self.timeout, follow_redirects=True, proxy=proxy) as c:
+                resp = c.get(url, headers=req_headers)
+            status = resp.status_code
+            content = resp.content
+
+        if status != 200 or not content:
+            raise ServerError(f"Failed to download video media for aweme_id={aweme_id}")
+        payload = bytes(content)
+        if dest is not None:
+            out_path = Path(dest)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(payload)
+            return out_path
+        return payload
+
+    def iter_user_posts(
+        self,
+        username: str,
+        *,
+        count: int = 20,
+        limit: int | None = None,
+        max_pages: int = 5,
+    ) -> Iterator[dict[str, Any]]:
+        """Iterate across public posts for `username` via web API pagination."""
+        handle = username.lstrip("@").strip()
+        profile = self.user_profile(handle) or {}
+        sec_uid = ((profile.get("user") or {}).get("sec_uid") or "").strip()
+        yielded = 0
+        if not sec_uid:
+            res = self.user_posts(handle) or {}
+            for item in res.get("aweme_list") or []:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            return
+
+        cursor = 0
+        for _ in range(max_pages):
+            page = user_posts_web(sec_uid, cursor=cursor, count=count, proxy=self._next_proxy()) or {}
+            raw_items = page.get("aweme_list") or []
+            if not raw_items and isinstance(page.get("itemList"), list):
+                raw_items = [_web_item_to_aweme(it)["aweme_detail"] for it in page["itemList"] if isinstance(it, dict)]
+            if not raw_items:
+                break
+            for item in raw_items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            has_more = bool(page.get("hasMore") if "hasMore" in page else page.get("has_more"))
+            next_cursor_raw = page.get("cursor") if "cursor" in page else page.get("max_cursor")
+            next_cursor = int(next_cursor_raw) if next_cursor_raw is not None else None
+            if not has_more or next_cursor is None or next_cursor == cursor:
+                break
+            cursor = next_cursor
 
     def close(self) -> None:
         if self.web_signer is not None and hasattr(self.web_signer, "close"):
