@@ -227,6 +227,145 @@ def fetch_quota(
         return out
 
 
+def run_doctor(
+    *,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+    skip_live: bool = False,
+) -> dict[str, Any]:
+    """Run end-to-end API key, signing quota, and optional live read diagnostics."""
+    key, server = _resolve_auth(api_key, signing_server)
+    checks: dict[str, Any] = {}
+    hints: list[str] = []
+
+    if not key:
+        checks["api_key"] = {"ok": False, "error": "missing"}
+        hints.append(
+            "Set TIKTOKFLOW_API_KEY or pass --api-key. Get a free key via @tiktok_private_api_bot (/key)."
+        )
+        return {
+            "ok": False,
+            "server": server,
+            "platform": platform,
+            "checks": checks,
+            "hints": hints,
+            "_exit_code": 2,
+        }
+
+    checks["api_key"] = {"ok": True, "prefix": key[:8] + "..." if len(key) > 8 else "***"}
+    auth_ok = False
+    exit_code = 0
+    try:
+        with RemoteSigner(server, key) as signer:
+            auth_data = signer.check_auth()
+            quota_info = dict(auth_data) if isinstance(auth_data, dict) else {}
+            if signer.last_quota is not None:
+                for k, v in signer.last_quota.to_dict().items():
+                    quota_info.setdefault(k, v)
+        checks["auth"] = {
+            "ok": True,
+            "plan": quota_info.get("plan", ""),
+            "limit": quota_info.get("limit"),
+            "remaining": quota_info.get("remaining"),
+            "reset_at": quota_info.get("reset_at", ""),
+        }
+        auth_ok = True
+    except QuotaExceededError as exc:
+        checks["auth"] = {
+            "ok": False,
+            "error": "QuotaExceededError",
+            "plan": exc.plan,
+            "limit": exc.limit,
+            "remaining": exc.remaining,
+            "reset_at": exc.reset_at,
+            "upgrade_url": exc.upgrade_url,
+        }
+        hints.append(f"Monthly quota exhausted on plan {exc.plan or 'free'}. Upgrade via /upgrade in @tiktok_private_api_bot.")
+        exit_code = 2
+    except AuthError as exc:
+        checks["auth"] = {"ok": False, "error": "AuthError", "message": str(exc)}
+        hints.append("API key is invalid or revoked. Generate a fresh key with /key in @tiktok_private_api_bot.")
+        exit_code = 2
+    except Exception as exc:
+        checks["auth"] = {"ok": False, "error": type(exc).__name__, "message": str(exc)}
+        hints.append(f"Could not reach signing server {server}. Check network/DNS or TIKTOKFLOW_SIGNING_SERVER.")
+        exit_code = 1
+
+    if skip_live or not auth_ok:
+        if skip_live and auth_ok:
+            checks["feed"] = {"skipped": True}
+            checks["profile"] = {"skipped": True}
+        return {
+            "ok": auth_ok,
+            "server": server,
+            "platform": platform,
+            "checks": checks,
+            "hints": hints,
+            "_exit_code": exit_code,
+        }
+
+    live_ok = True
+    try:
+        with _open_client(
+            api_key=key,
+            signing_server=server,
+            platform=platform,
+            proxy=proxy,
+            region=region,
+        ) as client:
+            if platform == "web":
+                checks["feed"] = {"skipped": True, "reason": "web platform has no mobile feed"}
+            else:
+                try:
+                    feed_res = client.feed.for_you(count=1)
+                    items = (feed_res or {}).get("aweme_list") or []
+                    has_feed = bool(items)
+                    checks["feed"] = {"ok": has_feed, "count": len(items)}
+                    if not has_feed:
+                        live_ok = False
+                        hints.append("feed.for_you(count=1) returned 0 items. Try passing --proxy or --region US.")
+                except Exception as exc:
+                    live_ok = False
+                    checks["feed"] = {"ok": False, "error": type(exc).__name__, "message": str(exc)}
+                    hints.append("feed.for_you(count=1) failed. Check proxy connectivity or try --region US.")
+
+            try:
+                if platform == "web":
+                    prof_res = client.user_profile("tiktok") or {}
+                else:
+                    prof_res = client.user.profile_other(username="tiktok")
+                user_obj = (prof_res or {}).get("user") or {}
+                has_prof = bool(user_obj.get("uid") or user_obj.get("unique_id"))
+                checks["profile"] = {
+                    "ok": has_prof,
+                    "unique_id": user_obj.get("unique_id", ""),
+                    "source": (prof_res or {}).get("_source", "mobile"),
+                }
+                if not has_prof:
+                    live_ok = False
+                    hints.append("user.profile_other(username='tiktok') returned empty data. Check proxy/network access to tiktok.com.")
+            except Exception as exc:
+                live_ok = False
+                checks["profile"] = {"ok": False, "error": type(exc).__name__, "message": str(exc)}
+                hints.append("user.profile_other(username='tiktok') failed. Check proxy/network access to tiktok.com.")
+    except Exception as exc:
+        live_ok = False
+        checks["client"] = {"ok": False, "error": type(exc).__name__, "message": str(exc)}
+        hints.append("Client initialization failed. Check --proxy URL and --region code.")
+
+    return {
+        "ok": auth_ok and live_ok,
+        "server": server,
+        "platform": platform,
+        "checks": checks,
+        "hints": hints,
+        "_exit_code": 0 if (auth_ok and live_ok) else 1,
+    }
+
+
 def _build_parser() -> argparse.ArgumentParser:
     def _add_common_flags(p: argparse.ArgumentParser, *, use_suppress: bool) -> None:
         d = argparse.SUPPRESS if use_suppress else ""
@@ -280,6 +419,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_comments.add_argument("--count", type=int, default=20, help="Number of comments")
 
     sub.add_parser("quota", parents=[common_sub], help="Check API key plan and remaining quota")
+
+    p_doctor = sub.add_parser("doctor", parents=[common_sub], help="Diagnose API key, quota, proxy, and live reads")
+    p_doctor.add_argument("--skip-live", action="store_true", help="Check API key/quota only without live TikTok requests")
     return parser
 
 
@@ -376,6 +518,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 api_key=args.api_key,
                 signing_server=args.signing_server,
             )
+        elif args.command == "doctor":
+            diag = run_doctor(
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+                skip_live=args.skip_live,
+            )
+            exit_code = int(diag.pop("_exit_code", 0 if diag.get("ok") else 1))
+            print(json.dumps(diag, indent=2, ensure_ascii=False, default=str))
+            return exit_code
         else:
             raise InvalidRequest(f"Unknown command: {args.command}")
         print(json.dumps(result, indent=2, ensure_ascii=False, default=str))

@@ -250,6 +250,75 @@ class TestCLIAndMCP(unittest.TestCase):
         self.assertEqual(err_json["error"], "QuotaExceededError")
         self.assertEqual(err_json["plan"], "free")
 
+    def test_cli_doctor_missing_skip_live_errors_and_live_checks(self) -> None:
+        # 1. Missing key -> exit 2 with bot hint
+        buf = io.StringIO()
+        with patch.dict("os.environ", {"TIKTOKFLOW_API_KEY": ""}, clear=False), patch("sys.stdout", buf):
+            rc = cli_main(["doctor"])
+        self.assertEqual(rc, 2)
+        res = json.loads(buf.getvalue())
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["checks"]["api_key"]["ok"])
+        self.assertIn("@tiktok_private_api_bot", res["hints"][0])
+
+        # 2. --skip-live with valid auth -> exit 0
+        mock_signer = MagicMock()
+        mock_signer.__enter__.return_value = mock_signer
+        mock_signer.__exit__.return_value = None
+        mock_signer.check_auth.return_value = {"ok": True, "plan": "pro", "limit": 500000, "remaining": 499000}
+        mock_signer.last_quota = QuotaStatus(plan="pro", limit=500000, remaining=499000, reset_at="2027-01-01")
+        buf = io.StringIO()
+        with patch("tiktokflow.cli.RemoteSigner", return_value=mock_signer), patch("sys.stdout", buf):
+            rc = cli_main(["--api-key", "sk_valid_1234", "doctor", "--skip-live"])
+        self.assertEqual(rc, 0)
+        res2 = json.loads(buf.getvalue())
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["checks"]["auth"]["plan"], "pro")
+        self.assertTrue(res2["checks"]["feed"]["skipped"])
+
+        # 3. 402 QuotaExceededError -> exit 2 with upgrade hint
+        mock_signer.check_auth.side_effect = QuotaExceededError(
+            "exhausted", plan="free", limit=2500, remaining=0, upgrade_url="https://t.me/bot",
+        )
+        buf = io.StringIO()
+        with patch("tiktokflow.cli.RemoteSigner", return_value=mock_signer), patch("sys.stdout", buf):
+            rc = cli_main(["--api-key", "sk_valid_1234", "doctor"])
+        self.assertEqual(rc, 2)
+        res3 = json.loads(buf.getvalue())
+        self.assertFalse(res3["ok"])
+        self.assertEqual(res3["checks"]["auth"]["error"], "QuotaExceededError")
+        self.assertIn("/upgrade", res3["hints"][0])
+
+        # 4. Live checks pass -> exit 0; feed empty -> exit 1 with proxy hint
+        mock_signer.check_auth.side_effect = None
+        mock_client = MagicMock()
+        mock_client.__enter__.return_value = mock_client
+        mock_client.__exit__.return_value = None
+        mock_client.feed.for_you.return_value = {"aweme_list": [{"aweme_id": "1"}]}
+        mock_client.user.profile_other.return_value = {"user": {"uid": "107955", "unique_id": "tiktok"}}
+        buf = io.StringIO()
+        with patch("tiktokflow.cli.RemoteSigner", return_value=mock_signer), \
+                patch("tiktokflow.cli.TikTokAPI", return_value=mock_client), \
+                patch("sys.stdout", buf):
+            rc = cli_main(["--api-key", "sk_valid_1234", "doctor"])
+        self.assertEqual(rc, 0)
+        res4 = json.loads(buf.getvalue())
+        self.assertTrue(res4["ok"])
+        self.assertEqual(res4["checks"]["feed"]["count"], 1)
+        self.assertEqual(res4["checks"]["profile"]["unique_id"], "tiktok")
+
+        mock_client.feed.for_you.return_value = {"aweme_list": []}
+        buf = io.StringIO()
+        with patch("tiktokflow.cli.RemoteSigner", return_value=mock_signer), \
+                patch("tiktokflow.cli.TikTokAPI", return_value=mock_client), \
+                patch("sys.stdout", buf):
+            rc = cli_main(["--api-key", "sk_valid_1234", "doctor"])
+        self.assertEqual(rc, 1)
+        res5 = json.loads(buf.getvalue())
+        self.assertFalse(res5["ok"])
+        self.assertFalse(res5["checks"]["feed"]["ok"])
+        self.assertTrue(res5["hints"])
+
     def test_mcp_tools_and_server_registration(self) -> None:
         with patch("tiktokflow.mcp_server.fetch_user", return_value={"user": {"unique_id": "tiktok"}}), \
                 patch("tiktokflow.mcp_server.fetch_video", return_value={"aweme_detail": {"aweme_id": "1"}}), \

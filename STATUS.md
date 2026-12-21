@@ -3,9 +3,9 @@
 This SDK is early. Reads work well, logins work, writes are a problem.
 This page is the honest truth about every endpoint and about what we need help with.
 
-**Access:** a free API key, no payment — message [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) and send `/key` (one active key per user). Reads work with the trial key on first run; a key lifts the limits.
+**Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana or Telegram Stars).
 
-Last updated: 2026-12-13 (`v0.5.0`).
+Last updated: 2026-12-21 (`v0.6.1`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -48,8 +48,8 @@ Access levels:
 | Module | ZD (read) | LI (read + write) | OWN (your account / content) |
 |---|---|---|---|
 | **feed** | ✅ `for_you` | ✅ `following`, `friends` | — |
-| **user** | ✅ `profile_other`, `by_id`, `resolve_username`, `info`, `followers` / `following` (`aid=1988` `web_api` fallbacks) | ✅ `block`, `unblock` | ✅ `profile_self`, `settings`, edits (`nickname`, `signature`, `avatar`, `privacy`, `dm_privacy`, `link_social`) — server throttles rapid edits |
-| **video** | ✅ `detail`, `multi_detail`, `stats`, `related` | 🔴 `collect` (returns ok, does not persist) | ✅ `my_posts`, `favorites`, `liked`, `watch_history`, `collections`, `insights`, `delete`, `pin`, `unpin` |
+| **user** | ✅ `profile_other` (`username`, `sec_user_id`, and `user_id` with automatic web/share fallback), `by_id`, `resolve_username`, `info`, `followers` / `following` (`aid=1988` `web_api` fallbacks) | ✅ `block`, `unblock` | ✅ `profile_self`, `settings`, edits (`nickname`, `signature`, `avatar`, `privacy`, `dm_privacy`, `link_social`) — server throttles rapid edits |
+| **video** | ✅ `detail`, `multi_detail`, `stats`, `related`, `public_posts` (`creator_embed` / authenticated `my_posts`) | 🔴 `collect` (returns ok, does not persist) | ✅ `my_posts`, `favorites`, `liked`, `watch_history`, `collections`, `insights`, `delete`, `pin`, `unpin` |
 | **search** | ✅ `suggestions` (USDS fallback), `hot_list` (USDS fallback), `users` | 🟡 `general`, `videos`, `music`, `hashtags` (often empty without login) | ✅ `search_history` |
 | **music** | ✅ `detail`, `videos`, `search`, `hot` (USDS), `recommended` (`/aweme/v1/music/choices/`) | — | ✅ `collect`, `collection`, `user_collected` |
 | **comment** | ✅ `list`, `replies` (`aid=1988` `web_api` fallbacks) | 🔴 `publish`, `digg` (pure HTTP drops; use `HybridOracleClient`) | ✅ `delete`, `pin`, `unpin` |
@@ -130,7 +130,7 @@ For guaranteed engagement persist (`follow`/`unfollow`/`like`/`unlike`/`comment`
 pass `oracle="http://127.0.0.1:8920"` (`HybridOracleClient` / `AsyncHybridOracleClient`,
 live-verified on a real Android Pixel 4 device).
 
-## Platforms
+## Platforms & DX
 
 | | Android | iOS |
 |---|---|---|
@@ -138,14 +138,15 @@ live-verified on a real Android Pixel 4 device).
 | transport | ✅ sync + async (`bare=True` MSSDK, 100% parity) | ✅ sync + async (100% parity) |
 | 13 API modules | ✅ same for both (incl. `effect`, `/webcast/*` `live`) | ✅ same for both |
 | engagement writes | ✅ `HybridOracleClient` / `AsyncHybridOracleClient` (live-verified) | 🟡 reads/enrollment live; UI oracle Android-only |
+| CLI & MCP | ✅ `tiktokflow` (`user`, `video`, `search`, `feed`, `user-posts`, `comments`, `quota`, `doctor`) & `tiktokflow-mcp` (`[mcp]`) | ✅ same (`--platform ios`) |
 | select | `TikTokAPI(platform="android")` (default) | `TikTokAPI(platform="ios")` |
 
-## Reliability
+## Plans, Quotas & Reliability
 
-- rate: 1000 req/s burst 5000 per key, no monthly cap
-- httpx retries 429s with backoff, honors `Retry-After`
-- optional per-process `rate_limit=` or `RateLimiter` (default 2 r/s, burst 5) when you want to be nice to TikTok
-- the sign-service is operated by a single person right now — downtime happens, usually under a minute
+- **Plans:** `Free` (`$0`, `2,500 req/mo`, `2 req/s` burst `20`), `Starter` (`$19/mo`, `100,000 req/mo`, `10 req/s` burst `100`), `Pro` (`$49/mo`, `500,000 req/mo`, `30 req/s` burst `300`), `Scale` (`$149/mo`, `2,500,000 req/mo`, `100 req/s` burst `1,000`), `PAYG` (`$10 / 25k` non-expiring credits, `15 req/s` burst `150`).
+- **Quota DX:** Signing responses carry `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, `X-Quota-Reset` (`signer.last_quota`), warn once at `<= 20%` remaining, and raise `QuotaExceededError` (subclass of `RateLimitError`) on HTTP `402`. Run `tiktokflow doctor` to verify key, quota, and live reads.
+- **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
+- **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
 
 ## Roadmap
 
@@ -154,8 +155,8 @@ Roughly in order. No committed dates.
 1. **Sticky writes** — hosted on-device executor that routes follow / like / comment through a real Android device. The SDK will keep the same API; `tt.social.follow(user_id)` will persist. Opt-in via a flag or a separate client.
 2. ~~**Registration flow**~~ — shipped 2026-12-12: `register_email_account()` with pluggable mailboxes and a local bdturing slide solver. Remaining: residential-proxy adapter and a live success-rate measurement; still not a substitute for a real device at volume.
 3. **DM parity** — re-verify every DM method against live traffic, mark unverified ones honestly.
-4. **iOS parity for register / activation** — currently iOS reuses the Android device layer where it can; closing the gap.
-5. **Per-key usage dashboard** — see your own calls, top endpoints, device fingerprints. Admin side already collects it, user side exposed through the bot's `/stats`.
+4. **iOS parity** — `register_device` v4, `IOSDevice`, `AsyncIOSClient`, and full 13-module parity shipped; remaining gap is `HybridOracleClient` UI bridge (currently Android-only).
+5. ~~**Per-key usage & quota visibility**~~ — shipped in `v0.6.0`/`v0.6.1`: `/usage` and `/upgrade` in `@tiktok_private_api_bot`, `GET /v1/auth/check`, `X-Quota-*` headers, `QuotaExceededError`, `tiktokflow quota`, and `tiktokflow doctor`.
 6. **Rust signing module (server-side)** — faster, harder to extract. Opt-in on the service, no client change.
 7. **Public release-guard tooling** — the fail-closed guard that keeps private code out of the public SDK is open-sourceable as a standalone tool.
 
