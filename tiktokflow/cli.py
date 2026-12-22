@@ -205,6 +205,76 @@ def fetch_comments(
         return client.comment.list(aweme_id, cursor=cursor, count=count)
 
 
+def fetch_creator_posts(
+    sec_user_id: str,
+    *,
+    max_cursor: int = 0,
+    count: int = 20,
+    max_pages: int = 1,
+    api_key: str = "",
+    signing_server: str = "",
+) -> dict[str, Any]:
+    """Fetch a creator's posts via ``GET /v1/data/creator_posts`` (paid plans).
+
+    Costs 2 quota units per fetched page. With ``max_pages=1`` the server page
+    is returned as-is; multiple pages are aggregated into ``aweme_list`` with
+    ``pages``/``page_count``/total ``cost``.
+    """
+    key, server = _resolve_auth(api_key, signing_server)
+    if not key:
+        raise AuthError(
+            "Missing API key: pass --api-key or set TIKTOKFLOW_API_KEY "
+            "(get a free key via @tiktok_private_api_bot).",
+            http_status=401,
+        )
+    sec = sec_user_id.strip() if isinstance(sec_user_id, str) else ""
+    if not sec:
+        raise InvalidRequest("Provide a sec_user_id")
+    if isinstance(max_pages, bool) or not isinstance(max_pages, int):
+        raise InvalidRequest("--max-pages must be an integer >= 1")
+    if max_pages < 1:
+        raise InvalidRequest("--max-pages must be >= 1")
+
+    with RemoteSigner(server, key) as signer:
+        pages: list[dict[str, Any]] = []
+        items: list[Any] = []
+        cursor = max_cursor
+        page_cursor = max_cursor
+        has_more = False
+        total_cost = 0
+        for page_idx in range(max_pages):
+            page = signer.creator_posts(sec, max_cursor=cursor, count=count)
+            if page_idx == 0 and max_pages == 1:
+                return page
+            pages.append(page)
+            page_items = page.get("aweme_list")
+            if isinstance(page_items, list):
+                items.extend(page_items)
+            raw_cost = page.get("cost")
+            if isinstance(raw_cost, int) and not isinstance(raw_cost, bool):
+                total_cost += raw_cost
+            raw_cursor = page.get("max_cursor")
+            try:
+                next_cursor = int(raw_cursor) if raw_cursor is not None else None
+            except (TypeError, ValueError):
+                next_cursor = None
+            page_cursor = next_cursor if next_cursor is not None else cursor
+            raw_more = page.get("has_more")
+            has_more = raw_more not in (None, False, 0, "0", "", "false", "False")
+            if not has_more or next_cursor is None or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        return {
+            "sec_user_id": sec,
+            "aweme_list": items,
+            "has_more": 1 if has_more else 0,
+            "max_cursor": page_cursor,
+            "cost": total_cost,
+            "page_count": len(pages),
+            "pages": pages,
+        }
+
+
 def fetch_transcript(
     aweme_id: str,
     *,
@@ -566,6 +636,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_uposts.add_argument("--count", type=int, default=10, help="Max posts to return")
     p_uposts.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
 
+    p_cposts = sub.add_parser(
+        "creator-posts",
+        parents=[common_sub],
+        help="Fetch a creator's posts via managed read (paid plans; 2 quota units/page)",
+    )
+    p_cposts.add_argument("sec_user_id", help="Creator sec_user_id (MS4wLjABAAAA...)")
+    p_cposts.add_argument("--max-pages", type=int, default=1, help="Maximum pages to fetch (default: 1)")
+    p_cposts.add_argument("--count", type=int, default=20, help="Posts per page (1-50, default: 20)")
+    p_cposts.add_argument(
+        "--cursor", "--max-cursor", dest="cursor", type=int, default=0, help="Pagination max_cursor",
+    )
+
     p_comments = sub.add_parser("comments", parents=[common_sub], help="Fetch comments for a video")
     p_comments.add_argument("aweme_id", help="Video aweme_id")
     p_comments.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
@@ -670,6 +752,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 platform=args.platform,
                 proxy=args.proxy,
                 region=args.region,
+            )
+        elif args.command == "creator-posts":
+            result = fetch_creator_posts(
+                args.sec_user_id,
+                max_cursor=args.cursor,
+                count=args.count,
+                max_pages=args.max_pages,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
             )
         elif args.command == "comments":
             result = fetch_comments(

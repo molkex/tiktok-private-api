@@ -8,15 +8,174 @@ Usage:
 from __future__ import annotations
 
 import base64
-from typing import Any
+from typing import Any, AsyncIterator, Iterator
 
 import httpx
 
-from ..core.quota import QuotaStatus, raise_for_signer_error, record_quota_from_response
+from ..core.quota import (
+    DEFAULT_UPGRADE_URL,
+    QuotaStatus,
+    raise_for_signer_error,
+    record_quota_from_response,
+)
+from ..errors import InvalidRequest, QuotaExceededError, ServerError
 
 
 def _handle_error(resp: httpx.Response) -> None:
     raise_for_signer_error(resp, prefix="signing server")
+
+
+def _safe_response_body(resp: Any) -> dict[str, Any]:
+    try:
+        data = resp.json()
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _creator_posts_params(sec_user_id: Any, max_cursor: Any, count: Any) -> dict[str, Any]:
+    """Validate and build query params for ``GET /v1/data/creator_posts``."""
+    sec = sec_user_id.strip() if isinstance(sec_user_id, str) else ""
+    if not sec:
+        raise InvalidRequest("creator_posts: sec_user_id is required")
+    if isinstance(max_cursor, bool):
+        raise InvalidRequest("creator_posts: max_cursor must be an integer >= 0")
+    try:
+        cursor = int(max_cursor)
+    except (TypeError, ValueError):
+        raise InvalidRequest("creator_posts: max_cursor must be an integer >= 0") from None
+    if cursor < 0:
+        raise InvalidRequest("creator_posts: max_cursor must be >= 0")
+    if isinstance(count, bool):
+        raise InvalidRequest("creator_posts: count must be an integer between 1 and 50")
+    try:
+        page_size = int(count)
+    except (TypeError, ValueError):
+        raise InvalidRequest("creator_posts: count must be an integer between 1 and 50") from None
+    if not 1 <= page_size <= 50:
+        raise InvalidRequest("creator_posts: count must be an integer between 1 and 50")
+    return {"sec_user_id": sec, "max_cursor": cursor, "count": page_size}
+
+
+def _raise_for_creator_posts_error(resp: httpx.Response) -> None:
+    """Map managed-read errors: 402 plan_required/quota, 503 unavailable, 400/422 detail."""
+    status = getattr(resp, "status_code", 200)
+    body = _safe_response_body(resp)
+    err_code = str(body.get("error") or body.get("code") or "").strip()
+    detail = str(body.get("detail") or body.get("message") or "").strip()
+
+    if status == 402 and err_code == "plan_required":
+        plan = str(body.get("plan") or "").strip() or "free"
+        raw_required = body.get("required_plans")
+        required_plans = (
+            [str(p) for p in raw_required] if isinstance(raw_required, (list, tuple)) else []
+        )
+        upgrade_url = str(body.get("upgrade_url") or "").strip() or DEFAULT_UPGRADE_URL
+        plans = ", ".join(required_plans) if required_plans else "a paid plan"
+        exc = QuotaExceededError(
+            f"signing server: creator_posts requires a paid plan (current plan: {plan!r}; "
+            f"required plans: {plans}). Upgrade at {upgrade_url}",
+            plan=plan,
+            limit=None,
+            remaining=0,
+            reset_at="",
+            upgrade_url=upgrade_url,
+            code="plan_required",
+            http_status=402,
+        )
+        try:
+            exc.required_plans = required_plans  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        raise exc
+
+    if status == 503:
+        raw_text = getattr(resp, "text", "")
+        text = raw_text.strip() if isinstance(raw_text, str) else ""
+        parts = ["signing server: creator_posts unavailable (HTTP 503)"]
+        if err_code:
+            parts.append(err_code)
+        if detail and detail != err_code:
+            parts.append(detail)
+        elif not detail and text and text != err_code:
+            parts.append(text[:200])
+        raise ServerError(
+            ": ".join(parts),
+            code=err_code or "service_unavailable",
+            http_status=503,
+        )
+
+    if status in (400, 422):
+        msg = detail or err_code or f"request rejected (HTTP {status})"
+        raise InvalidRequest(
+            f"signing server: creator_posts: {msg}",
+            code=err_code or None,
+            http_status=status,
+        )
+
+    _handle_error(resp)
+
+
+def _creator_posts_page_items(
+    page: Any, current_cursor: int
+) -> tuple[list[dict[str, Any]], int | None, bool]:
+    """Extract ``(items, next_cursor, has_more)`` from a normalized creator page."""
+    if not isinstance(page, dict):
+        return [], None, False
+    raw_items = page.get("aweme_list")
+    items = [it for it in raw_items if isinstance(it, dict)] if isinstance(raw_items, list) else []
+    raw_more = page.get("has_more")
+    has_more = raw_more not in (None, False, 0, "0", "", "false", "False")
+    raw_cursor = page.get("max_cursor")
+    if raw_cursor is None:
+        raw_cursor = page.get("cursor")
+    try:
+        next_cursor = int(raw_cursor) if raw_cursor is not None else None
+    except (TypeError, ValueError):
+        next_cursor = None
+    if next_cursor is None or next_cursor == current_cursor:
+        has_more = False
+    return items, next_cursor, has_more
+
+
+def _iter_creator_posts_args(
+    sec_user_id: Any,
+    max_pages: Any,
+    count: Any,
+    limit: Any,
+    max_cursor: Any,
+) -> tuple[str, int, int, int | None, int | None]:
+    """Validate ``iter_creator_posts`` arguments and return normalized values."""
+    params = _creator_posts_params(sec_user_id, max_cursor, count)
+    if max_pages is None:
+        pages: int | None = None
+    else:
+        if isinstance(max_pages, bool):
+            raise InvalidRequest("iter_creator_posts: max_pages must be an integer >= 0")
+        try:
+            pages = int(max_pages)
+        except (TypeError, ValueError):
+            raise InvalidRequest("iter_creator_posts: max_pages must be an integer >= 0") from None
+        if pages < 0:
+            raise InvalidRequest("iter_creator_posts: max_pages must be >= 0")
+    if limit is None:
+        max_items: int | None = None
+    else:
+        if isinstance(limit, bool):
+            raise InvalidRequest("iter_creator_posts: limit must be an integer >= 0")
+        try:
+            max_items = int(limit)
+        except (TypeError, ValueError):
+            raise InvalidRequest("iter_creator_posts: limit must be an integer >= 0") from None
+        if max_items < 0:
+            raise InvalidRequest("iter_creator_posts: limit must be >= 0")
+    return (
+        params["sec_user_id"],
+        int(params["max_cursor"]),
+        int(params["count"]),
+        pages,
+        max_items,
+    )
 
 
 class RemoteSigner:
@@ -188,6 +347,89 @@ class RemoteSigner:
         _handle_error(resp)
         return resp.json().get("parsed", {})
 
+    def creator_posts(
+        self,
+        sec_user_id: str,
+        max_cursor: int = 0,
+        count: int = 20,
+    ) -> dict[str, Any]:
+        """Fetch one page of a creator's posts via ``GET /v1/data/creator_posts``.
+
+        Managed read-only endpoint (paid plans; 2 quota units charged on success).
+        Returns the normalized page ``{aweme_list, has_more, max_cursor, cost}``.
+        ``402 plan_required`` raises :class:`QuotaExceededError`; ``503`` raises
+        :class:`ServerError` with the server's detail; ``last_quota`` is updated
+        from ``X-Quota-*`` headers on every response.
+        """
+        params = _creator_posts_params(sec_user_id, max_cursor, count)
+        resp = self._client.get(f"{self._url}/v1/data/creator_posts", params=params)
+        self._record_quota(resp)
+        _raise_for_creator_posts_error(resp)
+        data = _safe_response_body(resp)
+        if not data:
+            raw_text = getattr(resp, "text", "")
+            raw = raw_text.strip()[:200] if isinstance(raw_text, str) else ""
+            raise ServerError(
+                f"signing server: creator_posts returned an unexpected response: {raw or 'empty body'}",
+                http_status=getattr(resp, "status_code", None),
+            )
+        return data
+
+    def iter_creator_posts(
+        self,
+        sec_user_id: str,
+        max_pages: int | None = 10,
+        *,
+        count: int = 20,
+        limit: int | None = None,
+        max_cursor: int = 0,
+    ) -> Iterator[dict[str, Any]]:
+        """Yield individual posts across pages of :meth:`creator_posts`.
+
+        Follows ``max_cursor`` while ``has_more`` is truthy, stopping at
+        ``max_pages`` (``None`` = no page cap), ``limit`` items, an empty page,
+        or when the cursor stops advancing. Each fetched page costs 2 quota units.
+        """
+        sec, start_cursor, page_size, pages, max_items = _iter_creator_posts_args(
+            sec_user_id, max_pages, count, limit, max_cursor,
+        )
+        return self._iter_creator_posts(
+            sec,
+            max_cursor=start_cursor,
+            count=page_size,
+            max_pages=pages,
+            limit=max_items,
+        )
+
+    def _iter_creator_posts(
+        self,
+        sec_user_id: str,
+        *,
+        max_cursor: int,
+        count: int,
+        max_pages: int | None,
+        limit: int | None,
+    ) -> Iterator[dict[str, Any]]:
+        if limit is not None and limit <= 0:
+            return
+        cursor = max_cursor
+        yielded = 0
+        page_idx = 0
+        while max_pages is None or page_idx < max_pages:
+            page = self.creator_posts(sec_user_id, max_cursor=cursor, count=count)
+            items, next_cursor, has_more = _creator_posts_page_items(page, cursor)
+            page_idx += 1
+            if not items:
+                return
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            if not has_more or next_cursor is None or next_cursor == cursor:
+                return
+            cursor = next_cursor
+
     def close(self) -> None:
         self._client.close()
 
@@ -339,6 +581,77 @@ class AsyncRemoteSigner:
         self._record_quota(resp)
         _handle_error(resp)
         return resp.json().get("parsed", {})
+
+    async def creator_posts(
+        self,
+        sec_user_id: str,
+        max_cursor: int = 0,
+        count: int = 20,
+    ) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.creator_posts`."""
+        params = _creator_posts_params(sec_user_id, max_cursor, count)
+        resp = await self._client.get(f"{self._url}/v1/data/creator_posts", params=params)
+        self._record_quota(resp)
+        _raise_for_creator_posts_error(resp)
+        data = _safe_response_body(resp)
+        if not data:
+            raw_text = getattr(resp, "text", "")
+            raw = raw_text.strip()[:200] if isinstance(raw_text, str) else ""
+            raise ServerError(
+                f"signing server: creator_posts returned an unexpected response: {raw or 'empty body'}",
+                http_status=getattr(resp, "status_code", None),
+            )
+        return data
+
+    def iter_creator_posts(
+        self,
+        sec_user_id: str,
+        max_pages: int | None = 10,
+        *,
+        count: int = 20,
+        limit: int | None = None,
+        max_cursor: int = 0,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Async counterpart of :meth:`RemoteSigner.iter_creator_posts`."""
+        sec, start_cursor, page_size, pages, max_items = _iter_creator_posts_args(
+            sec_user_id, max_pages, count, limit, max_cursor,
+        )
+        return self._iter_creator_posts(
+            sec,
+            max_cursor=start_cursor,
+            count=page_size,
+            max_pages=pages,
+            limit=max_items,
+        )
+
+    async def _iter_creator_posts(
+        self,
+        sec_user_id: str,
+        *,
+        max_cursor: int,
+        count: int,
+        max_pages: int | None,
+        limit: int | None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        if limit is not None and limit <= 0:
+            return
+        cursor = max_cursor
+        yielded = 0
+        page_idx = 0
+        while max_pages is None or page_idx < max_pages:
+            page = await self.creator_posts(sec_user_id, max_cursor=cursor, count=count)
+            items, next_cursor, has_more = _creator_posts_page_items(page, cursor)
+            page_idx += 1
+            if not items:
+                return
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            if not has_more or next_cursor is None or next_cursor == cursor:
+                return
+            cursor = next_cursor
 
     async def aclose(self) -> None:
         await self._client.aclose()

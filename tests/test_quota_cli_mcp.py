@@ -379,6 +379,7 @@ class TestCLIAndMCP(unittest.TestCase):
                     "get_music",
                     "get_hashtag",
                     "get_quota",
+                    "creator_posts",
                 ],
             )
 

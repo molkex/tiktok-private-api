@@ -7,6 +7,7 @@ from typing import Any
 from .cli import (
     _error_payload,
     fetch_comments,
+    fetch_creator_posts,
     fetch_feed,
     fetch_hashtag,
     fetch_music,
@@ -149,6 +150,24 @@ def get_comments(
         return _error_payload(exc)
 
 
+def creator_posts(
+    sec_user_id: str,
+    max_cursor: int = 0,
+    count: int = 20,
+    max_pages: int = 1,
+) -> dict[str, Any]:
+    """Fetch a TikTok creator's posts via managed read (paid plans; 2 quota units/page)."""
+    try:
+        return fetch_creator_posts(
+            sec_user_id,
+            max_cursor=max_cursor,
+            count=count,
+            max_pages=max_pages,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
 def get_quota() -> dict[str, Any]:
     """Check the active TIKTOKFLOW_API_KEY plan, monthly limit, remaining quota, and reset timestamp."""
     try:
@@ -260,6 +279,7 @@ def build_mcp_server(*, name: str = "tiktokflow") -> Any:
         get_music,
         get_hashtag,
         get_quota,
+        creator_posts,
     ):
         server.tool()(fn)
     return server
