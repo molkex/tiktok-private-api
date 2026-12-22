@@ -482,6 +482,18 @@ class TestIterCreatorPosts(unittest.TestCase):
 
 
 class TestCreatorPostsCLI(unittest.TestCase):
+    def test_cli_accepts_at_handle_and_resolves_sec_user_id(self) -> None:
+        page = _page(["1"])
+        signer = _mock_cli_signer(page=page)
+        out, err = io.StringIO(), io.StringIO()
+        with patch("tiktokflow.web.WebClient.user_profile", return_value={"user": {"sec_uid": SEC}}), \
+                patch("tiktokflow.cli.RemoteSigner", return_value=signer), \
+                patch("sys.stdout", out), patch("sys.stderr", err):
+            rc = cli_main(["--api-key", "sk_test", "creator-posts", "@nasa", "--count", "5"])
+        self.assertEqual(rc, 0)
+        signer.creator_posts.assert_called_once_with(SEC, max_cursor=0, count=5)
+        self.assertEqual(json.loads(out.getvalue()), page)
+
     def test_cli_default_single_page_outputs_raw_page(self) -> None:
         page = _page(["7301", "7302"], next_cursor=1700000000000, has_more=1)
         signer = _mock_cli_signer(page=page)

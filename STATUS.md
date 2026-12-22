@@ -157,6 +157,8 @@ live-verified on a real Android Pixel 4 device).
 
 `tiktokflow/fleet_stats.py` is part of the installed package and imports cleanly with `from tiktokflow import fleet_stats`. Runnable examples live in [`examples/`](examples/):
 
+- [`creator_monitor.py`](examples/creator_monitor.py) — poll creators for new posts, persist seen `aweme_id`s in JSON state, and deliver each new post as a webhook POST or JSONL (`--once`, `--dry-run`, `--backend signer|web`). Uses `RemoteSigner.creator_posts` (or `WebClient` fallback); CLI: `tiktokflow creator-posts @handle --count 20` (paid plans, 2 quota units per page).
+
 - [`fleet_stats_collector.py`](examples/fleet_stats_collector.py) — bulk creator-profile / video-stats / transcript collector over `JsonAccountStore` and `AsyncAccountFleet`.
 
   ```bash

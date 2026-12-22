@@ -81,6 +81,23 @@ TIKTOKFLOW_API_KEY="sk_live_..." tiktokflow-mcp
 
 Tools exposed by `tiktokflow-mcp`: `get_user`, `get_video`, `search_videos`, `get_feed`, `get_quota`.
 
+### Creator posts (managed read)
+
+Fetch paginated creator posts without running your own account pool:
+
+```python
+from tiktokflow import DEFAULT_SIGNING_SERVER
+from tiktokflow.transport.signer import RemoteSigner
+
+signer = RemoteSigner(DEFAULT_SIGNING_SERVER, "sk_live_...")
+page = signer.creator_posts("MS4wLjABAAAA...", count=20)  # paid plans, 2 units/page
+```
+
+CLI: `tiktokflow creator-posts @handle --count 20` (accepts a `@handle` or `sec_user_id`;
+use `--max-pages N` to aggregate pages). Monitor creators for new posts and deliver
+JSON webhooks/JSONL with [`examples/creator_monitor.py`](examples/creator_monitor.py)
+(`--once`, `--dry-run`).
+
 ## Molkex Social Suite
 
 | Project | Role | Repo |

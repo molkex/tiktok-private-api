@@ -229,7 +229,15 @@ def fetch_creator_posts(
         )
     sec = sec_user_id.strip() if isinstance(sec_user_id, str) else ""
     if not sec:
-        raise InvalidRequest("Provide a sec_user_id")
+        raise InvalidRequest("Provide a sec_user_id or @handle")
+    if sec.startswith("@"):
+        from .web import WebClient
+
+        profile = WebClient().user_profile(sec)
+        resolved = str(((profile or {}).get("user") or {}).get("sec_uid") or "").strip()
+        if not resolved:
+            raise InvalidRequest(f"Could not resolve TikTok handle {sec!r} to a sec_user_id")
+        sec = resolved
     if isinstance(max_pages, bool) or not isinstance(max_pages, int):
         raise InvalidRequest("--max-pages must be an integer >= 1")
     if max_pages < 1:
@@ -641,7 +649,7 @@ def _build_parser() -> argparse.ArgumentParser:
         parents=[common_sub],
         help="Fetch a creator's posts via managed read (paid plans; 2 quota units/page)",
     )
-    p_cposts.add_argument("sec_user_id", help="Creator sec_user_id (MS4wLjABAAAA...)")
+    p_cposts.add_argument("sec_user_id", help="Creator sec_user_id (MS4wLjABAAAA...) or @handle")
     p_cposts.add_argument("--max-pages", type=int, default=1, help="Maximum pages to fetch (default: 1)")
     p_cposts.add_argument("--count", type=int, default=20, help="Posts per page (1-50, default: 20)")
     p_cposts.add_argument(
