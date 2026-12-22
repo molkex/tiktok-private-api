@@ -1379,14 +1379,18 @@ class AsyncSocialAPI(_AsyncOracleMixin):
         user_id: str,
         *,
         action: int = 1,
+        sec_user_id: str = "",
+        channel_id: int = 3,
+        from_page: int = 19,
+        from_pre: int = 0,
         via_oracle: bool | None = None,
         account_uid: str = "",
         username: str = "",
         oracle_wait: bool = True,
         oracle_timeout: float = 60.0,
     ) -> dict[str, Any]:
-        """/aweme/v1/commit/follow/user/ — action params go in the query
-        string (not POST body), matching social.py."""
+        """/aweme/v1/commit/follow/user/ — action params go in the form body
+        (not the query string), matching social.py and the genuine 48.2.4 app."""
         if str(user_id) == "6971822573634978822":
             raise ValueError("Inviolable constraint: cannot modify relationship with @cnn (uid 6971822573634978822)")
         if self._should_use_oracle(via_oracle):
@@ -1399,14 +1403,34 @@ class AsyncSocialAPI(_AsyncOracleMixin):
                 wait=oracle_wait,
                 timeout=oracle_timeout,
             )
-        return await self._t.post("/aweme/v1/commit/follow/user/", params={
-            "user_id": user_id, "type": action,
-        }, full_sign=True)
+        import time
+        from urllib.parse import urlencode
+
+        form_data = {
+            "action_time": str(int(time.time() * 1000)),
+            "channel_id": str(channel_id),
+            "from": str(from_page),
+            "from_pre": str(from_pre),
+            "is_network_available": "true",
+            "previous_page": "",
+            "type": str(action),
+            "user_id": str(user_id),
+        }
+        if sec_user_id:
+            form_data["sec_user_id"] = sec_user_id
+        body = urlencode(form_data).encode("utf-8")
+        return await self._t.post(
+            "/aweme/v1/commit/follow/user/",
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
+            full_sign=True,
+        )
 
     async def unfollow(
         self,
         user_id: str,
         *,
+        sec_user_id: str = "",
         via_oracle: bool | None = None,
         account_uid: str = "",
         username: str = "",
@@ -1418,6 +1442,7 @@ class AsyncSocialAPI(_AsyncOracleMixin):
         return await self.follow(
             user_id,
             action=0,
+            sec_user_id=sec_user_id,
             via_oracle=via_oracle,
             account_uid=account_uid,
             username=username,

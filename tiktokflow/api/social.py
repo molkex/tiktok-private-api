@@ -68,7 +68,7 @@ class SocialAPI:
         sec_user_id: str = "",
         channel_id: int = 3,
         from_page: int = 19,
-        from_pre: int = 50,
+        from_pre: int = 0,
         raw: bool = False,
         via_oracle: bool | None = None,
         account_uid: str = "",
@@ -111,7 +111,7 @@ class SocialAPI:
         return self._t.post(
             "/aweme/v1/commit/follow/user/",
             data=body,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
             write=True,
             full_sign=True,
             raw=raw,
