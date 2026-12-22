@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana or Telegram Stars).
 
-Last updated: 2026-12-21 (`v0.8.0`).
+Last updated: 2026-12-22 (`v0.8.1`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -153,6 +153,30 @@ live-verified on a real Android Pixel 4 device).
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
 
+## Examples & fleet helpers (`v0.8.1`)
+
+`tiktokflow/fleet_stats.py` is part of the installed package and imports cleanly with `from tiktokflow import fleet_stats`. Runnable examples live in [`examples/`](examples/):
+
+- [`fleet_stats_collector.py`](examples/fleet_stats_collector.py) — bulk creator-profile / video-stats / transcript collector over `JsonAccountStore` and `AsyncAccountFleet`.
+
+  ```bash
+  python examples/fleet_stats_collector.py --accounts accounts.json --creator @tiktok --video 7234567890123456789 --dry-run
+  ```
+
+- [`upload_video_proxy.py`](examples/upload_video_proxy.py) — upload local video through a single proxy or rotating HTTP/SOCKS5 pool (sync/async), with quota handling.
+
+  ```bash
+  python examples/upload_video_proxy.py clip.mp4 --title "My clip" --proxy "socks5://proxy.example:1080" --dry-run
+  ```
+
+- [`direct_post_oauth.py`](examples/direct_post_oauth.py) — official OAuth Direct Post API with `PostStatus` polling; uses `TIKTOK_ACCESS_TOKEN`, not a signing key.
+
+  ```bash
+  python examples/direct_post_oauth.py clip.mp4 --title "My clip" --privacy SELF_ONLY --duration-sec 14.2 --consent --dry-run
+  ```
+
+Full CLI flags, proxy rotation, quota behavior and exit codes are documented in each script's module docstring and the [README examples section](README.md#example-scripts).
+
 ## Roadmap
 
 Roughly in order. No committed dates.
@@ -161,7 +185,7 @@ Roughly in order. No committed dates.
 2. ~~**Registration flow**~~ — shipped 2026-12-12: `register_email_account()` with pluggable mailboxes and a local bdturing slide solver. Remaining: residential-proxy adapter and a live success-rate measurement; still not a substitute for a real device at volume.
 3. **DM parity** — re-verify every DM method against live traffic, mark unverified ones honestly.
 4. **iOS parity** — `register_device` v4, `IOSDevice`, `AsyncIOSClient`, and full 13-module parity shipped; remaining gap is `HybridOracleClient` UI bridge (currently Android-only).
-5. ~~**Per-key usage & quota visibility**~~ — shipped in `v0.6.0`–`v0.8.0`: `/usage` and `/upgrade` in `@tiktok_private_api_bot`, `GET /v1/auth/check`, `X-Quota-*` headers, `QuotaExceededError`, `tiktokflow quota`, `tiktokflow doctor`, `v0.7.0` `AsyncUploadAPI` VOD/ImageX rewrite, `DirectPostAPI`, `validate_video_file`, `transcript()`, `download()`, `iter_*` pagination, expanded CLI/MCP tools, plus `v0.8.0` `AsyncWebClient`, full `WebClient` read parity, `iter_public_posts`, anonymous `search` web fallback, `AccountStore` / `AsyncAccountFleet`, and unified `from_session()`.
+5. ~~**Per-key usage & quota visibility**~~ — shipped in `v0.6.0`–`v0.8.0`: `/usage` and `/upgrade` in `@tiktok_private_api_bot`, `GET /v1/auth/check`, `X-Quota-*` headers, `QuotaExceededError`, `tiktokflow quota`, `tiktokflow doctor`, `v0.7.0` `AsyncUploadAPI` VOD/ImageX rewrite, `DirectPostAPI`, `validate_video_file`, `transcript()`, `download()`, `iter_*` pagination, expanded CLI/MCP tools, plus `v0.8.0` `AsyncWebClient`, full `WebClient` read parity, `iter_public_posts`, anonymous `search` web fallback, `AccountStore` / `AsyncAccountFleet`, and unified `from_session()`; `v0.8.1` documents runnable examples for fleet stats, proxy upload and OAuth direct post.
 6. **Rust signing module (server-side)** — faster, harder to extract. Opt-in on the service, no client change.
 7. **Public release-guard tooling** — the fail-closed guard that keeps private code out of the public SDK is open-sourceable as a standalone tool.
 

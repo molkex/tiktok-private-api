@@ -277,24 +277,51 @@ Android and iOS share 100% sync/async parity across all 13 API modules.
 
 ## Rate limits & quota visibility
 
-<<<<<<< HEAD
-- **1000 req/s with burst 5000 per key.** This is a service safety ceiling,
-  not a product cap — a thousand concurrent client accounts at normal
-  activity stay well under it.
-- **429 is auto-retried** with exponential backoff; the client surfaces
-  the exception only after retries are exhausted.
-- **The limit is global per key**, not per process — running two workers
-  doesn't double it.
-- **No daily or monthly quotas.** You pay nothing; usage is not capped by
-  volume.
-=======
 - **Per-plan rate & monthly caps:** Limits follow your active plan (`2 req/s` · `2,500/mo` on Free up to `100 req/s` · `2.5M/mo` on Scale).
 - **Live quota headers:** Signing responses include `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, and `X-Quota-Reset` (stored on `signer.last_quota`). The SDK emits a `UserWarning` once when remaining quota reaches `<= 20%`.
 - **Actionable exceptions:** Exhausting your monthly cap or PAYG balance returns HTTP `402` and raises `QuotaExceededError` (a `RateLimitError` subclass with `.plan`, `.limit`, `.remaining`, `.reset_at`, `.upgrade_url`). Per-second bursts return HTTP `429` (`RateLimitError`).
 - **The limit is global per key**, not per process — running two workers shares the same bucket.
->>>>>>> a0f5276 (feat(sdk): add quota DX, CLI, MCP server, SKILL.md, llms.txt, and pricing docs)
 
 Need higher throughput or dedicated capacity? Ping [`@mxmtkchk`](https://t.me/mxmtkchk) or run `/upgrade` in [`@tiktok_private_api_bot`](https://t.me/tiktok_private_api_bot).
+
+## Example scripts
+
+Runnable end-to-end examples live in [`examples/`](examples/):
+
+- [`fleet_stats_collector.py`](examples/fleet_stats_collector.py) — bulk creator-profile, video-stats and transcript collector built on `JsonAccountStore`, `AsyncAccountFleet` and the reusable `tiktokflow.fleet_stats` helpers (`from tiktokflow import fleet_stats`).
+- [`upload_video_proxy.py`](examples/upload_video_proxy.py) — upload a local video through one proxy or a rotating HTTP/SOCKS5 pool, sync or async, with quota reporting and dry-run validation.
+- [`direct_post_oauth.py`](examples/direct_post_oauth.py) — publish through TikTok's official OAuth Direct Post API (no signing key or mobile session needed) and poll `PostStatus` until complete.
+
+```bash
+# Fleet stats: validate targets/accounts locally, then collect over a proxy pool
+python examples/fleet_stats_collector.py --accounts accounts.json \
+    --creator @tiktok --video 7234567890123456789 --dry-run
+
+export TIKTOKFLOW_API_KEY=...
+python examples/fleet_stats_collector.py --accounts accounts.json \
+    --creators-file creators.txt --videos-file videos.txt \
+    --jsonl out/stats.jsonl --csv out/stats.csv --concurrency 2
+
+# Upload through a rotating proxy pool
+python examples/upload_video_proxy.py clip.mp4 --title "My clip" \
+    --proxy "socks5://proxy.example:1080" --dry-run
+
+export TIKTOKFLOW_SESSION=path/to/session.json
+python examples/upload_video_proxy.py clip.mp4 --title "My clip" \
+    --hashtags "fyp,demo" --privacy 0 \
+    --proxy "http://proxy.example:8080" --proxy "socks5://proxy.example:1080" \
+    --proxy-rotate round_robin --rate-limit 2
+
+# Official OAuth Direct Post (uses TIKTOK_ACCESS_TOKEN, not TIKTOKFLOW_API_KEY)
+python examples/direct_post_oauth.py clip.mp4 --title "My clip" \
+    --privacy SELF_ONLY --duration-sec 14.2 --consent --dry-run
+
+export TIKTOK_ACCESS_TOKEN=...
+python examples/direct_post_oauth.py clip.mp4 --title "My clip" \
+    --privacy SELF_ONLY --duration-sec 14.2 --consent --allow-comment
+```
+
+See each script's module docstring for all flags, proxy modes, quota handling and exit codes.
 
 ## Advanced
 

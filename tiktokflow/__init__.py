@@ -43,7 +43,7 @@ from .errors import (
     TikTokError,
 )
 
-__version__ = "0.8.0"
+__version__ = "0.8.1"
 
 SIGNING_SERVER_ENV = "TIKTOKFLOW_SIGNING_SERVER"
 WEB_SIGNING_ENV = "TIKTOKFLOW_WEB_SIGNING"
