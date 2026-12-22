@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from typing import Any, Sequence
 
 from . import DEFAULT_SIGNING_SERVER, SIGNING_SERVER_ENV, TikTokAPI
@@ -458,6 +459,192 @@ def fetch_quota(
         return out
 
 
+MANAGED_READ_ROUTES = (
+    "/v1/data/creator_posts",
+    "/v1/data/user_profile",
+    "/v1/data/comments",
+)
+_PRICING_COST_KEYS = {
+    "/v1/data/creator_posts": "creator_posts_cost",
+    "/v1/data/user_profile": "user_profile_cost",
+    "/v1/data/comments": "comments_cost",
+}
+
+
+def _route_status_entry(
+    route: str,
+    *,
+    in_openapi: bool | None,
+    in_pricing: bool | None,
+    cost: float | None,
+) -> dict[str, Any]:
+    if in_openapi is True or in_pricing is True:
+        status = "advertised"
+        advertised: bool | None = True
+    elif in_openapi is False:
+        status = "missing"
+        advertised = False
+    else:
+        status = "unknown"
+        advertised = None
+    sources: list[str] = []
+    if in_openapi is True:
+        sources.append("openapi")
+    if in_pricing is True:
+        sources.append("pricing")
+    return {
+        "route": route,
+        "status": status,
+        "advertised": advertised,
+        "openapi": in_openapi,
+        "pricing": in_pricing,
+        "cost": cost,
+        "source": sources,
+        "probed": False,
+    }
+
+
+def _unknown_data_routes() -> list[dict[str, Any]]:
+    return [
+        _route_status_entry(route, in_openapi=None, in_pricing=None, cost=None)
+        for route in MANAGED_READ_ROUTES
+    ]
+
+
+def _signer_get_json(signer: Any, url: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Fetch a free JSON document through the signer's existing HTTP client."""
+    client = getattr(signer, "_client", None)
+    get = getattr(client, "get", None)
+    if not callable(get):
+        return None, {"ok": False, "http_status": None, "error": "HTTP client unavailable"}
+    try:
+        resp = get(url)
+    except Exception as exc:
+        return None, {"ok": False, "http_status": None, "error": type(exc).__name__}
+    status = getattr(resp, "status_code", None)
+    if not isinstance(status, int) or isinstance(status, bool):
+        return None, {
+            "ok": False,
+            "http_status": None,
+            "error": "unexpected response from HTTP client",
+        }
+    if status != 200:
+        return None, {"ok": False, "http_status": status, "error": f"HTTP {status}"}
+    try:
+        data = resp.json()
+    except Exception:
+        return None, {"ok": False, "http_status": status, "error": "malformed JSON"}
+    if not isinstance(data, dict):
+        return None, {"ok": False, "http_status": status, "error": "unexpected JSON type"}
+    return data, {"ok": True, "http_status": status}
+
+
+def _pricing_cost(pricing: Any, route: str) -> float | None:
+    if not isinstance(pricing, dict):
+        return None
+    key = _PRICING_COST_KEYS.get(route)
+    if key is None:
+        key = f"{route.rsplit('/', 1)[-1]}_cost"
+    value = pricing.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _collect_data_routes(
+    signer: Any, server: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Derive ``/v1/data/*`` route status from free docs only (never paid calls)."""
+    base = (server or "").rstrip("/")
+    openapi_data, openapi_doc = _signer_get_json(signer, f"{base}/openapi.json")
+    pricing_data, pricing_doc = _signer_get_json(signer, f"{base}/pricing")
+
+    openapi_paths: set[str] | None = None
+    if openapi_data is not None:
+        raw_paths = openapi_data.get("paths")
+        if isinstance(raw_paths, dict):
+            openapi_paths = {str(path) for path in raw_paths}
+        else:
+            openapi_doc = {
+                "ok": False,
+                "http_status": openapi_doc.get("http_status"),
+                "error": "missing paths object",
+            }
+            openapi_data = None
+    if pricing_data is not None and not pricing_data:
+        pricing_doc = {
+            "ok": False,
+            "http_status": pricing_doc.get("http_status"),
+            "error": "empty pricing response",
+        }
+        pricing_data = None
+
+    routes: list[str] = list(MANAGED_READ_ROUTES)
+    if openapi_paths is not None:
+        routes.extend(
+            sorted(
+                path
+                for path in openapi_paths
+                if path.startswith("/v1/data/") and path not in routes
+            )
+        )
+
+    entries: list[dict[str, Any]] = []
+    for route in routes:
+        in_openapi: bool | None = None
+        if openapi_paths is not None:
+            in_openapi = route in openapi_paths
+        in_pricing: bool | None = None
+        cost: int | float | None = None
+        if pricing_data is not None:
+            cost = _pricing_cost(pricing_data, route)
+            in_pricing = cost is not None
+        entries.append(
+            _route_status_entry(
+                route,
+                in_openapi=in_openapi,
+                in_pricing=in_pricing,
+                cost=cost,
+            )
+        )
+
+    docs = {
+        "openapi": {"path": "/openapi.json", **openapi_doc},
+        "pricing": {"path": "/pricing", **pricing_doc},
+        "paid_routes_called": False,
+    }
+    return entries, docs
+
+
+def _data_docs_hints(docs: dict[str, Any]) -> list[str]:
+    openapi_doc = docs.get("openapi") if isinstance(docs, dict) else None
+    pricing_doc = docs.get("pricing") if isinstance(docs, dict) else None
+    openapi_ok = bool(openapi_doc.get("ok")) if isinstance(openapi_doc, dict) else False
+    pricing_ok = bool(pricing_doc.get("ok")) if isinstance(pricing_doc, dict) else False
+    if openapi_ok and pricing_ok:
+        return []
+    if not openapi_ok and not pricing_ok:
+        return [
+            (
+                "Could not read /openapi.json or /pricing; /v1/data/* route status is unknown "
+                "(these docs checks are free and spend no quota)."
+            )
+        ]
+    if not openapi_ok:
+        return [
+            (
+                "Could not read /openapi.json; /v1/data/* route status is based on /pricing only "
+                "(free docs check, no quota spent)."
+            )
+        ]
+    return [
+        (
+            "Could not read /pricing; /v1/data/* costs are unknown "
+            "(free docs check, no quota spent)."
+        )
+    ]
+
+
 def run_doctor(
     *,
     api_key: str = "",
@@ -467,10 +654,28 @@ def run_doctor(
     region: str = "",
     skip_live: bool = False,
 ) -> dict[str, Any]:
-    """Run end-to-end API key, signing quota, and optional live read diagnostics."""
+    """Run end-to-end API key, signing quota, and optional live read diagnostics.
+
+    Managed-read route status comes only from the free ``GET /openapi.json`` and
+    ``GET /pricing`` documents plus ``GET /v1/auth/check``. Doctor never calls
+    paid ``/v1/data/*`` routes and never spends quota on them: ``data_routes``
+    entries are ``advertised``/``missing``/``unknown`` and ``probed`` is always
+    ``False``.
+    """
     key, server = _resolve_auth(api_key, signing_server)
     checks: dict[str, Any] = {}
     hints: list[str] = []
+    data_routes: list[dict[str, Any]] = _unknown_data_routes()
+    data_docs: dict[str, Any] = {
+        "openapi": {"path": "/openapi.json", "ok": False, "http_status": None, "error": "not checked"},
+        "pricing": {"path": "/pricing", "ok": False, "http_status": None, "error": "not checked"},
+        "paid_routes_called": False,
+    }
+    auth_latency_ms: float | None = None
+    plan: Any = ""
+    limit: Any = None
+    remaining: Any = None
+    reset_at: Any = ""
 
     if not key:
         checks["api_key"] = {"ok": False, "error": "missing"}
@@ -481,6 +686,13 @@ def run_doctor(
             "ok": False,
             "server": server,
             "platform": platform,
+            "plan": plan,
+            "limit": limit,
+            "remaining": remaining,
+            "reset_at": reset_at,
+            "auth_latency_ms": auth_latency_ms,
+            "data_routes": data_routes,
+            "data_docs": data_docs,
             "checks": checks,
             "hints": hints,
             "_exit_code": 2,
@@ -491,7 +703,22 @@ def run_doctor(
     exit_code = 0
     try:
         with RemoteSigner(server, key) as signer:
-            auth_data = signer.check_auth()
+            try:
+                data_routes, data_docs = _collect_data_routes(signer, server)
+            except Exception as exc:
+                data_routes = _unknown_data_routes()
+                data_docs = {
+                    "openapi": {"path": "/openapi.json", "ok": False, "http_status": None, "error": type(exc).__name__},
+                    "pricing": {"path": "/pricing", "ok": False, "http_status": None, "error": type(exc).__name__},
+                    "paid_routes_called": False,
+                }
+            started = time.perf_counter()
+            try:
+                auth_data = signer.check_auth()
+            except Exception:
+                auth_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                raise
+            auth_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
             quota_info = dict(auth_data) if isinstance(auth_data, dict) else {}
             if signer.last_quota is not None:
                 for k, v in signer.last_quota.to_dict().items():
@@ -503,6 +730,10 @@ def run_doctor(
             "remaining": quota_info.get("remaining"),
             "reset_at": quota_info.get("reset_at", ""),
         }
+        plan = quota_info.get("plan", "")
+        limit = quota_info.get("limit")
+        remaining = quota_info.get("remaining")
+        reset_at = quota_info.get("reset_at", "")
         auth_ok = True
     except QuotaExceededError as exc:
         checks["auth"] = {
@@ -514,6 +745,10 @@ def run_doctor(
             "reset_at": exc.reset_at,
             "upgrade_url": exc.upgrade_url,
         }
+        plan = exc.plan
+        limit = exc.limit
+        remaining = exc.remaining
+        reset_at = exc.reset_at
         hints.append(f"Monthly quota exhausted on plan {exc.plan or 'free'}. Upgrade via /upgrade in @tiktok_private_api_bot.")
         exit_code = 2
     except AuthError as exc:
@@ -525,6 +760,8 @@ def run_doctor(
         hints.append(f"Could not reach signing server {server}. Check network/DNS or TIKTOKFLOW_SIGNING_SERVER.")
         exit_code = 1
 
+    hints.extend(_data_docs_hints(data_docs))
+
     if skip_live or not auth_ok:
         if skip_live and auth_ok:
             checks["feed"] = {"skipped": True}
@@ -533,6 +770,13 @@ def run_doctor(
             "ok": auth_ok,
             "server": server,
             "platform": platform,
+            "plan": plan,
+            "limit": limit,
+            "remaining": remaining,
+            "reset_at": reset_at,
+            "auth_latency_ms": auth_latency_ms,
+            "data_routes": data_routes,
+            "data_docs": data_docs,
             "checks": checks,
             "hints": hints,
             "_exit_code": exit_code,
@@ -591,6 +835,13 @@ def run_doctor(
         "ok": auth_ok and live_ok,
         "server": server,
         "platform": platform,
+        "plan": plan,
+        "limit": limit,
+        "remaining": remaining,
+        "reset_at": reset_at,
+        "auth_latency_ms": auth_latency_ms,
+        "data_routes": data_routes,
+        "data_docs": data_docs,
         "checks": checks,
         "hints": hints,
         "_exit_code": 0 if (auth_ok and live_ok) else 1,

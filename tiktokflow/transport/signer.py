@@ -20,6 +20,9 @@ from ..core.quota import (
 )
 from ..errors import InvalidRequest, QuotaExceededError, ServerError
 
+_USER_PROFILE_COST = 1
+_COMMENTS_COST = 2
+
 
 def _handle_error(resp: httpx.Response) -> None:
     raise_for_signer_error(resp, prefix="signing server")
@@ -57,7 +60,235 @@ def _creator_posts_params(sec_user_id: Any, max_cursor: Any, count: Any) -> dict
     return {"sec_user_id": sec, "max_cursor": cursor, "count": page_size}
 
 
-def _raise_for_creator_posts_error(resp: httpx.Response) -> None:
+def _user_profile_params(username: Any = "", sec_user_id: Any = "") -> dict[str, Any]:
+    """Validate and build query params for ``GET /v1/data/user_profile``."""
+    params: dict[str, Any] = {}
+    if isinstance(username, str):
+        handle = username.strip()
+        while handle.startswith("@"):
+            handle = handle[1:].strip()
+        if handle:
+            params["username"] = handle
+    if isinstance(sec_user_id, str):
+        sec = sec_user_id.strip()
+        if sec:
+            params["sec_user_id"] = sec
+    if not params:
+        raise InvalidRequest("user_profile: username or sec_user_id is required")
+    return params
+
+
+def _normalize_aweme_id(aweme_id: Any) -> str:
+    if isinstance(aweme_id, bool):
+        raise InvalidRequest("comments: aweme_id must be a non-empty string or integer")
+    if isinstance(aweme_id, int):
+        value = str(aweme_id).strip()
+    elif isinstance(aweme_id, str):
+        value = aweme_id.strip()
+    else:
+        raise InvalidRequest("comments: aweme_id must be a non-empty string or integer")
+    if not value:
+        raise InvalidRequest("comments: aweme_id is required")
+    return value
+
+
+def _comments_params(aweme_id: Any, cursor: Any, count: Any) -> dict[str, Any]:
+    """Validate and build query params for ``GET /v1/data/comments``."""
+    aweme = _normalize_aweme_id(aweme_id)
+    if isinstance(cursor, bool):
+        raise InvalidRequest("comments: cursor must be an integer >= 0")
+    try:
+        page_cursor = int(cursor)
+    except (TypeError, ValueError):
+        raise InvalidRequest("comments: cursor must be an integer >= 0") from None
+    if page_cursor < 0:
+        raise InvalidRequest("comments: cursor must be >= 0")
+    if isinstance(count, bool):
+        raise InvalidRequest("comments: count must be an integer between 1 and 50")
+    try:
+        page_size = int(count)
+    except (TypeError, ValueError):
+        raise InvalidRequest("comments: count must be an integer between 1 and 50") from None
+    if not 1 <= page_size <= 50:
+        raise InvalidRequest("comments: count must be an integer between 1 and 50")
+    return {"aweme_id": aweme, "cursor": page_cursor, "count": page_size}
+
+
+def _iter_comments_args(
+    aweme_id: Any,
+    max_pages: Any,
+    count: Any,
+    limit: Any,
+    cursor: Any,
+) -> tuple[str, int, int, int, int | None]:
+    """Eagerly validate ``iter_comments`` arguments and return normalized values."""
+    params = _comments_params(aweme_id, cursor, count)
+    if isinstance(max_pages, bool):
+        raise InvalidRequest("iter_comments: max_pages must be an integer >= 1")
+    try:
+        pages = int(max_pages)
+    except (TypeError, ValueError):
+        raise InvalidRequest("iter_comments: max_pages must be an integer >= 1") from None
+    if pages < 1:
+        raise InvalidRequest("iter_comments: max_pages must be >= 1")
+    if limit is None:
+        max_items: int | None = None
+    else:
+        if isinstance(limit, bool):
+            raise InvalidRequest("iter_comments: limit must be an integer >= 1")
+        try:
+            max_items = int(limit)
+        except (TypeError, ValueError):
+            raise InvalidRequest("iter_comments: limit must be an integer >= 1") from None
+        if max_items < 1:
+            raise InvalidRequest("iter_comments: limit must be >= 1")
+    return (
+        str(params["aweme_id"]),
+        int(params["cursor"]),
+        int(params["count"]),
+        pages,
+        max_items,
+    )
+
+
+def _has_more_value(value: Any) -> bool:
+    return value not in (None, False, 0, "0", "", "false", "False")
+
+
+def _comments_page_items(
+    page: Any, current_cursor: int
+) -> tuple[list[dict[str, Any]], int | None, bool]:
+    """Extract ``(items, next_cursor, has_more)`` from a normalized comments page."""
+    if not isinstance(page, dict):
+        return [], None, False
+    raw_items = page.get("comments")
+    items = [it for it in raw_items if isinstance(it, dict)] if isinstance(raw_items, list) else []
+    has_more = _has_more_value(page.get("has_more"))
+    raw_cursor = page.get("cursor")
+    try:
+        next_cursor = (
+            int(raw_cursor)
+            if raw_cursor is not None and not isinstance(raw_cursor, bool)
+            else None
+        )
+    except (TypeError, ValueError):
+        next_cursor = None
+    if next_cursor is None or next_cursor == current_cursor:
+        has_more = False
+    return items, next_cursor, has_more
+
+
+_USER_PROFILE_STR_FIELDS = ("uid", "unique_id", "nickname", "signature", "sec_uid")
+_USER_PROFILE_INT_FIELDS = (
+    "follower_count",
+    "following_count",
+    "aweme_count",
+    "total_favorited",
+)
+
+
+def _str_field(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return ""
+
+
+def _int_field(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            try:
+                return int(text)
+            except ValueError:
+                return default
+    return default
+
+
+def _bool_field(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes")
+    return False
+
+
+def _normalize_user_fields(user: Any) -> dict[str, Any]:
+    src = user if isinstance(user, dict) else {}
+    out = dict(src)
+    for field in _USER_PROFILE_STR_FIELDS:
+        out[field] = _str_field(src.get(field))
+    for field in _USER_PROFILE_INT_FIELDS:
+        out[field] = _int_field(src.get(field))
+    out["verified"] = _bool_field(src.get("verified"))
+    return out
+
+
+def _normalize_comment_user(user: Any) -> dict[str, Any]:
+    src = user if isinstance(user, dict) else {}
+    out = dict(src)
+    for field in ("uid", "unique_id", "nickname"):
+        out[field] = _str_field(src.get(field))
+    return out
+
+
+def _normalize_comment(comment: Any) -> dict[str, Any]:
+    src = comment if isinstance(comment, dict) else {}
+    out = dict(src)
+    out["cid"] = _str_field(src.get("cid"))
+    out["text"] = _str_field(src.get("text"))
+    out["aweme_id"] = _str_field(src.get("aweme_id"))
+    out["create_time"] = _int_field(src.get("create_time"))
+    out["digg_count"] = _int_field(src.get("digg_count"))
+    out["reply_comment_total"] = _int_field(src.get("reply_comment_total"))
+    raw_user = src.get("user")
+    out["user"] = (
+        _normalize_comment_user(raw_user)
+        if isinstance(raw_user, dict)
+        else {"uid": "", "unique_id": "", "nickname": ""}
+    )
+    return out
+
+
+def _normalize_user_profile_data(
+    resp: Any, data: dict[str, Any], *, raw: bool
+) -> dict[str, Any]:
+    if not isinstance(data.get("user"), dict):
+        raise _unexpected_managed_read_response(resp, "user_profile", data)
+    if raw:
+        return data
+    out = dict(data)
+    out["user"] = _normalize_user_fields(data.get("user"))
+    out["cost"] = _int_field(data.get("cost"), _USER_PROFILE_COST)
+    return out
+
+
+def _normalize_comments_data(
+    resp: Any, data: dict[str, Any], *, raw: bool
+) -> dict[str, Any]:
+    raw_comments = data.get("comments")
+    if not isinstance(raw_comments, list) or any(
+        not isinstance(comment, dict) for comment in raw_comments
+    ):
+        raise _unexpected_managed_read_response(resp, "comments", data)
+    if raw:
+        return data
+    out = dict(data)
+    out["comments"] = [_normalize_comment(comment) for comment in raw_comments]
+    out["cursor"] = _int_field(data.get("cursor"), 0)
+    out["has_more"] = 1 if _has_more_value(data.get("has_more")) else 0
+    out["cost"] = _int_field(data.get("cost"), _COMMENTS_COST)
+    return out
+
+
+def _raise_for_managed_read_error(resp: httpx.Response, endpoint: str = "creator_posts") -> None:
     """Map managed-read errors: 402 plan_required/quota, 503 unavailable, 400/422 detail."""
     status = getattr(resp, "status_code", 200)
     body = _safe_response_body(resp)
@@ -73,7 +304,7 @@ def _raise_for_creator_posts_error(resp: httpx.Response) -> None:
         upgrade_url = str(body.get("upgrade_url") or "").strip() or DEFAULT_UPGRADE_URL
         plans = ", ".join(required_plans) if required_plans else "a paid plan"
         exc = QuotaExceededError(
-            f"signing server: creator_posts requires a paid plan (current plan: {plan!r}; "
+            f"signing server: {endpoint} requires a paid plan (current plan: {plan!r}; "
             f"required plans: {plans}). Upgrade at {upgrade_url}",
             plan=plan,
             limit=None,
@@ -92,7 +323,7 @@ def _raise_for_creator_posts_error(resp: httpx.Response) -> None:
     if status == 503:
         raw_text = getattr(resp, "text", "")
         text = raw_text.strip() if isinstance(raw_text, str) else ""
-        parts = ["signing server: creator_posts unavailable (HTTP 503)"]
+        parts = [f"signing server: {endpoint} unavailable (HTTP 503)"]
         if err_code:
             parts.append(err_code)
         if detail and detail != err_code:
@@ -108,12 +339,44 @@ def _raise_for_creator_posts_error(resp: httpx.Response) -> None:
     if status in (400, 422):
         msg = detail or err_code or f"request rejected (HTTP {status})"
         raise InvalidRequest(
-            f"signing server: creator_posts: {msg}",
+            f"signing server: {endpoint}: {msg}",
             code=err_code or None,
             http_status=status,
         )
 
     _handle_error(resp)
+
+
+def _raise_for_creator_posts_error(resp: httpx.Response) -> None:
+    """Backward-compatible alias for the ``creator_posts`` error mapping."""
+    _raise_for_managed_read_error(resp, "creator_posts")
+
+
+def _managed_read_body(resp: Any, endpoint: str) -> dict[str, Any]:
+    """Return the parsed JSON object or raise :class:`ServerError` on malformed 200s."""
+    data = _safe_response_body(resp)
+    if not data:
+        raw_text = getattr(resp, "text", "")
+        raw = raw_text.strip()[:200] if isinstance(raw_text, str) else ""
+        raise ServerError(
+            f"signing server: {endpoint} returned an unexpected response: {raw or 'empty body'}",
+            http_status=getattr(resp, "status_code", None),
+        )
+    return data
+
+
+def _unexpected_managed_read_response(
+    resp: Any, endpoint: str, data: Any
+) -> ServerError:
+    if isinstance(data, dict):
+        detail = str(data)[:200]
+    else:
+        raw_text = getattr(resp, "text", "")
+        detail = raw_text.strip()[:200] if isinstance(raw_text, str) else ""
+    return ServerError(
+        f"signing server: {endpoint} returned an unexpected response: {detail or 'empty body'}",
+        http_status=getattr(resp, "status_code", None),
+    )
 
 
 def _creator_posts_page_items(
@@ -365,15 +628,110 @@ class RemoteSigner:
         resp = self._client.get(f"{self._url}/v1/data/creator_posts", params=params)
         self._record_quota(resp)
         _raise_for_creator_posts_error(resp)
-        data = _safe_response_body(resp)
-        if not data:
-            raw_text = getattr(resp, "text", "")
-            raw = raw_text.strip()[:200] if isinstance(raw_text, str) else ""
-            raise ServerError(
-                f"signing server: creator_posts returned an unexpected response: {raw or 'empty body'}",
-                http_status=getattr(resp, "status_code", None),
-            )
-        return data
+        return _managed_read_body(resp, "creator_posts")
+
+    def user_profile(
+        self,
+        username: str = "",
+        sec_user_id: str = "",
+        *,
+        raw: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch a TikTok user profile via ``GET /v1/data/user_profile``.
+
+        Managed read-only endpoint (paid plans; 1 quota unit charged on success).
+        Provide ``username`` (whitespace and leading ``@`` are stripped) and/or
+        ``sec_user_id``; only non-empty parameters are sent. Returns the
+        normalized ``{user, cost}`` response, or the raw parsed JSON object when
+        ``raw=True``. ``402 plan_required``/``quota_exceeded`` raise
+        :class:`QuotaExceededError`, ``503`` raises :class:`ServerError` and
+        malformed 200 payloads raise :class:`ServerError`. ``last_quota`` is
+        updated from ``X-Quota-*`` headers on every response.
+        """
+        params = _user_profile_params(username, sec_user_id)
+        resp = self._client.get(f"{self._url}/v1/data/user_profile", params=params)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, "user_profile")
+        data = _managed_read_body(resp, "user_profile")
+        return _normalize_user_profile_data(resp, data, raw=bool(raw))
+
+    def comments(
+        self,
+        aweme_id: str,
+        cursor: int = 0,
+        count: int = 20,
+        *,
+        raw: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch one page of comments via ``GET /v1/data/comments``.
+
+        Managed read-only endpoint (paid plans; 2 quota units charged on success,
+        including an empty valid ``comments`` list). Returns the normalized
+        ``{comments, cursor, has_more, cost}`` response, or the raw parsed JSON
+        object when ``raw=True``. Error mapping and ``X-Quota-*`` tracking match
+        :meth:`user_profile`/:meth:`creator_posts`.
+        """
+        params = _comments_params(aweme_id, cursor, count)
+        resp = self._client.get(f"{self._url}/v1/data/comments", params=params)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, "comments")
+        data = _managed_read_body(resp, "comments")
+        return _normalize_comments_data(resp, data, raw=bool(raw))
+
+    def iter_comments(
+        self,
+        aweme_id: str,
+        max_pages: int = 10,
+        *,
+        count: int = 20,
+        limit: int | None = None,
+        cursor: int = 0,
+    ) -> Iterator[dict[str, Any]]:
+        """Yield individual comments across pages of :meth:`comments`.
+
+        Arguments are validated eagerly: ``aweme_id`` non-empty, ``max_pages``
+        >= 1, ``count`` 1..50, ``limit`` None or >= 1, ``cursor`` >= 0. Follows
+        the page cursor while ``has_more`` is truthy, stopping at ``max_pages``,
+        ``limit`` items, an empty page, a falsy ``has_more``, or when the cursor
+        is missing or stops advancing. Each fetched page costs 2 quota units.
+        """
+        aweme, start_cursor, page_size, pages, max_items = _iter_comments_args(
+            aweme_id, max_pages, count, limit, cursor,
+        )
+        return self._iter_comments(
+            aweme,
+            cursor=start_cursor,
+            count=page_size,
+            max_pages=pages,
+            limit=max_items,
+        )
+
+    def _iter_comments(
+        self,
+        aweme_id: str,
+        *,
+        cursor: int,
+        count: int,
+        max_pages: int,
+        limit: int | None,
+    ) -> Iterator[dict[str, Any]]:
+        current = cursor
+        yielded = 0
+        page_idx = 0
+        while page_idx < max_pages:
+            page = self.comments(aweme_id, cursor=current, count=count)
+            items, next_cursor, has_more = _comments_page_items(page, current)
+            page_idx += 1
+            if not items:
+                return
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            if not has_more or next_cursor is None or next_cursor == current:
+                return
+            current = next_cursor
 
     def iter_creator_posts(
         self,
@@ -593,15 +951,86 @@ class AsyncRemoteSigner:
         resp = await self._client.get(f"{self._url}/v1/data/creator_posts", params=params)
         self._record_quota(resp)
         _raise_for_creator_posts_error(resp)
-        data = _safe_response_body(resp)
-        if not data:
-            raw_text = getattr(resp, "text", "")
-            raw = raw_text.strip()[:200] if isinstance(raw_text, str) else ""
-            raise ServerError(
-                f"signing server: creator_posts returned an unexpected response: {raw or 'empty body'}",
-                http_status=getattr(resp, "status_code", None),
-            )
-        return data
+        return _managed_read_body(resp, "creator_posts")
+
+    async def user_profile(
+        self,
+        username: str = "",
+        sec_user_id: str = "",
+        *,
+        raw: bool = False,
+    ) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.user_profile`."""
+        params = _user_profile_params(username, sec_user_id)
+        resp = await self._client.get(f"{self._url}/v1/data/user_profile", params=params)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, "user_profile")
+        data = _managed_read_body(resp, "user_profile")
+        return _normalize_user_profile_data(resp, data, raw=bool(raw))
+
+    async def comments(
+        self,
+        aweme_id: str,
+        cursor: int = 0,
+        count: int = 20,
+        *,
+        raw: bool = False,
+    ) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.comments`."""
+        params = _comments_params(aweme_id, cursor, count)
+        resp = await self._client.get(f"{self._url}/v1/data/comments", params=params)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, "comments")
+        data = _managed_read_body(resp, "comments")
+        return _normalize_comments_data(resp, data, raw=bool(raw))
+
+    def iter_comments(
+        self,
+        aweme_id: str,
+        max_pages: int = 10,
+        *,
+        count: int = 20,
+        limit: int | None = None,
+        cursor: int = 0,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Async counterpart of :meth:`RemoteSigner.iter_comments`."""
+        aweme, start_cursor, page_size, pages, max_items = _iter_comments_args(
+            aweme_id, max_pages, count, limit, cursor,
+        )
+        return self._iter_comments(
+            aweme,
+            cursor=start_cursor,
+            count=page_size,
+            max_pages=pages,
+            limit=max_items,
+        )
+
+    async def _iter_comments(
+        self,
+        aweme_id: str,
+        *,
+        cursor: int,
+        count: int,
+        max_pages: int,
+        limit: int | None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        current = cursor
+        yielded = 0
+        page_idx = 0
+        while page_idx < max_pages:
+            page = await self.comments(aweme_id, cursor=current, count=count)
+            items, next_cursor, has_more = _comments_page_items(page, current)
+            page_idx += 1
+            if not items:
+                return
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            if not has_more or next_cursor is None or next_cursor == current:
+                return
+            current = next_cursor
 
     def iter_creator_posts(
         self,
