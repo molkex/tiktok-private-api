@@ -6,7 +6,11 @@ import unittest
 from unittest import mock
 
 from tiktokflow.api.enrollment import Enrollment, EnrollmentReport
-from tiktokflow.api.registration import register_email_account
+from tiktokflow.api.passport import PassportAPI
+from tiktokflow.api.registration import (
+    register_email_account,
+    register_email_account_48,
+)
 from tiktokflow.api.writes import sticky_write
 from tiktokflow.core import bdturing
 
@@ -14,6 +18,9 @@ from tiktokflow.core import bdturing
 class _Device:
     device_id = "did_1"
     install_id = "iid_1"
+
+    def update_session(self, *a, **k):
+        return None
 
 
 class _Transport:
@@ -28,6 +35,39 @@ class _Transport:
             if path.endswith(suffix):
                 return value
         return {"status_code": 0}
+
+
+import types as _types
+
+
+class _Transport48(_Transport):
+    def get(self, path, **kw):
+        self.calls.append(path)
+        for suffix, value in self._responses.items():
+            if path.endswith(suffix):
+                return value
+        return {"status_code": 0}
+
+    def post(self, path, **kw):
+        self.calls.append(path)
+        resp_data = {"status_code": 0}
+        for suffix, value in self._responses.items():
+            if path.endswith(suffix):
+                resp_data = value
+                break
+        if kw.get("raw"):
+            import json as _json
+
+            content = _json.dumps(resp_data).encode()
+            fake = _types.SimpleNamespace()
+            fake.cookies = {}
+            fake.status_code = int(resp_data.get("status_code", 200) or 200)
+            fake.headers = {"content-type": "application/json"}
+            fake.content = content
+            fake.text = content.decode()
+            fake.json = lambda: resp_data
+            return fake
+        return resp_data
 
 
 class TestEnrollment(unittest.TestCase):
@@ -480,6 +520,110 @@ class TestPassportCaptchaDetection(unittest.TestCase):
             (False, None),
         )
 
+
+class TestPassport48Methods(unittest.TestCase):
+    def _api(self, responses=None):
+        t = _Transport48(responses or {})
+        return PassportAPI(t), t
+
+    def test_verify_age_hits_aweme_endpoint(self):
+        api, t = self._api()
+        api.verify_age("2000-12-22")
+        self.assertTrue(any("/aweme/v3/verification/age/" in p for p in t.calls))
+
+    def test_record_consent_hits_consent_endpoint(self):
+        api, t = self._api()
+        api.record_consent(birthday="2000-12-22")
+        self.assertTrue(any("/consent/api/record/create/v2" in p for p in t.calls))
+
+    def test_register_verify_login_hits_endpoint(self):
+        api, t = self._api()
+        api.register_verify_login("a@b.test", "key1", birthday="2000-12-22")
+        self.assertTrue(any("/passport/email/register_verify_login/" in p for p in t.calls))
+
+    def test_email_code_login_forwards_48_fields(self):
+        api, t = self._api()
+        api.email_code_login(
+            "a@b.test", "123456", type_=3433,
+            account_sdk_source="app", enable_account_selection=1,
+            multi_login=1, scene=0,
+        )
+        self.assertTrue(any("/passport/app/email/code_login/" in p for p in t.calls))
+
+    def test_aliases_resolve(self):
+        api, _t = self._api()
+        for name in ("age_verify", "verification_age", "check_age", "age_verification",
+                     "consent_record", "create_consent", "consent_create",
+                     "email_register_verify_login", "register_verify"):
+            self.assertTrue(hasattr(api, name), name)
+
+
+class TestRegistrationFlow48(unittest.TestCase):
+    def _make(self, responses):
+        t = _Transport48(responses)
+        passport = PassportAPI(t)
+        client = _Client(passport, enroll_report=EnrollmentReport(seed_ok=True))
+        client.device = t.device
+        client.passport = passport
+        return client, t
+
+    def test_happy_path(self):
+        client, t = self._make({
+            "/passport/email/send_code/": {"status_code": 0, "data": {"email_ticket": "t"}},
+            "/passport/app/email/code_login/": {"status_code": 0, "data": {"email_code_key": "key1"}},
+            "/aweme/v3/verification/age/": {"status_code": 0, "data": {"is_eligible": True}},
+            "/consent/api/record/create/v2": {"status_code": 0},
+            "/passport/email/register_verify_login/": {"status_code": 0},
+        })
+        result = register_email_account_48(
+            client, mailbox=_Mailbox(), password="pw123456", pre_enroll_wait=0,
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(result.step, "done")
+        self.assertTrue(any(p.endswith("/passport/email/send_code/") for p in t.calls))
+        self.assertTrue(any(p.endswith("/passport/app/email/code_login/") for p in t.calls))
+        self.assertTrue(any(p.endswith("/aweme/v3/verification/age/") for p in t.calls))
+        self.assertTrue(any("/consent/api/record/create/v2" in p for p in t.calls))
+        self.assertTrue(any(p.endswith("/passport/email/register_verify_login/") for p in t.calls))
+
+    def test_phone_gate_final_step(self):
+        client, _t = self._make({
+            "/passport/email/send_code/": {"status_code": 0},
+            "/passport/app/email/code_login/": {"status_code": 0, "data": {"email_code_key": "key1"}},
+            "/aweme/v3/verification/age/": {"status_code": 0},
+            "/consent/api/record/create/v2": {"status_code": 0},
+            "/passport/email/register_verify_login/": {
+                "message": "error",
+                "data": {"error_code": 2100, "is_register_for_verify": True},
+            },
+        })
+        result = register_email_account_48(
+            client, mailbox=_Mailbox(), password="x", pre_enroll_wait=0,
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.step, "register_verify_login")
+        self.assertEqual(result.error, "phone_gate")
+        self.assertEqual(result.error_code, "2100")
+
+    def test_send_code_rejected_stops_early(self):
+        client, _t = self._make({
+            "/passport/email/send_code/": {"_empty": True, "status_code": -1},
+        })
+        result = register_email_account_48(
+            client, mailbox=_Mailbox(), password="x", pre_enroll_wait=0,
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.step, "send_code")
+
+    def test_missing_code_stops_before_login(self):
+        client, _t = self._make({
+            "/passport/email/send_code/": {"status_code": 0},
+        })
+        result = register_email_account_48(
+            client, mailbox=_Mailbox(code=""), password="x", pre_enroll_wait=0,
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "no_code_in_mailbox")
 
 if __name__ == "__main__":
     unittest.main()

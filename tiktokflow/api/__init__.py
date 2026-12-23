@@ -27,7 +27,11 @@ from .music import MusicAPI
 from .notice import NoticeAPI
 from .enrollment import AsyncEnrollment, Enrollment, EnrollmentReport
 from .passport import PassportAPI
-from .registration import RegistrationResult, register_email_account
+from .registration import (
+    RegistrationResult,
+    register_email_account,
+    register_email_account_48,
+)
 from .search import SearchAPI
 from .social import SocialAPI
 from .upload import UploadAPI

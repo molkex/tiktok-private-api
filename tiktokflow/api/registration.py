@@ -238,3 +238,155 @@ def register_email_account(
     result.ok = True
     result.step = "done"
     return result
+
+
+def _extract_email_code_key(resp: Any) -> str:
+    if not isinstance(resp, dict):
+        return ""
+    data = resp.get("data")
+    if isinstance(data, dict):
+        for key in ("email_code_key", "email_code", "code_key"):
+            val = data.get(key)
+            if val:
+                return str(val)
+    return ""
+
+
+def register_email_account_48(
+    client: Any,
+    *,
+    mailbox: Any,
+    password: str,
+    birthday: str = "2000-12-22",
+    captcha: str | None = None,
+    wait_code_timeout: float = 180.0,
+    enroll: bool = True,
+    include_dc: bool = True,
+    pre_enroll: bool = True,
+    pre_enroll_wait: float = 15.0,
+    consent_fields: dict[str, Any] | None = None,
+) -> RegistrationResult:
+    """Register a TikTok account following the real Android 48.2.4 flow:
+
+    send_email_code(scene=register) -> wait for the 6-digit code ->
+    email_code_login(type=3433, ...) -> age verification -> consent record ->
+    register_verify_login -> (typically) phone_gate (error 2100).
+
+    Backward-compatible: does not alter register_email_account(). A rejected
+    step is reported in ``step`` / ``error`` instead of raising.
+    """
+    result = RegistrationResult(password=password)
+
+    email = mailbox.address() if hasattr(mailbox, "address") else str(mailbox)
+    result.email = email
+
+    result.step = "pre_enroll"
+    pre_enroll_error = ""
+    if pre_enroll and hasattr(client, "enroll"):
+        try:
+            client.enroll(include_dc=False)
+        except Exception as exc:
+            pre_enroll_error = f"pre_enroll:{type(exc).__name__}"
+        if pre_enroll_wait:
+            time.sleep(pre_enroll_wait)
+
+    result.step = "send_code"
+    resp = client.passport.send_email_code(email, scene="register", captcha=captcha)
+    classified = _classify(resp)
+    if not classified[0]:
+        return _record_failure(result, classified)
+
+    result.step = "wait_code"
+    code = ""
+    if hasattr(mailbox, "wait_code"):
+        code = mailbox.wait_code(timeout=wait_code_timeout)
+    if not code:
+        result.error = "no_code_in_mailbox"
+        result.error_class = "mailbox_timeout"
+        result.error_detail = "no verification code arrived before timeout"
+        return result
+
+    result.step = "email_code_login"
+    resp = client.passport.email_code_login(
+        email,
+        code,
+        type_=3433,
+        account_sdk_source="app",
+        enable_account_selection=1,
+        multi_login=1,
+        scene=0,
+        captcha=captcha,
+    )
+    classified = _classify(resp)
+    ok, why, _code, _klass, _detail = classified
+    if not ok and why != "phone_gate":
+        return _record_failure(result, classified)
+
+    email_code_key = _extract_email_code_key(resp)
+
+    result.step = "verify_age"
+    try:
+        resp = client.passport.verify_age(birthday)
+    except Exception as exc:
+        result.error = f"verify_age:{type(exc).__name__}"
+        result.error_class = "exception"
+        result.error_detail = str(exc)
+        return result
+    classified = _classify(resp)
+    if not classified[0] and classified[1] != "phone_gate":
+        return _record_failure(result, classified)
+
+    result.step = "record_consent"
+    fields = dict(consent_fields or {})
+    fields.setdefault("birthday", birthday)
+    try:
+        resp = client.passport.record_consent(**fields)
+    except Exception as exc:
+        result.error = f"record_consent:{type(exc).__name__}"
+        result.error_class = "exception"
+        result.error_detail = str(exc)
+        return result
+    classified = _classify(resp)
+    if not classified[0] and classified[1] != "phone_gate":
+        return _record_failure(result, classified)
+
+    result.step = "register_verify_login"
+    resp = client.passport.register_verify_login(
+        email,
+        email_code_key or "",
+        birthday=birthday,
+        captcha=captcha,
+    )
+    classified = _classify(resp)
+    if not classified[0]:
+        return _record_failure(result, classified)
+
+    device = getattr(client, "device", None)
+    result.session_id = str(getattr(device, "session_id", "") or "")
+    result.user_id = str(getattr(device, "user_id", "") or "")
+
+    if enroll and hasattr(client, "enroll"):
+        result.step = "enroll"
+        try:
+            report = client.enroll(include_dc=include_dc)
+            result.enrollment = (
+                report.to_dict() if hasattr(report, "to_dict") else dict(report or {})
+            )
+        except Exception as exc:
+            result.enrollment = {"error": type(exc).__name__}
+
+    if pre_enroll_error:
+        if isinstance(result.enrollment, dict):
+            result.enrollment.setdefault("pre_enroll_error", pre_enroll_error)
+        else:
+            result.enrollment = {"pre_enroll_error": pre_enroll_error}
+    result.ok = True
+    result.step = "done"
+    return result
+
+
+# Aliases for the 48.2.4 flow.
+register_email_account_v2 = register_email_account_48
+register_email_account_code_login = register_email_account_48
+register_email_account_48_2_4 = register_email_account_48
+register_email_account_full = register_email_account_48

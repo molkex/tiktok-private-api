@@ -1885,10 +1885,37 @@ class AsyncPassportAPI:
     ) -> dict[str, Any]:
         return await self.user_login(username=username, password=password, captcha=captcha)
 
-    async def email_code_login(self, email: str, code: str, *, type_: int = 13) -> dict[str, Any]:
-        return await self._login_request("/passport/app/email/code_login/", {
-            "email": email, "code": code, "type": str(type_), "mix_mode": "1",
-        })
+    async def email_code_login(
+        self,
+        email: str,
+        code: str,
+        *,
+        type_: int = 13,
+        account_sdk_source: str | None = None,
+        mix_mode: str = "1",
+        enable_account_selection: Any = None,
+        multi_login: Any = None,
+        scene: Any = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        from .passport import _mix
+
+        data: dict[str, Any] = {
+            "email": email,
+            "code": code,
+            "type": str(type_),
+            "mix_mode": mix_mode,
+        }
+        if account_sdk_source is not None:
+            data["account_sdk_source"] = account_sdk_source
+        if enable_account_selection is not None:
+            data["enable_account_selection"] = str(enable_account_selection)
+        if multi_login is not None:
+            data["multi_login"] = str(multi_login)
+        if scene is not None:
+            data["scene"] = str(scene)
+        data.update(extra)
+        return await self._login_request("/passport/app/email/code_login/", data)
 
     @staticmethod
     def _oauth_params(
@@ -2084,6 +2111,78 @@ class AsyncPassportAPI:
             headers=self._csrf_headers(),
             full_sign=True,
         )
+
+    async def verify_age(
+        self,
+        birthday: str,
+        *,
+        update_birthdate_type: Any = 1,
+        session_registered: Any = 1,
+        **params: Any,
+    ) -> dict[str, Any]:
+        q: dict[str, Any] = {
+            "birthday": birthday,
+            "update_birthdate_type": str(update_birthdate_type),
+            "session_registered": str(session_registered),
+        }
+        for k, v in params.items():
+            q[k] = v if isinstance(v, str) else str(v)
+        return await self._t.get("/aweme/v3/verification/age/", params=q, full_sign=True)
+
+    async def record_consent(
+        self,
+        *,
+        birthday: str | None = None,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = {}
+        if birthday is not None:
+            data["birthday"] = birthday
+        data.update(fields)
+        return await self._t.post("/consent/api/record/create/v2", data=data, full_sign=True)
+
+    async def register_verify_login(
+        self,
+        email: str,
+        email_code_key: str,
+        *,
+        birthday: str | None = None,
+        type_: int = 3433,
+        account_sdk_source: str = "app",
+        mix_mode: str = "1",
+        fixed_mix_mode: str = "1",
+        multi_login: Any = 1,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        from .passport import _mix
+
+        data: dict[str, Any] = {
+            "email_code_key": email_code_key,
+            "fixed_mix_mode": fixed_mix_mode,
+            "account_sdk_source": account_sdk_source,
+            "mix_mode": mix_mode,
+            "multi_login": str(multi_login),
+            "type": str(type_),
+            "email": _mix(email),
+        }
+        if birthday is not None:
+            data["birthday"] = birthday
+        data.update(extra)
+        return await self._login_request("/passport/email/register_verify_login/", data, sign_mode="register")
+
+    # aliases
+    age_verify = verify_age
+    verification_age = verify_age
+    check_age = verify_age
+    age_verification = verify_age
+    consent_record = record_consent
+    create_consent = record_consent
+    consent_create = record_consent
+    record_consent_v2 = record_consent
+    email_register_verify_login = register_verify_login
+    email_verify_register_login = register_verify_login
+    register_verify = register_verify_login
+
 
 
 # ── Live ─────────────────────────────────────────────────────────────

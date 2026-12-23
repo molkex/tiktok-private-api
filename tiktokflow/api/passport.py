@@ -580,7 +580,19 @@ class PassportAPI:
         as email/mobile login, username branch)."""
         return self.user_login(username=username, password=password, captcha=captcha)
 
-    def email_code_login(self, email: str, code: str, *, type_: int = 13) -> dict[str, Any]:
+    def email_code_login(
+        self,
+        email: str,
+        code: str,
+        *,
+        type_: int = 13,
+        account_sdk_source: str | None = None,
+        mix_mode: str = "1",
+        enable_account_selection: Any = None,
+        multi_login: Any = None,
+        scene: Any = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
         """/passport/app/email/code_login/ — passwordless login: email +
         verification code (send the code first via
         send_email_code(email, scene="login")). Captures session cookies.
@@ -589,13 +601,27 @@ class PassportAPI:
         mix_mode=1. `type_` mirrors the client's
         AccountLoginSignupUnificationExperiment flag: 13 = legacy flow,
         16 = the newer unified login/signup flow; both were seen as literal
-        constants in the decompiled source."""
-        return self._login_request("/passport/app/email/code_login/", {
+        constants in the decompiled source.
+
+        The 48.2.4 signup flow calls this endpoint with type=3433 plus
+        account_sdk_source=app, enable_account_selection=1, multi_login=1
+        and scene=0; pass those through when driving that flow."""
+        data: dict[str, Any] = {
             "email": email,
             "code": code,
             "type": str(type_),
-            "mix_mode": "1",
-        })
+            "mix_mode": mix_mode,
+        }
+        if account_sdk_source is not None:
+            data["account_sdk_source"] = account_sdk_source
+        if enable_account_selection is not None:
+            data["enable_account_selection"] = str(enable_account_selection)
+        if multi_login is not None:
+            data["multi_login"] = str(multi_login)
+        if scene is not None:
+            data["scene"] = str(scene)
+        data.update(extra)
+        return self._login_request("/passport/app/email/code_login/", data)
 
     def _oauth_params(
         self,
@@ -787,6 +813,94 @@ class PassportAPI:
             "login_name": username,
             "mix_mode": "1",
         }, full_sign=True)
+
+    # ------------------------------------------------------------------
+    # 48.2.4 EMAIL SIGNUP FLOW — age / consent / register_verify_login
+    # ------------------------------------------------------------------
+
+    def verify_age(
+        self,
+        birthday: str,
+        *,
+        update_birthdate_type: Any = 1,
+        session_registered: Any = 1,
+        **params: Any,
+    ) -> dict[str, Any]:
+        """/aweme/v3/verification/age/ — submit the birthdate collected on
+        the signup birthday screen. Returns is_eligible + the resulting
+        age bucket. Used by the 48.2.4 email signup flow between
+        email_code_login and register_verify_login."""
+        q: dict[str, Any] = {
+            "birthday": birthday,
+            "update_birthdate_type": str(update_birthdate_type),
+            "session_registered": str(session_registered),
+        }
+        for k, v in params.items():
+            q[k] = v if isinstance(v, str) else str(v)
+        return self._t.get("/aweme/v3/verification/age/", params=q, full_sign=True)
+
+    def record_consent(
+        self,
+        *,
+        birthday: str | None = None,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        """/consent/api/record/create/v2 — record the user's consent to the
+        terms/privacy policy collected during signup. Used by the 48.2.4
+        email signup flow."""
+        data: dict[str, Any] = {}
+        if birthday is not None:
+            data["birthday"] = birthday
+        data.update(fields)
+        return self._t.post("/consent/api/record/create/v2", data=data, full_sign=True)
+
+    def register_verify_login(
+        self,
+        email: str,
+        email_code_key: str,
+        *,
+        birthday: str | None = None,
+        type_: int = 3433,
+        account_sdk_source: str = "app",
+        mix_mode: str = "1",
+        fixed_mix_mode: str = "1",
+        multi_login: Any = 1,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """/passport/email/register_verify_login/ — final registration step
+        of the 48.2.4 email signup flow. Takes the email_code_key returned
+        by email_code_login() plus the birthdate and completes account
+        creation. Captures session cookies. Typically answers with
+        error_code 2100 (phone_gate) on success, i.e. the account is
+        created but pending phone verification."""
+        data: dict[str, Any] = {
+            "email_code_key": email_code_key,
+            "fixed_mix_mode": fixed_mix_mode,
+            "account_sdk_source": account_sdk_source,
+            "mix_mode": mix_mode,
+            "multi_login": str(multi_login),
+            "type": str(type_),
+            "email": _mix(email),
+        }
+        if birthday is not None:
+            data["birthday"] = birthday
+        data.update(extra)
+        return self._login_request(
+            "/passport/email/register_verify_login/", data, sign_mode="register",
+        )
+
+    # Backward/alias names for the 48.2.4 steps above.
+    age_verify = verify_age
+    verification_age = verify_age
+    check_age = verify_age
+    age_verification = verify_age
+    consent_record = record_consent
+    create_consent = record_consent
+    consent_create = record_consent
+    record_consent_v2 = record_consent
+    email_register_verify_login = register_verify_login
+    email_verify_register_login = register_verify_login
+    register_verify = register_verify_login
 
     # ------------------------------------------------------------------
     # ACCOUNT / PASSWORD — code verification tickets, reset, change, set
