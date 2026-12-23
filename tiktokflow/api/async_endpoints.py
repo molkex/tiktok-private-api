@@ -19,7 +19,7 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterable
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable
 
 from ..core.constants import SEARCH_BASE, USDS_BASE
 from ..core.media import (
@@ -36,6 +36,7 @@ from .upload import (
     UPLOAD_AUTHKEY,
     VOD_SERVICE_IMAGEX,
     VOD_SERVICE_VOD,
+    _authkey_credentials,
     _build_commit_body,
     _build_image_item,
     _build_photo_create_params,
@@ -44,6 +45,7 @@ from .upload import (
     _build_vod_request_spec,
     _extract_apply_upload_node,
     _extract_vod_ref,
+    _is_stale_authkey_error,
     _parse_put_object_response,
     _parse_vod_response,
 )
@@ -880,13 +882,15 @@ class AsyncUploadAPI:
             await asyncio.to_thread(validate_video_file, path)
 
         creds = await self._authkey()
-        video_cfg = creds.get("video_config") or {}
-        auth2 = video_cfg.get("authorization2") or {}
+        auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_VOD)
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing video_config.authorization2: {creds}")
 
         data = await asyncio.to_thread(_read_file_bytes, path)
-        vid, meta = await self._vod_upload_file(data, auth2, service=VOD_SERVICE_VOD, file_type="video")
+        vid, meta = await self._vod_upload_file(
+            data, auth2, service=VOD_SERVICE_VOD, file_type="video",
+            host=host, refresh_auth=self._authkey,
+        )
         data_params = _build_video_create_params(
             vid,
             meta,
@@ -921,8 +925,7 @@ class AsyncUploadAPI:
                 raise InvalidRequest(f"no such file: {p}")
 
         creds = await self._authkey()
-        photo_cfg = creds.get("photo_upload_config") or {}
-        auth2 = photo_cfg.get("authorization2") or {}
+        auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_IMAGEX)
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing photo_upload_config.authorization2: {creds}")
 
@@ -935,6 +938,7 @@ class AsyncUploadAPI:
                 ref, meta = await self._vod_upload_file(
                     data, auth2, service=VOD_SERVICE_IMAGEX, file_type="image",
                     apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
+                    host=host, refresh_auth=self._authkey,
                 )
                 return _build_image_item(ref, meta)
 
@@ -963,9 +967,26 @@ class AsyncUploadAPI:
         file_type: str,
         apply_action: str = "ApplyUploadInner",
         commit_action: str = "CommitUploadInner",
+        host: str = "",
+        refresh_auth: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         space = auth2.get("space_name", "")
-        apply_resp = await self._vod_call(apply_action, "GET", auth2, service=service, file_type=file_type)
+        try:
+            apply_resp = await self._vod_call(
+                apply_action, "GET", auth2, service=service, file_type=file_type, host=host,
+            )
+        except InvalidRequest as exc:
+            # STS keys rotate per region/cluster; a stale one fails Apply with
+            # CheckAuthenticationError/100029. Fetch a fresh authkey once and retry.
+            if not (refresh_auth and _is_stale_authkey_error(exc)):
+                raise
+            auth2, host = _authkey_credentials(await refresh_auth(), service=service)
+            if not auth2:
+                raise
+            space = auth2.get("space_name", "") or space
+            apply_resp = await self._vod_call(
+                apply_action, "GET", auth2, service=service, file_type=file_type, host=host,
+            )
         upload_host, session_key, first_store = _extract_apply_upload_node(apply_resp, apply_action)
 
         await self._put_object(data, first_store, upload_host, space=space, file_type=file_type)
@@ -973,6 +994,7 @@ class AsyncUploadAPI:
         commit_body = _build_commit_body(session_key, service)
         commit_resp = await self._vod_call(
             commit_action, "POST", auth2, service=service, file_type=file_type, body=commit_body,
+            host=host,
         )
         vid, uri, meta = _extract_vod_ref(commit_resp)
         if not vid and not uri:
@@ -988,9 +1010,10 @@ class AsyncUploadAPI:
         service: str,
         file_type: str,
         body: bytes = b"",
+        host: str = "",
     ) -> dict[str, Any]:
         full_url, headers = _build_vod_request_spec(
-            self._t, action, method, auth2, service=service, file_type=file_type, body=body,
+            self._t, action, method, auth2, service=service, file_type=file_type, body=body, host=host,
         )
         try:
             raw = await self._t.request(
@@ -998,7 +1021,7 @@ class AsyncUploadAPI:
                 content=body if body else None, headers=headers,
             )
         except TikTokError as e:
-            raise InvalidRequest(f"VOD {action} failed: {e}") from e
+            raise InvalidRequest(f"VOD {action} failed: {e}", code=getattr(e, "code", None)) from e
         return _parse_vod_response(raw, action)
 
     async def _put_object(

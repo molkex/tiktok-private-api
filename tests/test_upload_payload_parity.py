@@ -8,16 +8,24 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from urllib.parse import urlparse
 
 from tiktokflow.android.device import Device
 from tiktokflow.api.async_endpoints import AsyncUploadAPI
 from tiktokflow.api.upload import (
     CREATE_AWEME,
+    UPLOAD_AUTHKEY,
+    VOD_SERVICE_IMAGEX,
+    VOD_SERVICE_VOD,
     UploadAPI,
+    _authkey_credentials,
     _build_image_item,
     _build_photo_create_params,
+    _build_video_create_params,
+    _build_vod_request_spec,
     _cover_tsp_seconds,
     _extract_dimensions,
+    _normalize_music_id,
     _resolve_privacy,
 )
 from tiktokflow.errors import InvalidRequest
@@ -370,6 +378,299 @@ class TestAsyncUploadPayloads(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(ipc["images"][1]["uri"], "uri-1")
                     self.assertEqual(json.loads(data["image_post_info"]), ipc)
                     self.assertNotIn("visibility_type", data)
+
+
+def _authkey_bundle(
+    *,
+    video_host: str = "",
+    image_host: str = "",
+    access_key: str = "ak",
+    space: str = "sp",
+) -> dict:
+    auth2 = {
+        "space_name": space,
+        "access_key_id": access_key,
+        "secret_access_key": "sk",
+        "session_token": "st",
+    }
+    return {
+        "video_config": {"videoHostName": video_host, "authorization2": dict(auth2)},
+        "img_config": {"imageHostName": image_host, "authorization2": dict(auth2)},
+        "photo_upload_config": {"authorization2": dict(auth2)},
+    }
+
+
+def _upload_node(host: str = "up.tiktokv.com", uri: str = "tos/obj", key: str = "sess") -> dict:
+    return {
+        "Result": {
+            "InnerUploadAddress": {
+                "UploadNodes": [{
+                    "UploadHost": host,
+                    "SessionKey": key,
+                    "StoreInfos": [{"StoreUri": uri, "Auth": "tos-auth"}],
+                }]
+            }
+        }
+    }
+
+
+def _commit_response(vid: str = "", uri: str = "") -> dict:
+    return {
+        "Result": {
+            "Results": [{
+                "Vid": vid,
+                "VideoMeta": {"Width": 1080, "Height": 1920, "Uri": uri},
+            }]
+        }
+    }
+
+
+class _VodTransport:
+    """Scripted sync transport: authkey GET, VOD requests, create POST."""
+
+    def __init__(self, device, *, authkey, request_handler):
+        self.device = device
+        self.base_url = "https://api16-normal-c-useast2a.tiktokv.com"
+        self._authkey = authkey
+        self._request_handler = request_handler
+        self.authkey_calls = 0
+        self.requests: list[str] = []
+
+    def get(self, path: str, **kw):
+        self.assert_authkey(path)
+        self.authkey_calls += 1
+        return self._authkey(self.authkey_calls)
+
+    def post(self, path: str, **kw):
+        return {"status_code": 0, "aweme_id": "42", "posted": kw.get("data")}
+
+    def request(self, method: str, url: str, **kw):
+        self.requests.append(url)
+        return self._request_handler(method, url, kw)
+
+    @staticmethod
+    def assert_authkey(path: str) -> None:
+        if path != UPLOAD_AUTHKEY:
+            raise AssertionError(f"unexpected GET {path}")
+
+
+class _AsyncVodTransport(_VodTransport):
+    async def get(self, path: str, **kw):
+        return super().get(path, **kw)
+
+    async def post(self, path: str, **kw):
+        return super().post(path, **kw)
+
+    async def request(self, method: str, url: str, **kw):
+        self.requests.append(url)
+        return await self._request_handler(method, url, kw)
+
+
+def _stale_authkey_error(access_key: str = "ak-1") -> dict:
+    return {
+        "ResponseMetadata": {
+            "Error": {
+                "Code": "CheckAuthenticationError",
+                "Message": f"accessKey {access_key} can not be found",
+                "CodeN": 100029,
+            }
+        }
+    }
+
+
+class TestAuthkeyHostAndRetry(unittest.TestCase):
+    def test_authkey_credentials_pick_region_hosts(self) -> None:
+        creds = _authkey_bundle(video_host="vod-eu.tiktokv.com", image_host="img-eu.tiktokv.com")
+        self.assertEqual(_authkey_credentials(creds, service=VOD_SERVICE_VOD)[1], "vod-eu.tiktokv.com")
+        self.assertEqual(_authkey_credentials(creds, service=VOD_SERVICE_IMAGEX)[1], "img-eu.tiktokv.com")
+        self.assertEqual(_authkey_credentials({}, service=VOD_SERVICE_VOD), ({}, ""))
+        self.assertEqual(_authkey_credentials({}, service=VOD_SERVICE_IMAGEX), ({}, ""))
+        # a full URL or host:port in the authkey field is reduced to its hostname
+        url_creds = _authkey_bundle(video_host="https://vod-eu.tiktokv.com/base")
+        self.assertEqual(_authkey_credentials(url_creds, service=VOD_SERVICE_VOD)[1], "vod-eu.tiktokv.com")
+        port_creds = _authkey_bundle(video_host="vod-eu.tiktokv.com:443")
+        self.assertEqual(_authkey_credentials(port_creds, service=VOD_SERVICE_VOD)[1], "vod-eu.tiktokv.com")
+
+    def test_sigv4_host_comes_from_authkey_not_transport(self) -> None:
+        transport = SimpleNamespace(
+            device=IOSDevice(region="DE"),
+            base_url="https://api16-normal-c-useast2a.tiktokv.com",
+        )
+        auth2 = {"space_name": "sp", "access_key_id": "ak", "secret_access_key": "sk", "session_token": "st"}
+        signed_hosts: list[str] = []
+        from tiktokflow.api import upload as upload_module
+
+        real_sign = upload_module._sigv4_sign
+
+        def _capture(method, host, path, query, body, *args):
+            signed_hosts.append(host)
+            return real_sign(method, host, path, query, body, *args)
+
+        with patch("tiktokflow.api.upload._sigv4_sign", side_effect=_capture):
+            eu_url, _ = _build_vod_request_spec(
+                transport, "ApplyUploadInner", "GET", auth2,
+                service=VOD_SERVICE_VOD, file_type="video", host="vod-eu.tiktokv.com",
+            )
+            default_url, _ = _build_vod_request_spec(
+                transport, "ApplyUploadInner", "GET", auth2,
+                service=VOD_SERVICE_VOD, file_type="video",
+            )
+        self.assertEqual(urlparse(eu_url).hostname, "vod-eu.tiktokv.com")
+        self.assertEqual(urlparse(default_url).hostname, "api16-normal-c-useast2a.tiktokv.com")
+        self.assertEqual(signed_hosts, ["vod-eu.tiktokv.com", "api16-normal-c-useast2a.tiktokv.com"])
+
+    def test_upload_video_uses_authkey_host_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+
+            def _request(method, url, kw):
+                if "Action=ApplyUploadInner" in url:
+                    return _upload_node()
+                if "/upload/v1/tos/obj" in url:
+                    return {"code": 2000}
+                if "Action=CommitUploadInner" in url:
+                    return _commit_response("vid-eu")
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _VodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: _authkey_bundle(video_host="vod-eu.tiktokv.com"),
+                request_handler=_request,
+            )
+            res = UploadAPI(t).upload_video(video, title="eu")
+            self.assertEqual(res["status_code"], 0)
+            apply_url = next(u for u in t.requests if "Action=ApplyUploadInner" in u)
+            commit_url = next(u for u in t.requests if "Action=CommitUploadInner" in u)
+            self.assertTrue(apply_url.startswith("https://vod-eu.tiktokv.com/top/v1?"))
+            self.assertTrue(commit_url.startswith("https://vod-eu.tiktokv.com/top/v1?"))
+            self.assertTrue(any(u.startswith("https://up.tiktokv.com/upload/v1/tos/obj") for u in t.requests))
+
+    def test_upload_photo_uses_img_host_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            image = _write_media(td, ["img-0.jpg"])[0]
+
+            def _request(method, url, kw):
+                if "Action=ApplyImageUpload" in url:
+                    return _upload_node(uri="tos/img", key="sess-img")
+                if "/upload/v1/tos/img" in url:
+                    return {"code": 2000}
+                if "Action=CommitImageUpload" in url:
+                    return _commit_response(uri="tos://img")
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _VodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: _authkey_bundle(image_host="img-eu.tiktokv.com"),
+                request_handler=_request,
+            )
+            res = UploadAPI(t).upload_photo([image], title="eu", max_workers=1)
+            self.assertEqual(res["status_code"], 0)
+            apply_url = next(u for u in t.requests if "Action=ApplyImageUpload" in u)
+            self.assertEqual(urlparse(apply_url).hostname, "img-eu.tiktokv.com")
+            self.assertEqual(t.authkey_calls, 1)
+
+    def test_apply_retries_once_with_fresh_authkey_on_100029(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+            apply_calls = 0
+            apply_auth: list[str] = []
+
+            def _request(method, url, kw):
+                nonlocal apply_calls
+                if "Action=ApplyUploadInner" in url:
+                    apply_calls += 1
+                    apply_auth.append(kw["headers"]["Authorization"])
+                    if apply_calls == 1:
+                        return _stale_authkey_error("ak-1")
+                    return _upload_node()
+                if "/upload/v1/tos/obj" in url:
+                    return {"code": 2000}
+                if "Action=CommitUploadInner" in url:
+                    return _commit_response("vid-retry")
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _VodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: _authkey_bundle(
+                    video_host="vod-eu.tiktokv.com", access_key=f"ak-{n}",
+                ),
+                request_handler=_request,
+            )
+            res = UploadAPI(t).upload_video(video, title="retry")
+            self.assertEqual(res["status_code"], 0)
+            self.assertEqual(t.authkey_calls, 2)
+            self.assertEqual(apply_calls, 2)
+            self.assertIn("Credential=ak-1/", apply_auth[0])
+            self.assertIn("Credential=ak-2/", apply_auth[1])
+
+    def test_apply_does_not_retry_on_unrelated_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+
+            def _request(method, url, kw):
+                if "Action=ApplyUploadInner" in url:
+                    return {"ResponseMetadata": {"Error": {
+                        "Code": "InvalidArgument", "Message": "bad space", "CodeN": 100001,
+                    }}}
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _VodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: _authkey_bundle(video_host="vod-eu.tiktokv.com"),
+                request_handler=_request,
+            )
+            with self.assertRaises(InvalidRequest):
+                UploadAPI(t).upload_video(video, title="fail")
+            self.assertEqual(t.authkey_calls, 1)
+
+    def test_music_id_is_normalized(self) -> None:
+        for value in (None, "None", "null", "NONE", " none ", "", "0", False):
+            with self.subTest(value=value):
+                self.assertEqual(_normalize_music_id(value), "")
+        self.assertEqual(_normalize_music_id(" 123 "), "123")
+        video = _build_video_create_params("vid", {}, title="t", music_id=None)
+        self.assertNotIn("music_id", video)
+        photo = _build_photo_create_params(
+            SimpleNamespace(device_id="1", device_platform="android"),
+            [{"width_px": 1, "height_px": 2, "uri": "u", "alternate_text": "", "subscription_info": {"is_preview": False}}],
+            title="t",
+            music_id="None",
+        )
+        self.assertEqual(photo["music_id"], "")
+
+
+class TestAsyncAuthkeyHostAndRetry(unittest.IsolatedAsyncioTestCase):
+    async def test_async_apply_retries_with_fresh_authkey(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+            apply_calls = 0
+
+            async def _request(method, url, kw):
+                nonlocal apply_calls
+                if "Action=ApplyUploadInner" in url:
+                    apply_calls += 1
+                    if apply_calls == 1:
+                        return _stale_authkey_error("ak-1")
+                    return _upload_node()
+                if "/upload/v1/tos/obj" in url:
+                    return {"code": 2000}
+                if "Action=CommitUploadInner" in url:
+                    return _commit_response("vid-async")
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _AsyncVodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: _authkey_bundle(
+                    video_host="vod-eu.tiktokv.com", access_key=f"ak-{n}",
+                ),
+                request_handler=_request,
+            )
+            res = await AsyncUploadAPI(t).upload_video(video, title="retry")
+            self.assertEqual(res["status_code"], 0)
+            self.assertEqual(t.authkey_calls, 2)
+            self.assertEqual(apply_calls, 2)
+            apply_urls = [u for u in t.requests if "Action=ApplyUploadInner" in u]
+            self.assertTrue(all(u.startswith("https://vod-eu.tiktokv.com/") for u in apply_urls))
 
 
 if __name__ == "__main__":

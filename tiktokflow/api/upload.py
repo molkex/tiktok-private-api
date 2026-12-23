@@ -17,7 +17,7 @@ import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 from urllib.parse import quote, urlparse
 
 from ..core.media import validate_video_file
@@ -78,6 +78,60 @@ def _chunking(size: int) -> tuple[int, int]:
     return CHUNK, max(1, total)
 
 
+# authkey advertises the VOD/ImageX cluster that serves the account's region.
+# Apply/commit against a different cluster fails the commit with 30413
+# "video not found" (seen on region=DE, ams2a vs cdg3a).
+_AUTHKEY_VIDEO_HOST_KEYS = ("videoHostName", "VideoHostName", "video_host_name")
+_AUTHKEY_IMAGE_HOST_KEYS = ("imageHostName", "ImageHostName", "image_host_name")
+_STALE_AUTHKEY_CODES = frozenset({"100029"})
+
+
+def _normalize_host(value: Any) -> str:
+    """Accept 'host', 'host:443' or a full URL and return the bare hostname."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "//" + text
+    return urlparse(text).hostname or ""
+
+
+def _authkey_credentials(creds: dict[str, Any], *, service: str) -> tuple[dict[str, Any], str]:
+    """Return ``(authorization2, upload_host)`` from an upload/authkey response.
+
+    ``upload_host`` is the region-aware cluster advertised as
+    ``videoHostName`` (``video_config``) or ``imageHostName`` (``img_config``).
+    It is empty when the response does not carry one, so callers fall back to
+    the transport ``base_url`` / ``VOD_HOST``.
+    """
+    if service == VOD_SERVICE_IMAGEX:
+        cfg = creds.get("img_config") or creds.get("photo_upload_config") or {}
+        auth_src = creds.get("photo_upload_config") or cfg
+        host = _normalize_host(
+            _extract(cfg, _AUTHKEY_IMAGE_HOST_KEYS) or _extract(auth_src, _AUTHKEY_IMAGE_HOST_KEYS)
+        )
+        auth2 = auth_src.get("authorization2") or cfg.get("authorization2") or {}
+    else:
+        cfg = creds.get("video_config") or {}
+        auth2 = cfg.get("authorization2") or {}
+        host = _normalize_host(_extract(cfg, _AUTHKEY_VIDEO_HOST_KEYS))
+    return auth2, host
+
+
+def _is_stale_authkey_error(exc: Any) -> bool:
+    """True when ApplyUpload* rejected expired/unknown STS credentials.
+
+    The TOP gateway answers ``CheckAuthenticationError`` / ``100029`` with
+    "accessKey ... can not be found"; retrying with a fresh authkey succeeds.
+    """
+    if str(getattr(exc, "code", "") or "") in _STALE_AUTHKEY_CODES:
+        return True
+    text = str(exc).lower()
+    if "checkauthenticationerror" in text:
+        return True
+    return "accesskey" in text and "can not be found" in text
+
+
 class UploadAPI:
     def __init__(self, transport: MobileTransport):
         self._t = transport
@@ -125,15 +179,17 @@ class UploadAPI:
             validate_video_file(path)
 
         creds = self._authkey()
-        video_cfg = creds.get("video_config") or {}
-        auth2 = video_cfg.get("authorization2") or {}
+        auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_VOD)
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing video_config.authorization2: {creds}")
 
         with open(path, "rb") as f:
             data = f.read()
 
-        vid, meta = self._vod_upload_file(data, auth2, service=VOD_SERVICE_VOD, file_type="video")
+        vid, meta = self._vod_upload_file(
+            data, auth2, service=VOD_SERVICE_VOD, file_type="video",
+            host=host, refresh_auth=self._authkey,
+        )
         data_params = _build_video_create_params(
             vid,
             meta,
@@ -172,8 +228,7 @@ class UploadAPI:
                 raise InvalidRequest(f"no such file: {p}")
 
         creds = self._authkey()
-        photo_cfg = creds.get("photo_upload_config") or {}
-        auth2 = photo_cfg.get("authorization2") or {}
+        auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_IMAGEX)
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing photo_upload_config.authorization2: {creds}")
 
@@ -183,6 +238,7 @@ class UploadAPI:
             ref, meta = self._vod_upload_file(
                 data, auth2, service=VOD_SERVICE_IMAGEX, file_type="image",
                 apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
+                host=host, refresh_auth=self._authkey,
             )
             return _build_image_item(ref, meta)
 
@@ -227,11 +283,28 @@ class UploadAPI:
         file_type: str,
         apply_action: str = "ApplyUploadInner",
         commit_action: str = "CommitUploadInner",
+        host: str = "",
+        refresh_auth: Callable[[], dict[str, Any]] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """apply -> POST bytes -> commit. Returns (committed Vid/Uri, VideoMeta)."""
         space = auth2.get("space_name", "")
 
-        apply_resp = self._vod_call(apply_action, "GET", auth2, service=service, file_type=file_type)
+        try:
+            apply_resp = self._vod_call(
+                apply_action, "GET", auth2, service=service, file_type=file_type, host=host,
+            )
+        except InvalidRequest as exc:
+            # STS keys rotate per region/cluster; a stale one fails Apply with
+            # CheckAuthenticationError/100029. Fetch a fresh authkey once and retry.
+            if not (refresh_auth and _is_stale_authkey_error(exc)):
+                raise
+            auth2, host = _authkey_credentials(refresh_auth(), service=service)
+            if not auth2:
+                raise
+            space = auth2.get("space_name", "") or space
+            apply_resp = self._vod_call(
+                apply_action, "GET", auth2, service=service, file_type=file_type, host=host,
+            )
         node = _first_upload_node(apply_resp)
         if not node:
             raise InvalidRequest(f"{apply_action} returned no UploadNodes: {json.dumps(apply_resp)[:400]}")
@@ -243,6 +316,7 @@ class UploadAPI:
         commit_body = _build_commit_body(session_key, service)
         commit_resp = self._vod_call(
             commit_action, "POST", auth2, service=service, file_type=file_type, body=commit_body,
+            host=host,
         )
         vid, uri, meta = _extract_vod_ref(commit_resp)
         if not vid and not uri:
@@ -258,10 +332,11 @@ class UploadAPI:
         service: str,
         file_type: str,
         body: bytes = b"",
+        host: str = "",
     ) -> dict[str, Any]:
         """AWS-SigV4-signed call to the TOP gateway VOD/ImageX control-plane."""
         full_url, headers = _build_vod_request_spec(
-            self._t, action, method, auth2, service=service, file_type=file_type, body=body,
+            self._t, action, method, auth2, service=service, file_type=file_type, body=body, host=host,
         )
         try:
             raw = self._t.request(
@@ -269,7 +344,7 @@ class UploadAPI:
                 content=body if body else None, headers=headers,
             )
         except TikTokError as e:
-            raise InvalidRequest(f"VOD {action} failed: {e}") from e
+            raise InvalidRequest(f"VOD {action} failed: {e}", code=getattr(e, "code", None)) from e
         return _parse_vod_response(raw, action)
 
     def _put_object(
@@ -697,6 +772,7 @@ def _build_vod_request_spec(
     service: str,
     file_type: str,
     body: bytes = b"",
+    host: str = "",
 ) -> tuple[str, dict[str, str]]:
     dev = transport.device
     space = auth2.get("space_name", "")
@@ -705,7 +781,13 @@ def _build_vod_request_spec(
     region = (getattr(dev, "region", "") or getattr(dev, "store_country_code", "") or "US").upper()
     app_ver = getattr(dev, "app_version", "46.7.3")
     build_num = getattr(dev, "build_number", None) or getattr(dev, "manifest_version_code", "2024607030")
-    host = urlparse(getattr(transport, "base_url", "") or "").hostname or VOD_HOST
+    # Prefer the region-aware cluster advertised by authkey; fall back to the
+    # transport's own host, then the verified default TOP gateway.
+    host = (
+        _normalize_host(host)
+        or urlparse(getattr(transport, "base_url", "") or "").hostname
+        or VOD_HOST
+    )
     if service == VOD_SERVICE_IMAGEX:
         path = "/top/v1" if host == VOD_HOST else "/top/photo/v1"
         query = {
