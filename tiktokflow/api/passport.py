@@ -591,6 +591,7 @@ class PassportAPI:
         enable_account_selection: Any = None,
         multi_login: Any = None,
         scene: Any = None,
+        captcha: str | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
         """/passport/app/email/code_login/ — passwordless login: email +
@@ -620,7 +621,9 @@ class PassportAPI:
             data["multi_login"] = str(multi_login)
         if scene is not None:
             data["scene"] = str(scene)
-        data.update(extra)
+        if captcha:
+            data["captcha"] = captcha
+        data.update({k: v for k, v in extra.items() if v is not None})
         return self._login_request("/passport/app/email/code_login/", data)
 
     def _oauth_params(
@@ -865,6 +868,7 @@ class PassportAPI:
         mix_mode: str = "1",
         fixed_mix_mode: str = "1",
         multi_login: Any = 1,
+        captcha: str | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
         """/passport/email/register_verify_login/ — final registration step
@@ -884,7 +888,9 @@ class PassportAPI:
         }
         if birthday is not None:
             data["birthday"] = birthday
-        data.update(extra)
+        if captcha:
+            data["captcha"] = captcha
+        data.update({k: v for k, v in extra.items() if v is not None})
         return self._login_request(
             "/passport/email/register_verify_login/", data, sign_mode="register",
         )
