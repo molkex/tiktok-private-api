@@ -349,6 +349,18 @@ def _cover_tsp_seconds(cover_ts_ms: Any) -> float:
     return round(ms / 1000.0, 3)
 
 
+def _normalize_music_id(music_id: Any) -> str:
+    """Normalize music_id; never emit 'None'/'null'/junk to create APIs."""
+    if music_id is None:
+        return ""
+    if isinstance(music_id, bool):
+        return ""
+    value = str(music_id).strip()
+    if not value or value.lower() in {"none", "null", "0"}:
+        return ""
+    return value
+
+
 def _extract_dimensions(meta: Any) -> tuple[int, int]:
     """Best-effort width/height from VOD/ImageX commit metadata.
 
@@ -476,7 +488,7 @@ def _build_video_create_params(
     # always sends cover_tsp and initial_privacy_status too.
     caption, text_extra, markup_text = _build_caption_entities(title, hashtags)
     is_private, initial_privacy_status = _resolve_privacy(privacy)
-    music_id = str(music_id).strip() if music_id else ""
+    music_id = _normalize_music_id(music_id)
     text_extra_json = (
         json.dumps(text_extra, ensure_ascii=False, separators=(",", ":"))
         if text_extra else "[]"
@@ -539,7 +551,7 @@ def _build_photo_create_params(
 
     caption, text_extra, markup_text = _build_caption_entities(title, hashtags)
     is_priv, initial_privacy_status = _resolve_privacy(privacy)
-    music_id = str(music_id).strip() if music_id else ""
+    music_id = _normalize_music_id(music_id)
     cover_item = image_items[cover_idx]
     video_width = int(cover_item.get("width_px") or image_items[0].get("width_px") or 0) or 1080
     video_height = int(cover_item.get("height_px") or image_items[0].get("height_px") or 0) or 1920
