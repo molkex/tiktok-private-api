@@ -618,7 +618,7 @@ class RemoteSigner:
     ) -> dict[str, Any]:
         """Fetch one page of a creator's posts via ``GET /v1/data/creator_posts``.
 
-        Managed read-only endpoint (paid plans; 2 quota units charged on success).
+        Managed read-only endpoint (all plans incl. Free; 2 quota units charged on success).
         Returns the normalized page ``{aweme_list, has_more, max_cursor, cost}``.
         ``402 plan_required`` raises :class:`QuotaExceededError`; ``503`` raises
         :class:`ServerError` with the server's detail; ``last_quota`` is updated
@@ -639,7 +639,7 @@ class RemoteSigner:
     ) -> dict[str, Any]:
         """Fetch a TikTok user profile via ``GET /v1/data/user_profile``.
 
-        Managed read-only endpoint (paid plans; 1 quota unit charged on success).
+        Managed read-only endpoint (all plans incl. Free; 1 quota unit charged on success).
         Provide ``username`` (whitespace and leading ``@`` are stripped) and/or
         ``sec_user_id``; only non-empty parameters are sent. Returns the
         normalized ``{user, cost}`` response, or the raw parsed JSON object when
@@ -665,7 +665,7 @@ class RemoteSigner:
     ) -> dict[str, Any]:
         """Fetch one page of comments via ``GET /v1/data/comments``.
 
-        Managed read-only endpoint (paid plans; 2 quota units charged on success,
+        Managed read-only endpoint (all plans incl. Free; 2 quota units charged on success,
         including an empty valid ``comments`` list). Returns the normalized
         ``{comments, cursor, has_more, cost}`` response, or the raw parsed JSON
         object when ``raw=True``. Error mapping and ``X-Quota-*`` tracking match

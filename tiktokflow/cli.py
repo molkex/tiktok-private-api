@@ -215,7 +215,7 @@ def fetch_creator_posts(
     api_key: str = "",
     signing_server: str = "",
 ) -> dict[str, Any]:
-    """Fetch a creator's posts via ``GET /v1/data/creator_posts`` (paid plans).
+    """Fetch a creator's posts via ``GET /v1/data/creator_posts`` (all plans incl. Free).
 
     Costs 2 quota units per fetched page. With ``max_pages=1`` the server page
     is returned as-is; multiple pages are aggregated into ``aweme_list`` with
@@ -898,7 +898,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cposts = sub.add_parser(
         "creator-posts",
         parents=[common_sub],
-        help="Fetch a creator's posts via managed read (paid plans; 2 quota units/page)",
+        help="Fetch a creator's posts via managed read (all plans incl. Free; 2 quota units/page)",
     )
     p_cposts.add_argument("sec_user_id", help="Creator sec_user_id (MS4wLjABAAAA...) or @handle")
     p_cposts.add_argument("--max-pages", type=int, default=1, help="Maximum pages to fetch (default: 1)")

@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana or Telegram Stars).
 
-Last updated: 2026-12-22 (`v0.8.1`).
+Last updated: 2026-12-23 (`v0.8.2`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -153,11 +153,25 @@ live-verified on a real Android Pixel 4 device).
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
 
+## Managed reads & doctor (`v0.8.2`)
+
+`RemoteSigner` / `AsyncRemoteSigner` expose hosted managed reads on top of `creator_posts`:
+
+| Method | Endpoint | Cost |
+|---|---|---|
+| `creator_posts` / `iter_creator_posts` | `/v1/data/creator_posts` | 2 units/page |
+| `user_profile` | `/v1/data/user_profile` | 1 unit |
+| `comments` / `iter_comments` | `/v1/data/comments` | 2 units/page |
+
+All three endpoints are available on every plan, including Free (**2,500 units/mo**). Units are charged from the monthly quota on a successful read (failed reads and validation errors are not charged). `user_profile(username=..., sec_user_id=...)` returns `{user, cost}`; `comments(aweme_id, cursor=0, count=20)` returns `{comments, cursor, has_more, cost}`; `raw=True` returns the unnormalized payload. `iter_comments` stops at `max_pages`, `limit`, `has_more=false`, an empty page, or a non-advancing cursor, and pays 2 units for each page it fetches.
+
+`tiktokflow doctor` now returns top-level `plan`, `limit`, `remaining`, `reset_at`, and `auth_latency_ms`, plus one `data_routes` entry per `/v1/data/*` route: `status` (`advertised` / `missing` / `unknown`), `cost`, `openapi` and `pricing` flags, and `probed: false`. Route status comes only from the free `GET /openapi.json` and `GET /pricing` documents (plus `GET /v1/auth/check` for the key); doctor never calls `/v1/data/*`, so the route check spends no managed-read units. Unreachable docs yield `unknown` rather than a false `missing`. `--skip-live` stops after the key/quota/docs checks.
+
 ## Examples & fleet helpers (`v0.8.1`)
 
 `tiktokflow/fleet_stats.py` is part of the installed package and imports cleanly with `from tiktokflow import fleet_stats`. Runnable examples live in [`examples/`](examples/):
 
-- [`creator_monitor.py`](examples/creator_monitor.py) — poll creators for new posts, persist seen `aweme_id`s in JSON state, and deliver each new post as a webhook POST or JSONL (`--once`, `--dry-run`, `--backend signer|web`). Uses `RemoteSigner.creator_posts` (or `WebClient` fallback); CLI: `tiktokflow creator-posts @handle --count 20` (paid plans, 2 quota units per page).
+- [`creator_monitor.py`](examples/creator_monitor.py) — poll creators for new posts, persist seen `aweme_id`s in JSON state, and deliver each new post as a webhook POST or JSONL (`--once`, `--dry-run`, `--backend signer|web`). Uses `RemoteSigner.creator_posts` (or `WebClient` fallback); CLI: `tiktokflow creator-posts @handle --count 20` (all plans incl. Free; 2 quota units per page).
 
 - [`fleet_stats_collector.py`](examples/fleet_stats_collector.py) — bulk creator-profile / video-stats / transcript collector over `JsonAccountStore` and `AsyncAccountFleet`.
 
@@ -187,7 +201,7 @@ Roughly in order. No committed dates.
 2. ~~**Registration flow**~~ — shipped 2026-12-12: `register_email_account()` with pluggable mailboxes and a local bdturing slide solver. Remaining: residential-proxy adapter and a live success-rate measurement; still not a substitute for a real device at volume.
 3. **DM parity** — re-verify every DM method against live traffic, mark unverified ones honestly.
 4. **iOS parity** — `register_device` v4, `IOSDevice`, `AsyncIOSClient`, and full 13-module parity shipped; remaining gap is `HybridOracleClient` UI bridge (currently Android-only).
-5. ~~**Per-key usage & quota visibility**~~ — shipped in `v0.6.0`–`v0.8.0`: `/usage` and `/upgrade` in `@tiktok_private_api_bot`, `GET /v1/auth/check`, `X-Quota-*` headers, `QuotaExceededError`, `tiktokflow quota`, `tiktokflow doctor`, `v0.7.0` `AsyncUploadAPI` VOD/ImageX rewrite, `DirectPostAPI`, `validate_video_file`, `transcript()`, `download()`, `iter_*` pagination, expanded CLI/MCP tools, plus `v0.8.0` `AsyncWebClient`, full `WebClient` read parity, `iter_public_posts`, anonymous `search` web fallback, `AccountStore` / `AsyncAccountFleet`, and unified `from_session()`; `v0.8.1` documents runnable examples for fleet stats, proxy upload and OAuth direct post.
+5. ~~**Per-key usage & quota visibility**~~ — shipped in `v0.6.0`–`v0.8.0`: `/usage` and `/upgrade` in `@tiktok_private_api_bot`, `GET /v1/auth/check`, `X-Quota-*` headers, `QuotaExceededError`, `tiktokflow quota`, `tiktokflow doctor`, `v0.7.0` `AsyncUploadAPI` VOD/ImageX rewrite, `DirectPostAPI`, `validate_video_file`, `transcript()`, `download()`, `iter_*` pagination, expanded CLI/MCP tools, plus `v0.8.0` `AsyncWebClient`, full `WebClient` read parity, `iter_public_posts`, anonymous `search` web fallback, `AccountStore` / `AsyncAccountFleet`, and unified `from_session()`; `v0.8.1` documents runnable examples for fleet stats, proxy upload and OAuth direct post; `v0.8.2` adds managed `user_profile`/`comments` reads, free-tier managed-read access, and doc-based `doctor` route status.
 6. **Rust signing module (server-side)** — faster, harder to extract. Opt-in on the service, no client change.
 7. **Public release-guard tooling** — the fail-closed guard that keeps private code out of the public SDK is open-sourceable as a standalone tool.
 

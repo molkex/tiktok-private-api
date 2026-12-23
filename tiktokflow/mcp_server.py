@@ -156,7 +156,7 @@ def creator_posts(
     count: int = 20,
     max_pages: int = 1,
 ) -> dict[str, Any]:
-    """Fetch a TikTok creator's posts via managed read (paid plans; 2 quota units/page)."""
+    """Fetch a TikTok creator's posts via managed read (all plans incl. Free; 2 quota units/page)."""
     try:
         return fetch_creator_posts(
             sec_user_id,

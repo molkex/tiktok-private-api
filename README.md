@@ -81,17 +81,34 @@ TIKTOKFLOW_API_KEY="sk_live_..." tiktokflow-mcp
 
 Tools exposed by `tiktokflow-mcp`: `get_user`, `get_video`, `search_videos`, `get_feed`, `get_quota`.
 
-### Creator posts (managed read)
+### Managed reads (creator posts, profiles, comments)
 
-Fetch paginated creator posts without running your own account pool:
+Hosted read-only endpoints that use the server's session pool — no account
+pool or login on your side. They are available on every plan including Free
+(`2,500 units/mo`); each successful call is charged from the monthly quota:
+`creator_posts` **2 units/page**, `user_profile` **1 unit**, `comments`
+**2 units/page** (and `iter_comments` **2 units per page fetched**).
 
 ```python
 from tiktokflow import DEFAULT_SIGNING_SERVER
 from tiktokflow.transport.signer import RemoteSigner
 
 signer = RemoteSigner(DEFAULT_SIGNING_SERVER, "sk_live_...")
-page = signer.creator_posts("MS4wLjABAAAA...", count=20)  # paid plans, 2 units/page
+
+page = signer.creator_posts("MS4wLjABAAAA...", count=20)  # {aweme_list, has_more, max_cursor, cost}
+profile = signer.user_profile(username="@tiktok")         # {user, cost}
+page = signer.comments("7300000000000000001", count=20)   # {comments, cursor, has_more, cost}
+
+for comment in signer.iter_comments("7300000000000000001", max_pages=3, limit=50):
+    print(comment["cid"], comment["text"])
 ```
+
+`user_profile` accepts `username` and/or `sec_user_id` (whitespace and a leading
+`@` are stripped). `comments` takes `aweme_id`, `cursor=0`, `count=20` (1–50).
+Pass `raw=True` for the unnormalized server payload. `iter_comments` validates
+eagerly and stops at `max_pages` (default 10), `limit`, an empty page,
+`has_more=false`, or a non-advancing cursor. Async equivalents live on
+`AsyncRemoteSigner`.
 
 CLI: `tiktokflow creator-posts @handle --count 20` (accepts a `@handle` or `sec_user_id`;
 use `--max-pages N` to aggregate pages). Monitor creators for new posts and deliver
@@ -298,6 +315,7 @@ Android and iOS share 100% sync/async parity across all 13 API modules.
 - **Live quota headers:** Signing responses include `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, and `X-Quota-Reset` (stored on `signer.last_quota`). The SDK emits a `UserWarning` once when remaining quota reaches `<= 20%`.
 - **Actionable exceptions:** Exhausting your monthly cap or PAYG balance returns HTTP `402` and raises `QuotaExceededError` (a `RateLimitError` subclass with `.plan`, `.limit`, `.remaining`, `.reset_at`, `.upgrade_url`). Per-second bursts return HTTP `429` (`RateLimitError`).
 - **The limit is global per key**, not per process — running two workers shares the same bucket.
+- **Doctor:** `tiktokflow doctor` reports top-level `plan`, `limit`, `remaining`, `reset_at`, and `auth_latency_ms`, plus a `data_routes` entry per `/v1/data/*` route with `status` (`advertised` / `missing` / `unknown`), `cost`, `openapi` and `pricing` flags, and `probed: false`. Route status comes only from the free `GET /openapi.json` and `GET /pricing` documents (plus `GET /v1/auth/check`), so the route check never calls `/v1/data/*` or spends managed-read units; unreachable docs yield `unknown` rather than a false `missing`. Use `--skip-live` to skip the feed/profile live reads.
 
 Need higher throughput or dedicated capacity? Ping [`@mxmtkchk`](https://t.me/mxmtkchk) or run `/upgrade` in [`@tiktok_private_api_bot`](https://t.me/tiktok_private_api_bot).
 
