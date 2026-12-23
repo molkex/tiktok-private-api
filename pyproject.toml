@@ -1,6 +1,6 @@
 [project]
 name = "tiktok-private-api"
-version = "0.8.4"
+version = "0.8.5"
 description = "Unofficial TikTok Private API SDK — 13 API modules, Android + iOS + Web, sync & async"
 readme = "README.md"
 license = "MIT"

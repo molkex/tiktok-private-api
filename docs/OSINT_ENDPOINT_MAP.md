@@ -2,7 +2,7 @@
 
 This map answers one question for OSINT, research, and analysis workflows: **for a given TikTok data need, which real endpoint should I call, and what will actually work?** It covers the public Python SDK (`tiktokflow`), its public web fallback (`WebClient` / `scraper.py`), the hosted managed REST endpoints, the CLI, and the MCP server. It also lists what is not available and what is a dead end.
 
-Verified against the public-sdk sources (`v0.8.4`) and the signing server public OpenAPI/pricing contract on **2026-12-23**. Source files are cited inline. Live caveats are governed by [`../STATUS.md`](../STATUS.md); when this map and STATUS disagree, treat STATUS as the live-verification authority. For REST usage (n8n, curl, JS) see [`REST_QUICKSTART.md`](REST_QUICKSTART.md); for throughput see [`HIGH_VOLUME_GUIDE.md`](HIGH_VOLUME_GUIDE.md).
+Verified against the public-sdk sources (`v0.8.5`) and the signing server public OpenAPI/pricing contract on **2026-12-23**. Source files are cited inline. Live caveats are governed by [`../STATUS.md`](../STATUS.md); when this map and STATUS disagree, treat STATUS as the live-verification authority. For REST usage (n8n, curl, JS) see [`REST_QUICKSTART.md`](REST_QUICKSTART.md); for throughput see [`HIGH_VOLUME_GUIDE.md`](HIGH_VOLUME_GUIDE.md).
 
 ## 1. Availability legend and how to read the tables
 

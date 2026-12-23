@@ -18,7 +18,7 @@ class TestReleaseMetadata(unittest.TestCase):
         assert match is not None
         self.assertEqual(match.group(1), tiktokflow.__version__)
         self.assertRegex(tiktokflow.__version__, r"^\d+\.\d+\.\d+$")
-        self.assertEqual(tiktokflow.__version__, "0.8.4")
+        self.assertEqual(tiktokflow.__version__, "0.8.5")
 
     def test_readme_documents_managed_reads_and_doctor(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
