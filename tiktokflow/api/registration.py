@@ -30,6 +30,9 @@ class RegistrationResult:
     password: str = ""
     step: str = ""
     error: str = ""
+    error_code: str = ""
+    error_class: str = ""
+    error_detail: str = ""
     user_id: str = ""
     session_id: str = ""
     enrollment: dict[str, Any] = field(default_factory=dict)
@@ -40,24 +43,119 @@ class RegistrationResult:
             "email": self.email,
             "step": self.step,
             "error": self.error,
+            "error_code": self.error_code,
+            "error_class": self.error_class,
+            "error_detail": self.error_detail,
             "user_id": self.user_id,
             "session_id": self.session_id,
             "enrollment": self.enrollment,
         }
 
 
-def _status(resp: Any) -> tuple[bool, str]:
+# TikTok passport error_code -> taxonomy used by the registration flow.
+# Ground truth for passport error_code meanings:
+#   6    -> signature/device-attestation rejected (device trust wall)
+#   7    -> "Maximum number of attempts reached" (registration attempt quota)
+#   1388 -> "Couldn't create account. Try again." (account creation blocked)
+#   2013 -> register request body/flow rejected (signature accepted)
+#   2100 -> "update app" = normal pending-phone branch (is_register_for_verify)
+#   1104/1105/1107/1108/3058/3059 -> bdturing image captcha challenge
+_ERROR_CLASS_BY_CODE: dict[str, str] = {
+    "6": "device_trust",
+    "7": "attempt_quota",
+    "2013": "bad_body_or_flow",
+    "2100": "phone_gate",
+    "1388": "account_creation_blocked",
+    "1104": "captcha_challenge",
+    "1105": "captcha_challenge",
+    "1106": "captcha_challenge",
+    "1107": "captcha_challenge",
+    "1108": "captcha_challenge",
+    "3058": "captcha_challenge",
+    "3059": "captcha_challenge",
+}
+
+_ERROR_DETAIL_BY_CLASS: dict[str, str] = {
+    "device_trust": "device/attestation trust rejected (error 6); the passport request was not trusted",
+    "attempt_quota": "registration attempt quota reached (error 7); cooldown required",
+    "bad_body_or_flow": "register request body/flow rejected (error 2013)",
+    "phone_gate": "account pending phone verification (error 2100)",
+    "account_creation_blocked": "account creation refused by risk control (error 1388)",
+    "captcha_challenge": "bdturing captcha challenge required",
+    "unknown_error": "unclassified TikTok error",
+}
+
+
+def _error_meta(code: Any, data: dict[str, Any], resp: dict[str, Any]) -> tuple[str, str, str]:
+    """Return (error_code, error_class, error_detail) for one error response."""
+    code_str = str(code)
+    klass = _ERROR_CLASS_BY_CODE.get(code_str, "unknown_error")
+    detail = str(
+        data.get("description") or data.get("desc") or resp.get("description") or ""
+    ).strip()
+    if not detail:
+        message = str(resp.get("message") or "").strip()
+        if message and message.lower() not in ("error", "success", "ok"):
+            detail = message
+    if not detail:
+        detail = _ERROR_DETAIL_BY_CLASS.get(klass, "")
+    return code_str, klass, detail
+
+
+def _classify(resp: Any) -> tuple[bool, str, str, str, str]:
+    """Full status classification: (ok, why, error_code, error_class, error_detail)."""
     if not isinstance(resp, dict):
-        return False, "no_response"
+        return False, "no_response", "", "no_response", "response is not a dict"
     if resp.get("_empty"):
-        return False, "empty_body"
+        return False, "empty_body", "", "empty_body", "empty response body"
+    if not resp:
+        return False, "no_response", "", "no_response", "empty response dict"
+    data = resp.get("data")
+    if isinstance(data, dict):
+        err = data.get("error_code")
+        if err not in (None, "", 0, "0"):
+            code, klass, detail = _error_meta(err, data, resp)
+            if code == "2100" and str(
+                data.get("is_register_for_verify", "")
+            ).lower() in ("true", "1"):
+                # 2100 is the normal pending-phone branch, not a signature reject.
+                return False, "phone_gate", code, klass, detail
+            return False, f"error_code={err}", code, klass, detail
+    top_err = resp.get("error_code")
+    if top_err not in (None, "", 0, "0"):
+        data_dict = data if isinstance(data, dict) else {}
+        code, klass, detail = _error_meta(top_err, data_dict, resp)
+        return False, f"error_code={top_err}", code, klass, detail
     code = resp.get("status_code")
     if code not in (0, None):
-        return False, "status_code=" + str(code)
+        why = "status_code=" + str(code)
+        detail = str(
+            (data.get("description") if isinstance(data, dict) else "")
+            or resp.get("description")
+            or ""
+        ).strip()
+        return False, why, str(code), "status_rejected", detail
     message = str(resp.get("message", "") or "")
     if message and message.lower() not in ("success", "ok"):
-        return False, "message=" + message[:60]
-    return True, ""
+        return False, "message=" + message[:60], "", "message_rejected", message[:200]
+    return True, "", "", "", ""
+
+
+def _status(resp: Any) -> tuple[bool, str]:
+    ok, why, _code, _klass, _detail = _classify(resp)
+    return ok, why
+
+
+def _record_failure(
+    result: RegistrationResult,
+    classified: tuple[bool, str, str, str, str],
+) -> RegistrationResult:
+    _ok, why, code, klass, detail = classified
+    result.error = why
+    result.error_code = code
+    result.error_class = klass
+    result.error_detail = detail
+    return result
 
 
 def register_email_account(
@@ -85,22 +183,22 @@ def register_email_account(
     result.email = email
 
     result.step = "pre_enroll"
+    pre_enroll_error = ""
     if pre_enroll and hasattr(client, "enroll"):
         # The real app registers the device and files a risk report before
         # it asks for a code; doing the same measurably raises acceptance.
         try:
             client.enroll(include_dc=False)
         except Exception as exc:
-            result.error = f"pre_enroll:{type(exc).__name__}"
+            pre_enroll_error = f"pre_enroll:{type(exc).__name__}"
         if pre_enroll_wait:
             time.sleep(pre_enroll_wait)
 
     result.step = "send_code"
     resp = client.passport.send_email_code(email, scene="register", captcha=captcha)
-    ok, why = _status(resp)
-    if not ok:
-        result.error = why
-        return result
+    classified = _classify(resp)
+    if not classified[0]:
+        return _record_failure(result, classified)
 
     result.step = "wait_code"
     code = ""
@@ -108,14 +206,15 @@ def register_email_account(
         code = mailbox.wait_code(timeout=wait_code_timeout)
     if not code:
         result.error = "no_code_in_mailbox"
+        result.error_class = "mailbox_timeout"
+        result.error_detail = "no verification code arrived before timeout"
         return result
 
     result.step = "register"
     resp = client.passport.email_register(email, password, code, captcha=captcha)
-    ok, why = _status(resp)
-    if not ok:
-        result.error = why
-        return result
+    classified = _classify(resp)
+    if not classified[0]:
+        return _record_failure(result, classified)
 
     device = getattr(client, "device", None)
     result.session_id = str(getattr(device, "session_id", "") or "")
@@ -131,6 +230,11 @@ def register_email_account(
         except Exception as exc:
             result.enrollment = {"error": type(exc).__name__}
 
+    if pre_enroll_error:
+        if isinstance(result.enrollment, dict):
+            result.enrollment.setdefault("pre_enroll_error", pre_enroll_error)
+        else:
+            result.enrollment = {"pre_enroll_error": pre_enroll_error}
     result.ok = True
     result.step = "done"
     return result

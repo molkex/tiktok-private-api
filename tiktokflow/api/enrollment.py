@@ -59,7 +59,7 @@ def _ok(resp: Any) -> bool:
         return 200 <= status < 300
     if isinstance(resp, (bytes, bytearray)):
         return bool(resp)
-    if not isinstance(resp, dict) or resp.get("_empty"):
+    if not isinstance(resp, dict) or resp.get("_empty") or not resp:
         return False
     if "status_code" in resp and resp["status_code"] not in (0, None):
         return False

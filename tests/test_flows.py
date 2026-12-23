@@ -65,6 +65,25 @@ class TestEnrollment(unittest.TestCase):
         self.assertFalse(report.ready)
         self.assertIn("error:RuntimeError", report.steps["get_seed"])
 
+    def test_empty_dict_is_not_a_successful_step(self):
+        from tiktokflow.api.enrollment import _ok
+
+        self.assertFalse(_ok({}))
+
+    def test_ready_does_not_imply_dc_attestation(self):
+        # ready == "enough chain to attempt a write", NOT "attested".
+        # dc_at is the attestation step and must be reported honestly.
+        t = _Transport({
+            "/ms/get_seed": {"status_code": 0},
+            "/sdi/get_token": {"status_code": 0},
+            "/ri/report": {"status_code": 0},
+            "/dc_at": {"_empty": True, "status_code": -1},
+        })
+        report = Enrollment(t).run(include_dc=True)
+        self.assertTrue(report.ready)
+        self.assertFalse(report.dc_at_ok)
+        self.assertEqual(report.steps["dc_at"], "failed")
+
 
 class TestStickyWrite(unittest.TestCase):
     def test_persists_first_try(self):
@@ -109,6 +128,41 @@ class TestStickyWrite(unittest.TestCase):
         result = sticky_write(boom, lambda: False, attempts=1, sleep=lambda _s: None)
         self.assertFalse(result.ok)
         self.assertEqual(result.reason, "action:ValueError")
+
+    def test_status_zero_without_verify_is_ghost(self):
+        # TikTok answers a silently dropped write with status_code 0; only the
+        # verifying read may mark it persisted.
+        result = sticky_write(
+            lambda: {"status_code": 0, "message": "success"},
+            lambda: False,
+            attempts=1,
+            sleep=lambda _s: None,
+        )
+        self.assertFalse(result.ok)
+        self.assertFalse(result.verified)
+        self.assertEqual(result.reason, "not_persisted")
+        self.assertEqual(result.responses, [{"status_code": 0, "message": "success"}])
+
+    def test_async_status_zero_without_verify_is_ghost(self):
+        import asyncio
+
+        from tiktokflow.api.writes import sticky_write_async
+
+        async def _run():
+            async def action():
+                return {"status_code": 0}
+
+            async def verify():
+                return False
+
+            return await sticky_write_async(
+                action, verify, attempts=1, sleep=lambda _s: None,
+            )
+
+        result = asyncio.run(_run())
+        self.assertFalse(result.ok)
+        self.assertFalse(result.verified)
+        self.assertEqual(result.reason, "not_persisted")
 
 
 class _Passport:
@@ -185,6 +239,122 @@ class TestRegistrationFlow(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertEqual(result.error, "no_code_in_mailbox")
         self.assertEqual([s[0] for s in passport.sent], ["send"])
+
+    def test_status_classifier_distinguishes_wall_codes(self):
+        from tiktokflow.api.registration import _status
+
+        self.assertEqual(_status({}), (False, "no_response"))
+        self.assertEqual(
+            _status({"message": "error", "data": {"error_code": 6}}),
+            (False, "error_code=6"),
+        )
+        self.assertEqual(
+            _status({"message": "error", "data": {"error_code": 7}}),
+            (False, "error_code=7"),
+        )
+        self.assertEqual(
+            _status({"message": "error", "data": {
+                "error_code": 2100, "is_register_for_verify": True}}),
+            (False, "phone_gate"),
+        )
+        self.assertEqual(
+            _status({"status_code": 0, "data": {"email_ticket": "t"}}),
+            (True, ""),
+        )
+
+    def test_pre_enroll_failure_does_not_pollute_success(self):
+        class _BoomEnroll(_Client):
+            def enroll(self, **_kw):
+                self.enrolled += 1
+                raise RuntimeError("enroll down")
+
+        result = register_email_account(
+            _BoomEnroll(_Passport()), mailbox=_Mailbox(), password="x",
+            pre_enroll_wait=0,
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(result.error, "")
+
+    def _send_failure(self, resp):
+        passport = _Passport(send=resp)
+        result = register_email_account(
+            _Client(passport), mailbox=_Mailbox(), password="x", pre_enroll_wait=0,
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.step, "send_code")
+        return result
+
+    def test_error_6_is_device_trust(self):
+        result = self._send_failure({
+            "message": "error", "data": {"error_code": 6},
+        })
+        self.assertEqual(result.error, "error_code=6")
+        self.assertEqual(result.error_code, "6")
+        self.assertEqual(result.error_class, "device_trust")
+        self.assertIn("trust", result.error_detail.lower())
+
+    def test_error_7_is_attempt_quota(self):
+        result = self._send_failure({
+            "message": "error",
+            "data": {
+                "error_code": 7,
+                "description": "Maximum number of attempts reached. Try again later.",
+            },
+        })
+        self.assertEqual(result.error, "error_code=7")
+        self.assertEqual(result.error_code, "7")
+        self.assertEqual(result.error_class, "attempt_quota")
+        self.assertIn("Maximum number of attempts", result.error_detail)
+
+    def test_error_2100_is_phone_gate(self):
+        result = self._send_failure({
+            "message": "error",
+            "data": {"error_code": 2100, "is_register_for_verify": True},
+        })
+        self.assertEqual(result.error, "phone_gate")
+        self.assertEqual(result.error_code, "2100")
+        self.assertEqual(result.error_class, "phone_gate")
+
+    def test_error_1388_is_account_creation_blocked(self):
+        result = self._send_failure({
+            "message": "error",
+            "data": {"error_code": 1388, "description": "Couldn't create account. Try again."},
+        })
+        self.assertEqual(result.error, "error_code=1388")
+        self.assertEqual(result.error_class, "account_creation_blocked")
+        self.assertIn("Couldn't create account", result.error_detail)
+
+    def test_error_2013_on_register_is_bad_body_or_flow(self):
+        passport = _Passport(
+            send={"status_code": 0, "data": {"email_ticket": "t"}},
+            register={"message": "error", "data": {"error_code": 2013}},
+        )
+        result = register_email_account(
+            _Client(passport), mailbox=_Mailbox(), password="x", pre_enroll_wait=0,
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.step, "register")
+        self.assertEqual(result.error, "error_code=2013")
+        self.assertEqual(result.error_code, "2013")
+        self.assertEqual(result.error_class, "bad_body_or_flow")
+
+    def test_captcha_codes_are_classified(self):
+        for code in (1104, 1105, 1107, 1108, 3058, 3059):
+            result = self._send_failure({
+                "message": "error", "data": {"error_code": code},
+            })
+            self.assertEqual(result.error_code, str(code))
+            self.assertEqual(result.error_class, "captcha_challenge")
+
+    def test_result_to_dict_includes_taxonomy_fields(self):
+        result = self._send_failure({
+            "message": "error", "data": {"error_code": 6, "description": "nope"},
+        })
+        payload = result.to_dict()
+        self.assertEqual(payload["error_code"], "6")
+        self.assertEqual(payload["error_class"], "device_trust")
+        self.assertEqual(payload["error_detail"], "nope")
+        self.assertNotIn("password", payload)
 
 
 class TestCaptchaSolver(unittest.TestCase):
