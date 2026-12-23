@@ -204,8 +204,26 @@ def preflight_video(path_str: str) -> dict[str, Any]:
     return out
 
 
+def preflight_photo(path_str: str) -> dict[str, Any]:
+    """Validate a photo file locally (regular, readable, non-empty); returns metadata."""
+    path = Path(path_str).expanduser()
+    if not path.is_file():
+        raise InvalidRequest(f"photo file not found: {path}")
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            fh.read(1)
+    except OSError as exc:
+        raise InvalidRequest(f"cannot read photo file: {exc}") from exc
+    if size <= 0:
+        raise InvalidRequest("photo file is empty")
+    return {"path": str(path), "size": size}
+
+
 def log_preflight(meta: dict[str, Any]) -> None:
-    details = [f"size={meta.get('size')}B", f"brand={meta.get('major_brand', '?')}"]
+    details = [f"size={meta.get('size')}B"]
+    if meta.get("major_brand"):
+        details.append(f"brand={meta.get('major_brand')}")
     if meta.get("duration") is not None:
         details.append(f"duration={meta['duration']}s")
     if meta.get("width") and meta.get("height"):
@@ -404,9 +422,10 @@ def log_upload_start(
     mode: str,
 ) -> None:
     LOG.info(
-        "Uploading %s via %s (%s, %s): title=%r privacy=%s proxies=%s rotate=%s",
+        "Uploading %s via %s (%s, %s): title=%r privacy=%s proxies=%s rotate=%s mode=%s",
         Path(str(video_path)).name, type(client.upload).__name__, args.platform, mode,
         title, args.privacy, describe_proxies(proxies), args.proxy_rotate,
+        getattr(args, "mode", "video"),
     )
 
 
@@ -441,6 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--api-key", default="", help="signing API key (default: TIKTOKFLOW_API_KEY)")
     parser.add_argument("--signing-server", default="", help="signing server URL (default: TIKTOKFLOW_SIGNING_SERVER or the SDK default)")
     parser.add_argument("--platform", choices=("android", "ios"), default="android", help="mobile client platform (default: android)")
+    parser.add_argument("--mode", choices=("video", "photo"), default="video", help="upload mode: video (default) or photo (upload_photo; each positional path is a one-photo post)")
     parser.add_argument("--region", default="", help="optional region override for devices created from a raw sessionid (e.g. US)")
     parser.add_argument("--async", dest="use_async", action="store_true", help="use AsyncUploadAPI instead of sync UploadAPI")
     parser.add_argument("--hashtags", action="append", default=[], metavar="TAGS", help="comma/space separated hashtags; repeatable (e.g. --hashtags fyp,demo)")
@@ -518,12 +538,17 @@ def _upload_kwargs(args: argparse.Namespace, title: str | None = None) -> dict[s
             title = raw_titles
         else:
             title = str(raw_titles[0]) if raw_titles else ""
-    return {
+    common = {
         "title": title,
         "hashtags": parse_hashtags(args.hashtags),
         "music_id": args.music_id,
         "privacy": args.privacy,
         "disable_comment": args.disable_comment,
+    }
+    if getattr(args, "mode", "video") == "photo":
+        return common
+    return {
+        **common,
         "disable_duet": args.disable_duet,
         "disable_stitch": args.disable_stitch,
         "cover_ts_ms": args.cover_ts_ms,
@@ -553,8 +578,10 @@ def call_upload(
     path: str | None = None,
     title: str | None = None,
 ) -> dict[str, Any]:
-    """Invoke the sync UploadAPI with validate=True for one video."""
+    """Invoke the sync UploadAPI for one video (or UploadAPI.upload_photo in photo mode)."""
     target, resolved_title = _resolve_upload_call(args, path, title)
+    if getattr(args, "mode", "video") == "photo":
+        return api.upload_photo([target], **_upload_kwargs(args, resolved_title))
     return api.upload_video(target, **_upload_kwargs(args, resolved_title))
 
 
@@ -564,8 +591,10 @@ async def call_upload_async(
     path: str | None = None,
     title: str | None = None,
 ) -> dict[str, Any]:
-    """Invoke the AsyncUploadAPI with validate=True for one video."""
+    """Invoke the AsyncUploadAPI for one video (or upload_photo in photo mode)."""
     target, resolved_title = _resolve_upload_call(args, path, title)
+    if getattr(args, "mode", "video") == "photo":
+        return await api.upload_photo([target], **_upload_kwargs(args, resolved_title))
     return await api.upload_video(target, **_upload_kwargs(args, resolved_title))
 
 
@@ -768,12 +797,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     metas: list[dict[str, Any]] = []
     for video in videos:
         try:
-            metas.append(preflight_video(video))
+            if getattr(args, "mode", "video") == "photo":
+                metas.append(preflight_photo(video))
+            else:
+                metas.append(preflight_video(video))
         except InvalidRequest as exc:
-            LOG.error("Video pre-flight failed: %s", exc)
+            label = "Photo" if getattr(args, "mode", "video") == "photo" else "Video"
+            LOG.error("%s pre-flight failed: %s", label, exc)
             return EXIT_USAGE
         except OSError as exc:
-            LOG.error("Video pre-flight failed: %s", exc)
+            label = "Photo" if getattr(args, "mode", "video") == "photo" else "Video"
+            LOG.error("%s pre-flight failed: %s", label, exc)
             return EXIT_USAGE
     for meta in metas:
         log_preflight(meta)
@@ -783,7 +817,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dry_run:
         provided_titles = 1 if isinstance(args.title, str) else len(args.title)
         LOG.info(
-            "Dry run: no network requests made; batch_size=%d; concurrency=%d (effective=%d); platform=%s async=%s; titles=%d (resolved_titles=%d); privacy=%s; hashtags=%s; proxies=%s rotate=%s; rate_limit=%s",
+            "Dry run: no network requests made; mode=%s; batch_size=%d; concurrency=%d (effective=%d); platform=%s async=%s; titles=%d (resolved_titles=%d); privacy=%s; hashtags=%s; proxies=%s rotate=%s; rate_limit=%s",
+            getattr(args, "mode", "video"),
             len(videos), args.concurrency, effective_concurrency, args.platform, args.use_async,
             provided_titles, len(videos), args.privacy, hashtags, describe_proxies(proxies),
             args.proxy_rotate, f"{args.rate_limit:g} req/s" if args.rate_limit > 0 else "unlimited",

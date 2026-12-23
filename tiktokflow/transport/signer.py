@@ -132,6 +132,109 @@ def _transcript_params(aweme_id: Any, lang: Any = "") -> dict[str, Any]:
     return params
 
 
+def _social_account_uid(account_uid: Any, endpoint: str) -> str:
+    if account_uid is None:
+        return "default"
+    if not isinstance(account_uid, str):
+        raise InvalidRequest(f"{endpoint}: account_uid must be a string")
+    return account_uid.strip() or "default"
+
+
+def _social_action(action: Any, endpoint: str) -> int:
+    if isinstance(action, bool):
+        raise InvalidRequest(f"{endpoint}: action must be 0 or 1")
+    try:
+        value = int(action)
+    except (TypeError, ValueError):
+        raise InvalidRequest(f"{endpoint}: action must be 0 or 1") from None
+    if value not in (0, 1):
+        raise InvalidRequest(f"{endpoint}: action must be 0 or 1")
+    return value
+
+
+def _social_int_arg(value: Any, field: str, endpoint: str) -> int:
+    if isinstance(value, bool):
+        raise InvalidRequest(f"{endpoint}: {field} must be an integer")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise InvalidRequest(f"{endpoint}: {field} must be an integer") from None
+
+
+def _social_optional_id(value: Any, field: str, endpoint: str) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        raise InvalidRequest(f"{endpoint}: {field} must be a string or integer")
+    if isinstance(value, int):
+        return str(value).strip()
+    if isinstance(value, str):
+        return value.strip()
+    raise InvalidRequest(f"{endpoint}: {field} must be a string or integer")
+
+
+def _social_follow_payload(
+    user_id: Any,
+    sec_user_id: Any,
+    action: Any,
+    channel_id: Any,
+    from_from: Any,
+    account_uid: Any,
+) -> dict[str, Any]:
+    endpoint = "social_follow"
+    uid = _social_optional_id(user_id, "user_id", endpoint)
+    sec = _social_optional_id(sec_user_id, "sec_user_id", endpoint)
+    if not uid and not sec:
+        raise InvalidRequest("social_follow: user_id or sec_user_id is required")
+    return {
+        "user_id": uid,
+        "sec_user_id": sec,
+        "action": _social_action(action, endpoint),
+        "channel_id": _social_int_arg(channel_id, "channel_id", endpoint),
+        "from_from": _social_int_arg(from_from, "from_from", endpoint),
+        "account_uid": _social_account_uid(account_uid, endpoint),
+    }
+
+
+def _social_aweme_payload(
+    endpoint: str,
+    aweme_id: Any,
+    *,
+    action: Any = 1,
+    account_uid: Any = "default",
+) -> dict[str, Any]:
+    return {
+        "aweme_id": _normalize_aweme_id(aweme_id, endpoint),
+        "action": _social_action(action, endpoint),
+        "account_uid": _social_account_uid(account_uid, endpoint),
+    }
+
+
+def _social_comment_payload(
+    aweme_id: Any, text: Any, account_uid: Any
+) -> dict[str, Any]:
+    endpoint = "social_comment"
+    if not isinstance(text, str) or not text.strip():
+        raise InvalidRequest("social_comment: text must be a non-empty string")
+    return {
+        "aweme_id": _normalize_aweme_id(aweme_id, endpoint),
+        "text": text,
+        "account_uid": _social_account_uid(account_uid, endpoint),
+    }
+
+
+def _social_job_id(job_id: Any) -> int:
+    if isinstance(job_id, bool):
+        raise InvalidRequest("social_status: job_id must be an integer >= 1")
+    try:
+        value = int(job_id)
+    except (TypeError, ValueError):
+        raise InvalidRequest("social_status: job_id must be an integer >= 1") from None
+    if value < 1:
+        raise InvalidRequest("social_status: job_id must be >= 1")
+    return value
+
+
 def _iter_comments_args(
     aweme_id: Any,
     max_pages: Any,
@@ -729,6 +832,80 @@ class RemoteSigner:
         _raise_for_managed_read_error(resp, "transcript")
         return _managed_read_body(resp, "transcript")
 
+    def _social_post(
+        self, path: str, endpoint: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        resp = self._client.post(f"{self._url}/v1/{path}", json=payload)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, endpoint)
+        return _managed_read_body(resp, endpoint)
+
+    def social_follow(
+        self,
+        user_id: str | int = "",
+        sec_user_id: str | int = "",
+        action: int = 1,
+        channel_id: int = 3,
+        from_from: int = -1,
+        account_uid: str = "default",
+    ) -> dict[str, Any]:
+        """Enqueue a follow/unfollow on the hosted sticky-write worker.
+
+        Calls ``POST /v1/social/follow``. ``action=1`` follows, ``action=0``
+        unfollows; at least one of ``user_id``/``sec_user_id`` is required.
+        Paid plans only: ``402 plan_required`` raises :class:`QuotaExceededError`;
+        an unattached/unhealthy worker returns ``503`` and raises
+        :class:`ServerError` with the server's detail. ``last_quota`` is updated
+        from ``X-Quota-*`` headers on every response.
+        """
+        payload = _social_follow_payload(
+            user_id, sec_user_id, action, channel_id, from_from, account_uid,
+        )
+        return self._social_post("social/follow", "social_follow", payload)
+
+    def social_like(
+        self,
+        aweme_id: str | int,
+        action: int = 1,
+        account_uid: str = "default",
+    ) -> dict[str, Any]:
+        """Enqueue a like/unlike on the hosted sticky-write worker."""
+        payload = _social_aweme_payload(
+            "social_like", aweme_id, action=action, account_uid=account_uid,
+        )
+        return self._social_post("social/like", "social_like", payload)
+
+    def social_comment(
+        self,
+        aweme_id: str | int,
+        text: str,
+        account_uid: str = "default",
+    ) -> dict[str, Any]:
+        """Enqueue a comment on the hosted sticky-write worker."""
+        payload = _social_comment_payload(aweme_id, text, account_uid)
+        return self._social_post("social/comment", "social_comment", payload)
+
+    def social_collect(
+        self,
+        aweme_id: str | int,
+        action: int = 1,
+        account_uid: str = "default",
+    ) -> dict[str, Any]:
+        """Enqueue a collect/uncollect (favorites) on the hosted sticky-write worker."""
+        payload = _social_aweme_payload(
+            "social_collect", aweme_id, action=action, account_uid=account_uid,
+        )
+        return self._social_post("social/collect", "social_collect", payload)
+
+    def social_status(self, job_id: int | str) -> dict[str, Any]:
+        """Poll a hosted sticky-write job via ``GET /v1/social/status/{job_id}``."""
+        job = _social_job_id(job_id)
+        endpoint = "social_status"
+        resp = self._client.get(f"{self._url}/v1/social/status/{job}")
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, endpoint)
+        return _managed_read_body(resp, endpoint)
+
     def iter_comments(
         self,
         aweme_id: str,
@@ -1050,6 +1227,72 @@ class AsyncRemoteSigner:
         self._record_quota(resp)
         _raise_for_managed_read_error(resp, "transcript")
         return _managed_read_body(resp, "transcript")
+
+    async def _social_post(
+        self, path: str, endpoint: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        resp = await self._client.post(f"{self._url}/v1/{path}", json=payload)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, endpoint)
+        return _managed_read_body(resp, endpoint)
+
+    async def social_follow(
+        self,
+        user_id: str | int = "",
+        sec_user_id: str | int = "",
+        action: int = 1,
+        channel_id: int = 3,
+        from_from: int = -1,
+        account_uid: str = "default",
+    ) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.social_follow`."""
+        payload = _social_follow_payload(
+            user_id, sec_user_id, action, channel_id, from_from, account_uid,
+        )
+        return await self._social_post("social/follow", "social_follow", payload)
+
+    async def social_like(
+        self,
+        aweme_id: str | int,
+        action: int = 1,
+        account_uid: str = "default",
+    ) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.social_like`."""
+        payload = _social_aweme_payload(
+            "social_like", aweme_id, action=action, account_uid=account_uid,
+        )
+        return await self._social_post("social/like", "social_like", payload)
+
+    async def social_comment(
+        self,
+        aweme_id: str | int,
+        text: str,
+        account_uid: str = "default",
+    ) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.social_comment`."""
+        payload = _social_comment_payload(aweme_id, text, account_uid)
+        return await self._social_post("social/comment", "social_comment", payload)
+
+    async def social_collect(
+        self,
+        aweme_id: str | int,
+        action: int = 1,
+        account_uid: str = "default",
+    ) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.social_collect`."""
+        payload = _social_aweme_payload(
+            "social_collect", aweme_id, action=action, account_uid=account_uid,
+        )
+        return await self._social_post("social/collect", "social_collect", payload)
+
+    async def social_status(self, job_id: int | str) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.social_status`."""
+        job = _social_job_id(job_id)
+        endpoint = "social_status"
+        resp = await self._client.get(f"{self._url}/v1/social/status/{job}")
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, endpoint)
+        return _managed_read_body(resp, endpoint)
 
     def iter_comments(
         self,

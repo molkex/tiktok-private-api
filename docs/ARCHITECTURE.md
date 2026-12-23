@@ -72,7 +72,7 @@ tiktokflow/
    - Pure-HTTP reads, `unfollow`, `device_register`, `upload_to_storage` + Frida device bridges for engagement.
    - Remaining: `publish` / `profile_edit` device bridge drivers, full registration pipeline, `AsyncUploadAPI` rewrite.
 2. **iOS Track**
-   - Native iOS fingerprint (`47.1.0` / `47.9.0`), `alisg` IDC routing, ImageX/VOD upload + `create/photo`.
+   - Native iOS fingerprint (`47.1.0` / `47.9.0`), `alisg` IDC routing, ImageX/VOD upload + photo `create/aweme`.
    - Remaining: confirm zero-shadow `publish_photo` / `publish_video` with matching proxy, formalize `bridge_ios` (Crane + Frida session factory + HID engagement).
 3. **Web Track (`desktop`, `mobile_ios`, `mobile_android`)**
    - Unified `WebClient` with 3 isolated browser profiles and cookie/region support.

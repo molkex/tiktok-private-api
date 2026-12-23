@@ -13,7 +13,6 @@ from tiktokflow.android.device import Device
 from tiktokflow.api.async_endpoints import AsyncUploadAPI
 from tiktokflow.api.upload import (
     CREATE_AWEME,
-    CREATE_PHOTO,
     UploadAPI,
     _build_image_item,
     _build_photo_create_params,
@@ -141,8 +140,37 @@ class TestUploadHelpers(unittest.TestCase):
         self.assertEqual(data["is_private"], 0)
         self.assertEqual(data["initial_privacy_status"], "public")
         self.assertEqual(data["cover_tsp"], 0.0)
+        self.assertEqual(data["aweme_type"], 150)
+        self.assertEqual(data["photo_mode"], 1)
+        self.assertEqual(data["music_id"], "")
+        self.assertEqual(json.loads(data["image_post_info"]), json.loads(data["image_post_content"]))
         self.assertEqual(str(uuid.UUID(data["creation_id"])), data["creation_id"])
         self.assertNotIn("visibility_type", data)
+
+    def test_photo_create_fields_parity_ios_4800_android_4804(self) -> None:
+        items = [
+            {"width_px": 1080, "height_px": 1350, "uri": "uri-0", "alternate_text": "", "subscription_info": {"is_preview": False}},
+            {"width_px": 720, "height_px": 1280, "uri": "uri-1", "alternate_text": "", "subscription_info": {"is_preview": False}},
+        ]
+        ios = _build_photo_create_params(
+            IOSDevice(region="US", app_version="48.0.0"), items,
+            title="case", hashtags=["art"], music_id="music-1", privacy=2, cover_index=1,
+        )
+        android = _build_photo_create_params(
+            Device(region="US", app_version="48.0.4"), items,
+            title="case", hashtags=["art"], music_id="music-1", privacy=2, cover_index=1,
+        )
+        for field in (
+            "aweme_type", "image_post_info", "photo_mode", "is_private",
+            "initial_privacy_status", "music_id",
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(ios[field], android[field])
+        self.assertEqual(ios["aweme_type"], 150)
+        self.assertEqual(ios["photo_mode"], 1)
+        self.assertEqual(ios["is_private"], 2)
+        self.assertEqual(ios["initial_privacy_status"], "friend")
+        self.assertEqual(ios["music_id"], "music-1")
 
 
 class TestSyncUploadPayloads(unittest.TestCase):
@@ -227,10 +255,12 @@ class TestSyncUploadPayloads(unittest.TestCase):
                             max_workers=1,
                         )
                     self.assertEqual(res["status_code"], 0)
-                    post_kw = _post_call(t, CREATE_PHOTO)
+                    post_kw = _post_call(t, CREATE_AWEME)
                     self.assertTrue(post_kw["write"])
                     self.assertTrue(post_kw["full_sign"])
                     data = post_kw["data"]
+                    self.assertEqual(data["aweme_type"], 150)
+                    self.assertEqual(data["photo_mode"], 1)
                     self.assertEqual(data["is_private"], privacy)
                     self.assertEqual(data["initial_privacy_status"], expected_status)
                     self.assertEqual(data["cover_tsp"], 0.0)
@@ -249,6 +279,7 @@ class TestSyncUploadPayloads(unittest.TestCase):
                     self.assertEqual(ipc["images"][0]["height_px"], 1350)
                     self.assertEqual(ipc["images"][1]["width_px"], 720)
                     self.assertEqual(ipc["images"][1]["height_px"], 1280)
+                    self.assertEqual(json.loads(data["image_post_info"]), ipc)
                     for key in ("uri", "width_px", "height_px", "alternate_text", "subscription_info"):
                         self.assertIn(key, ipc["images"][0])
                     if dev_cls is IOSDevice:
@@ -320,9 +351,11 @@ class TestAsyncUploadPayloads(unittest.IsolatedAsyncioTestCase):
                             max_workers=1,
                         )
                     self.assertEqual(res["status_code"], 0)
-                    post_kw = _post_call(t, CREATE_PHOTO)
+                    post_kw = _post_call(t, CREATE_AWEME)
                     self.assertTrue(post_kw["full_sign"])
                     data = post_kw["data"]
+                    self.assertEqual(data["aweme_type"], 150)
+                    self.assertEqual(data["photo_mode"], 1)
                     self.assertEqual(data["is_private"], privacy)
                     self.assertEqual(data["initial_privacy_status"], expected_status)
                     self.assertEqual(data["cover_tsp"], 0.0)
@@ -335,6 +368,7 @@ class TestAsyncUploadPayloads(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(ipc["images"][1]["width_px"], 800)
                     self.assertEqual(ipc["images"][1]["height_px"], 600)
                     self.assertEqual(ipc["images"][1]["uri"], "uri-1")
+                    self.assertEqual(json.loads(data["image_post_info"]), ipc)
                     self.assertNotIn("visibility_type", data)
 
 

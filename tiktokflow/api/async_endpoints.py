@@ -33,7 +33,6 @@ from ..transport.async_base import AsyncMobileTransport
 from ..transport.base import _parse_aweme_envelope
 from .upload import (
     CREATE_AWEME,
-    CREATE_PHOTO,
     UPLOAD_AUTHKEY,
     VOD_SERVICE_IMAGEX,
     VOD_SERVICE_VOD,
@@ -914,7 +913,7 @@ class AsyncUploadAPI:
         disable_comment: bool = False,
         max_workers: int = 4,
     ) -> dict[str, Any]:
-        """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes -> CommitImageUpload -> create/photo."""
+        """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes -> CommitImageUpload -> create/aweme."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
         for p in paths:
@@ -950,7 +949,7 @@ class AsyncUploadAPI:
             cover_index=cover_index,
             disable_comment=disable_comment,
         )
-        return await self._t.post(CREATE_PHOTO, data=data_params, full_sign=True)
+        return await self._t.post(CREATE_AWEME, data=data_params, full_sign=True)
 
     async def _authkey(self) -> dict[str, Any]:
         return await self._t.get(UPLOAD_AUTHKEY, params={}, bare=True)

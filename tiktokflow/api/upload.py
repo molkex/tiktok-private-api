@@ -5,7 +5,7 @@ Flow:
   2. GET  /top/v1?Action=ApplyUploadInner (or ApplyImageUpload) — allocate upload node (AWS SigV4).
   3. POST https://{UploadHost}/upload/v1/{StoreUri} — upload raw media bytes.
   4. POST /top/v1?Action=CommitUploadInner (or CommitImageUpload) — commit media (AWS SigV4).
-  5. POST /aweme/v1/create/aweme/ (or /aweme/v1/create/photo/) — publish item via signed mobile transport.
+  5. POST /aweme/v1/create/aweme/ — publish the item via signed mobile transport.
 """
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ from ..transport.base import MobileTransport
 
 UPLOAD_AUTHKEY = "/aweme/v1/upload/authkey/"
 CREATE_AWEME = "/aweme/v1/create/aweme/"
-CREATE_PHOTO = "/aweme/v1/create/photo/"
+# Backward-compatible alias: photo carousels publish through CREATE_AWEME with
+# aweme_type=150, image_post_info and photo_mode=1.
+CREATE_PHOTO = CREATE_AWEME
 
 # VOD/ImageX control-plane — the TikTok TOP gateway (Frida-captured + verified).
 VOD_HOST = "api-va.tiktokv.com"
@@ -159,7 +161,7 @@ class UploadAPI:
         max_workers: int = 4,
     ) -> dict[str, Any]:
         """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes ->
-        ImageX CommitImageUpload per image, then POST /aweme/v1/create/photo/.
+        ImageX CommitImageUpload per image, then POST /aweme/v1/create/aweme/.
 
         Mirrors the (verified) video flow against the ImageX service; the exact
         ImageX response shape is less battle-tested here."""
@@ -201,7 +203,7 @@ class UploadAPI:
             cover_index=cover_index,
             disable_comment=disable_comment,
         )
-        return self._t.post(CREATE_PHOTO, data=data_params, write=True, full_sign=True)
+        return self._t.post(CREATE_AWEME, data=data_params, write=True, full_sign=True)
 
     # ------------------------------------------------------------------
     # authkey
@@ -394,7 +396,7 @@ def _build_caption_entities(title: str, hashtags: Iterable[str]) -> tuple[str, l
     """Build caption, text_extra hashtag entities and rich markup_text.
 
     The decompiled app uses the same ``markup_text`` + ``text_extra`` builder
-    for both video (create/aweme) and photo carousels (create/photo), so both
+    for both video and photo carousels (create/aweme), so both
     SDK paths share this helper. Materialising ``hashtags`` first also keeps
     generator inputs from being consumed twice.
     """
@@ -517,12 +519,15 @@ def _build_photo_create_params(
     disable_comment: bool = False,
 ) -> dict[str, Any]:
     cover_idx = min(max(int(cover_index), 0), len(image_items) - 1)
-    image_post_content = {
+    image_post_info = {
         "music_volume": 0.5,
         "title": "",
         "images": image_items,
         "cover": dict(image_items[cover_idx]),
     }
+    image_post_info_json = json.dumps(
+        image_post_info, ensure_ascii=False, separators=(",", ":"),
+    )
 
     did = str(getattr(dev, "device_id", "") or "")
     platform = getattr(dev, "device_platform", "android") or "android"
@@ -593,7 +598,8 @@ def _build_photo_create_params(
         "has_text": 0,
         "image_cnt": len(image_items),
         "image_content_type": 4,
-        "image_post_content": json.dumps(image_post_content, ensure_ascii=False, separators=(",", ":")),
+        "image_post_content": image_post_info_json,
+        "image_post_info": image_post_info_json,
         "initial_privacy_status": initial_privacy_status,
         "is_composer": 0,
         "is_draft": 0,
@@ -613,11 +619,13 @@ def _build_photo_create_params(
         "low_light_opt": 1,
         "markup_text": markup_text,
         "mix_type": "photo",
+        "music_id": music_id,
         "new_sdk": 1,
         "now_media_type": "post",
         "origin_volume": 0,
         "original": 0,
         "panel_sticker_detail": "{}",
+        "photo_mode": 1,
         "pic_cnt": len(image_items),
         "reference_voice_filter_ids": "[]",
         "retry_type": 0,
@@ -640,7 +648,6 @@ def _build_photo_create_params(
     }
     if music_id:
         data_params.update({
-            "music_id": music_id,
             "music_volume": 50,
             "music_selected_from": "edit_page_search",
             "music_begin_time": 0,

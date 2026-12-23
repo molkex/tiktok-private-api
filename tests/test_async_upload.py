@@ -19,7 +19,7 @@ from tiktokflow.api.async_endpoints import (
     AsyncUserAPI,
     AsyncVideoAPI,
 )
-from tiktokflow.api.upload import CREATE_AWEME, CREATE_PHOTO, UPLOAD_AUTHKEY, UploadAPI
+from tiktokflow.api.upload import CREATE_AWEME, UPLOAD_AUTHKEY, UploadAPI
 from tiktokflow.core.media import validate_video_file
 from tiktokflow.errors import InvalidRequest
 from tiktokflow.transport.async_base import AsyncMobileTransport
@@ -337,10 +337,13 @@ class TestAsyncUploadAndParity(unittest.IsolatedAsyncioTestCase):
             with patch.object(api, "_vod_upload_file", side_effect=_fake_vod):
                 res = await api.upload_photo(files, title="carousel", hashtags=["art"], music_id="m5", max_workers=2)
 
-            self.assertEqual(res["path"], CREATE_PHOTO)
+            self.assertEqual(res["path"], CREATE_AWEME)
             ipc = json.loads(res["data"]["image_post_content"])
             self.assertEqual([img["uri"] for img in ipc["images"]], [f"tos-uri-{i}" for i in range(4)])
             self.assertEqual(res["data"]["music_id"], "m5")
+            self.assertEqual(res["data"]["aweme_type"], 150)
+            self.assertEqual(res["data"]["photo_mode"], 1)
+            self.assertEqual(json.loads(res["data"]["image_post_info"]), ipc)
 
     async def test_async_transcript_download_and_iterators(self) -> None:
         t = _ScriptedAsyncTransport()
