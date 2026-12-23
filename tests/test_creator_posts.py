@@ -674,8 +674,10 @@ class TestCreatorPostsMCP(unittest.TestCase):
             srv = build_mcp_server()
         self.assertEqual(srv.name, "tiktokflow")
         self.assertIn("creator_posts", registered)
-        self.assertEqual(registered[-1], "creator_posts")
-        self.assertEqual(len(registered), 12)
+        self.assertIn("managed_profile", registered)
+        self.assertIn("managed_comments", registered)
+        self.assertEqual(registered[-2:], ["managed_profile", "managed_comments"])
+        self.assertEqual(len(registered), 14)
 
 
 if __name__ == "__main__":

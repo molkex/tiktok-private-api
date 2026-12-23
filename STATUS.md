@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana or Telegram Stars).
 
-Last updated: 2026-12-23 (`v0.8.2`).
+Last updated: 2026-12-23 (`v0.8.3`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -56,7 +56,7 @@ Access levels:
 | **social** | ✅ `digg_list` | 🔴 `follow`, `like`, `repost`, `dislike`<br>✅ `unfollow`, `unlike`, `unrepost`, `block`, `remove_follower` (removals persist) | ✅ `friend_list`, `recommend_users` |
 | **live** | ✅ `recommend` (`/webcast/feed/`), `check_alive`, `gift_list`, `search` | 🟡 `room_enter`, `room_info`, `comment_list`, `comment_send`, `like`, `gift_send`, `room_audience` (migrated to `/webcast/*`) | ✅ `room_create`, `room_finish` (`/webcast/room/create/`, `/webcast/room/ping/anchor/`) |
 | **dm** | — | ✅ `send` · 🟡 `send_media`, `mute`, `delete_*`, `recall`, `stranger_*` (not re-verified) | ✅ `conversations`, `messages`, `unread_count`, `mark_read` |
-| **upload** | — | — | ✅ `creator_info`, `upload_video` (VOD + opt-in `validate_video_file`), `upload_photo` (ImageX) — sync & `AsyncUploadAPI` 100% parity (creator account required); plus OAuth `DirectPostAPI` / `AsyncDirectPostAPI` |
+| **upload** | — | — | ✅ `creator_info`, `upload_video` (VOD + opt-in `validate_video_file`), `upload_photo` (ImageX) — sync & `AsyncUploadAPI` 100% parity (creator account required); privacy modes 0/1/2/4 and create payload parity fixed for iOS+Android; plus OAuth `DirectPostAPI` / `AsyncDirectPostAPI` |
 | **notice** | — | — | ✅ `multi`, `count`, `inbox`, `delete`, `shield` |
 | **passport** | — | ✅ `email_login`, `sms_login`, `user_login`, `mobile_login`, `oauth_login`, `qr_*` (sessions)<br>🟡 `email_register` + `register_email_account()` flow (mailbox -> code -> register -> enroll), local slide-captcha solver; device-trust wall still rejects many fresh IPs<br>🔴 `register_mobile`, `register_username` (captcha + device-trust wall, pure HTTP success rate is very low) | ✅ `change_password`, `TOTP`, `logout`, `refresh_session`, `switch_account` |
 
@@ -142,7 +142,7 @@ live-verified on a real Android Pixel 4 device).
 | transport | ✅ sync + async (`bare=True` MSSDK, `AsyncUploadAPI` VOD/ImageX parity, 100% parity) | ✅ sync + async (100% parity) |
 | 13 API modules | ✅ same for both (incl. `effect`, `/webcast/*` `live`, `transcript`/`download`/`iter_*`, `validate_video_file`) | ✅ same for both |
 | engagement writes | ✅ `HybridOracleClient` / `AsyncHybridOracleClient` (live-verified) | 🟡 reads/enrollment live; UI oracle Android-only |
-| CLI & MCP | ✅ `tiktokflow` (`user`, `video`, `search`, `feed`, `user-posts`, `comments`, `transcript`, `trending`, `music`, `hashtag`, `quota`, `doctor`) & `tiktokflow-mcp` (11 tools, `[mcp]`) | ✅ same (`--platform ios`) |
+| CLI & MCP | ✅ `tiktokflow` (`user`, `video`, `search`, `feed`, `user-posts`, `creator-posts`, `managed-profile`, `managed-comments`, `comments`, `transcript`, `trending`, `music`, `hashtag`, `quota`, `doctor`) & `tiktokflow-mcp` (14 tools, `[mcp]`) | ✅ same (`--platform ios`) |
 | Web & Fleet | ✅ `WebClient` / `AsyncWebClient` (full read, media, and iterator parity); OS-agnostic `AccountStore` (`Memory` / `Json` / `Redis` / `Postgres`), `AsyncAccountFleet`, and unified `from_session()` across all 4 mobile clients | ✅ same |
 | select | `TikTokAPI(platform="android")` (default) | `TikTokAPI(platform="ios")` |
 
@@ -153,7 +153,7 @@ live-verified on a real Android Pixel 4 device).
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
 
-## Managed reads & doctor (`v0.8.2`)
+## Managed reads, CLI/MCP & doctor (`v0.8.3`)
 
 `RemoteSigner` / `AsyncRemoteSigner` expose hosted managed reads on top of `creator_posts`:
 
@@ -164,6 +164,10 @@ live-verified on a real Android Pixel 4 device).
 | `comments` / `iter_comments` | `/v1/data/comments` | 2 units/page |
 
 All three endpoints are available on every plan, including Free (**2,500 units/mo**). Units are charged from the monthly quota on a successful read (failed reads and validation errors are not charged). `user_profile(username=..., sec_user_id=...)` returns `{user, cost}`; `comments(aweme_id, cursor=0, count=20)` returns `{comments, cursor, has_more, cost}`; `raw=True` returns the unnormalized payload. `iter_comments` stops at `max_pages`, `limit`, `has_more=false`, an empty page, or a non-advancing cursor, and pays 2 units for each page it fetches.
+
+**CLI (v0.8.3):** `tiktokflow managed-profile` accepts a positional `@handle`/username or `sec_user_id` (`MS4w...`) and/or `--sec-user-id`; it calls the managed `user_profile` read and prints `{user, cost}` (1 unit). `tiktokflow managed-comments AWEME_ID` accepts `--cursor 0`, `--count 20` (1-50), `--limit 20` (max total comments), and `--max-pages 1`. With `--max-pages 1` it fetches one page via `comments()`; with `--max-pages > 1` it aggregates via `iter_comments` until `--limit` comments or `--max-pages` pages are reached (raise `--limit` above `--count` to read more than one page). Output is `{aweme_id, comments, cursor, has_more, cost, pages}` where `pages` is the number of pages fetched and `cost` is 2 units/page. All commands print JSON to stdout; validation/API errors print a JSON error to stderr and exit nonzero (2 for auth/quota, 1 for other SDK errors).
+
+**MCP (v0.8.3):** `managed_profile(username=..., sec_user_id=...)` and `managed_comments(aweme_id, cursor=0, count=20, limit=20, max_pages=1)` expose the same arguments and return shapes; `tiktokflow-mcp` now registers 14 tools. **Free-tier smoke test** (all three managed endpoints in one command, 2+1+2 = **5 units** of the free 2,500/mo): `tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317` (NASA profile, posts, and comments live-verified).
 
 `tiktokflow doctor` now returns top-level `plan`, `limit`, `remaining`, `reset_at`, and `auth_latency_ms`, plus one `data_routes` entry per `/v1/data/*` route: `status` (`advertised` / `missing` / `unknown`), `cost`, `openapi` and `pricing` flags, and `probed: false`. Route status comes only from the free `GET /openapi.json` and `GET /pricing` documents (plus `GET /v1/auth/check` for the key); doctor never calls `/v1/data/*`, so the route check spends no managed-read units. Unreachable docs yield `unknown` rather than a false `missing`. `--skip-live` stops after the key/quota/docs checks.
 
@@ -201,7 +205,7 @@ Roughly in order. No committed dates.
 2. ~~**Registration flow**~~ — shipped 2026-12-12: `register_email_account()` with pluggable mailboxes and a local bdturing slide solver. Remaining: residential-proxy adapter and a live success-rate measurement; still not a substitute for a real device at volume.
 3. **DM parity** — re-verify every DM method against live traffic, mark unverified ones honestly.
 4. **iOS parity** — `register_device` v4, `IOSDevice`, `AsyncIOSClient`, and full 13-module parity shipped; remaining gap is `HybridOracleClient` UI bridge (currently Android-only).
-5. ~~**Per-key usage & quota visibility**~~ — shipped in `v0.6.0`–`v0.8.0`: `/usage` and `/upgrade` in `@tiktok_private_api_bot`, `GET /v1/auth/check`, `X-Quota-*` headers, `QuotaExceededError`, `tiktokflow quota`, `tiktokflow doctor`, `v0.7.0` `AsyncUploadAPI` VOD/ImageX rewrite, `DirectPostAPI`, `validate_video_file`, `transcript()`, `download()`, `iter_*` pagination, expanded CLI/MCP tools, plus `v0.8.0` `AsyncWebClient`, full `WebClient` read parity, `iter_public_posts`, anonymous `search` web fallback, `AccountStore` / `AsyncAccountFleet`, and unified `from_session()`; `v0.8.1` documents runnable examples for fleet stats, proxy upload and OAuth direct post; `v0.8.2` adds managed `user_profile`/`comments` reads, free-tier managed-read access, and doc-based `doctor` route status.
+5. ~~**Per-key usage & quota visibility**~~ — shipped in `v0.6.0`–`v0.8.0`: `/usage` and `/upgrade` in `@tiktok_private_api_bot`, `GET /v1/auth/check`, `X-Quota-*` headers, `QuotaExceededError`, `tiktokflow quota`, `tiktokflow doctor`, `v0.7.0` `AsyncUploadAPI` VOD/ImageX rewrite, `DirectPostAPI`, `validate_video_file`, `transcript()`, `download()`, `iter_*` pagination, expanded CLI/MCP tools, plus `v0.8.0` `AsyncWebClient`, full `WebClient` read parity, `iter_public_posts`, anonymous `search` web fallback, `AccountStore` / `AsyncAccountFleet`, and unified `from_session()`; `v0.8.1` documents runnable examples for fleet stats, proxy upload and OAuth direct post; `v0.8.2` adds managed `user_profile`/`comments` reads, free-tier managed-read access, and doc-based `doctor` route status; `v0.8.3` adds `creator-posts`/`managed-profile`/`managed-comments` CLI and MCP coverage, a one-command free-tier smoke test, and fixes upload privacy-mode/create-payload parity for iOS and Android.
 6. **Rust signing module (server-side)** — faster, harder to extract. Opt-in on the service, no client change.
 7. **Public release-guard tooling** — the fail-closed guard that keeps private code out of the public SDK is open-sourceable as a standalone tool.
 

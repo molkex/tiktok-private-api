@@ -380,6 +380,8 @@ class TestCLIAndMCP(unittest.TestCase):
                     "get_hashtag",
                     "get_quota",
                     "creator_posts",
+                    "managed_profile",
+                    "managed_comments",
                 ],
             )
 

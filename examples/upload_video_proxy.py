@@ -229,7 +229,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--region", default="", help="optional region override for devices created from a raw sessionid (e.g. US)")
     parser.add_argument("--async", dest="use_async", action="store_true", help="use AsyncUploadAPI instead of sync UploadAPI")
     parser.add_argument("--hashtags", action="append", default=[], metavar="TAGS", help="comma/space separated hashtags; repeatable (e.g. --hashtags fyp,demo)")
-    parser.add_argument("--privacy", type=int, choices=(0, 1), default=0, help="0=public (default), 1=private/self-only (mobile create/aweme is binary)")
+    parser.add_argument("--privacy", type=int, choices=(0, 1, 2, 4), default=0, help="0=public (default), 1=private/self-only, 2=friends, 4=only subscribers; sent identically on iOS and Android")
     parser.add_argument("--music-id", default="", help="optional music_id to attach")
     parser.add_argument("--disable-comment", action="store_true", help="disable comments on the post")
     parser.add_argument("--disable-duet", action="store_true", help="disable duets on the post")

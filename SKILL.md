@@ -37,7 +37,17 @@ tiktokflow user tiktok
 tiktokflow video 7295000000000000000
 tiktokflow search "ai agents" --count 10
 tiktokflow feed --count 10 --platform ios
+tiktokflow managed-profile @nasa
+tiktokflow managed-comments 7665075736742530317
+# All three managed endpoints in one command (2+1+2 = 5 units of the free 2,500/mo):
+tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317
 ```
+
+`managed-profile` accepts a `@handle`/username or `sec_user_id` (`MS4w...`)
+positionally and/or via `--sec-user-id` (1 unit; all plans incl. Free).
+`managed-comments` accepts `--cursor 0`, `--count 20` (1-50), `--limit 20` and
+`--max-pages 1` (2 units/page; all plans incl. Free); `--max-pages > 1` aggregates
+pages via `iter_comments` and prints `{aweme_id, comments, cursor, has_more, cost, pages}`.
 
 ## 4. MCP Server (`tiktokflow-mcp`)
 
@@ -56,7 +66,11 @@ Add to Claude Code / Cursor / MCP client config:
 }
 ```
 
-Exposed MCP tools: `get_user`, `get_video`, `search_videos`, `get_feed`, `get_quota`.
+Exposed MCP tools: `get_user`, `get_video`, `search_videos`, `get_feed`,
+`get_user_posts`, `get_comments`, `get_transcript`, `get_trending`, `get_music`,
+`get_hashtag`, `get_quota`, `creator_posts`, `managed_profile`, `managed_comments`.
+Managed tools (`creator_posts` 2 units/page, `managed_profile` 1 unit,
+`managed_comments` 2 units/page) work on all plans incl. Free.
 
 ## 5. Python Quickstart
 

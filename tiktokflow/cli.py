@@ -284,6 +284,209 @@ def fetch_creator_posts(
         }
 
 
+def _managed_int_or(value: Any, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return default
+    return default
+
+
+def _managed_has_more(value: Any) -> bool:
+    return value not in (None, False, 0, "0", "", "false", "False")
+
+
+def fetch_managed_profile(
+    identifier: str = "",
+    *,
+    sec_user_id: str = "",
+    api_key: str = "",
+    signing_server: str = "",
+) -> dict[str, Any]:
+    """Fetch a profile via managed `GET /v1/data/user_profile`.
+
+    Available on all plans including Free; costs 1 quota unit per successful
+    call. `identifier` may be a `@handle`/username or a `sec_user_id`
+    (`MS4w...`); `sec_user_id` can also be passed explicitly and combined
+    with a username. Returns the normalized `{user, cost}` payload.
+    """
+    key, server = _resolve_auth(api_key, signing_server)
+    if not key:
+        raise AuthError(
+            "Missing API key: pass --api-key or set TIKTOKFLOW_API_KEY "
+            "(get a free key via @tiktok_private_api_bot).",
+            http_status=401,
+        )
+    ident = identifier.strip() if isinstance(identifier, str) else ""
+    sec = sec_user_id.strip() if isinstance(sec_user_id, str) else ""
+    username = ""
+    if ident.startswith("@"):
+        username = ident.lstrip("@").strip()
+    elif ident:
+        if ident.startswith("MS4w"):
+            if sec and sec != ident:
+                raise InvalidRequest(
+                    "Provide the sec_user_id either positionally or via --sec-user-id, not both"
+                )
+            sec = ident
+        else:
+            username = ident
+    if not username and not sec:
+        raise InvalidRequest("Provide a TikTok username/@handle or --sec-user-id")
+    with RemoteSigner(server, key) as signer:
+        return signer.user_profile(username=username, sec_user_id=sec)
+
+
+def _collect_managed_comments(
+    signer: Any,
+    aweme_id: str,
+    *,
+    cursor: int,
+    count: int,
+    limit: int,
+    max_pages: int,
+) -> tuple[list[Any], list[tuple[int, dict[str, Any]]]]:
+    """Iterate `iter_comments` while recording each fetched page and its cursor."""
+    pages: list[tuple[int, dict[str, Any]]] = []
+    original_comments = signer.comments
+
+    def _recording_comments(*args: Any, **kwargs: Any) -> Any:
+        page = original_comments(*args, **kwargs)
+        start = kwargs.get("cursor")
+        if start is None:
+            start = args[1] if len(args) > 1 else cursor
+        start_cursor = _managed_int_or(start, cursor)
+        if isinstance(page, dict):
+            pages.append((start_cursor, page))
+        return page
+
+    signer.comments = _recording_comments
+    try:
+        items = list(
+            signer.iter_comments(
+                aweme_id,
+                max_pages=max_pages,
+                count=count,
+                limit=limit,
+                cursor=cursor,
+            )
+        )
+    finally:
+        signer.comments = original_comments
+    return items, pages
+
+
+def fetch_managed_comments(
+    aweme_id: str,
+    *,
+    cursor: int = 0,
+    count: int = 20,
+    limit: int = 20,
+    max_pages: int = 1,
+    api_key: str = "",
+    signing_server: str = "",
+) -> dict[str, Any]:
+    """Fetch comments via managed `GET /v1/data/comments` (Free+paid, 2 units/page).
+
+    With `max_pages=1` (default) one page is fetched with `RemoteSigner.comments`;
+    the returned `comments` list is truncated to `limit` items while `cursor`,
+    `has_more` and `cost` keep the server page values. With `max_pages > 1`
+    pages are aggregated via `RemoteSigner.iter_comments` until `limit` comments
+    or `max_pages` pages are reached (raise `limit` above `count` to read more
+    than one page). Every fetched page costs 2 quota units. Returns
+    `{aweme_id, comments, cursor, has_more, cost, pages}` where `pages` is the
+    number of pages fetched.
+    """
+    key, server = _resolve_auth(api_key, signing_server)
+    if not key:
+        raise AuthError(
+            "Missing API key: pass --api-key or set TIKTOKFLOW_API_KEY "
+            "(get a free key via @tiktok_private_api_bot).",
+            http_status=401,
+        )
+    aweme = aweme_id.strip() if isinstance(aweme_id, str) else ""
+    if not aweme:
+        raise InvalidRequest("aweme_id is required")
+    if isinstance(max_pages, bool) or not isinstance(max_pages, int):
+        raise InvalidRequest("--max-pages must be an integer >= 1")
+    if max_pages < 1:
+        raise InvalidRequest("--max-pages must be >= 1")
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise InvalidRequest("--limit must be an integer >= 1")
+    if limit < 1:
+        raise InvalidRequest("--limit must be >= 1")
+
+    with RemoteSigner(server, key) as signer:
+        if max_pages == 1:
+            page = signer.comments(aweme, cursor=cursor, count=count)
+            page_dict = page if isinstance(page, dict) else {}
+            raw_items = page_dict.get("comments")
+            comments = list(raw_items) if isinstance(raw_items, list) else []
+            if len(comments) > limit:
+                comments = comments[:limit]
+            raw_cost = page_dict.get("cost")
+            out: dict[str, Any] = {"aweme_id": aweme}
+            out.update(page_dict)
+            out["aweme_id"] = aweme
+            out["comments"] = comments
+            out["cursor"] = _managed_int_or(page_dict.get("cursor"), cursor)
+            out["has_more"] = 1 if _managed_has_more(page_dict.get("has_more")) else 0
+            out["cost"] = (
+                raw_cost
+                if isinstance(raw_cost, int) and not isinstance(raw_cost, bool)
+                else 2
+            )
+            out["pages"] = 1
+            return out
+
+        items, seen = _collect_managed_comments(
+            signer,
+            aweme,
+            cursor=cursor,
+            count=count,
+            limit=limit,
+            max_pages=max_pages,
+        )
+        comments = items[:limit] if len(items) > limit else items
+        if seen:
+            start_cursor, last_page = seen[-1]
+            next_cursor = _managed_int_or(last_page.get("cursor"), start_cursor)
+            last_items = last_page.get("comments")
+            has_more = (
+                _managed_has_more(last_page.get("has_more"))
+                and next_cursor != start_cursor
+                and isinstance(last_items, list)
+                and bool(last_items)
+            )
+            total_cost = 0
+            for _, page in seen:
+                raw_cost = page.get("cost")
+                if isinstance(raw_cost, int) and not isinstance(raw_cost, bool):
+                    total_cost += raw_cost
+                else:
+                    total_cost += 2
+            page_count = len(seen)
+        else:
+            # Fallback for custom/mocked signers whose iter_comments does not call comments().
+            next_cursor = _managed_int_or(cursor, 0)
+            has_more = False
+            page_count = (len(comments) + count - 1) // count if comments else 0
+            total_cost = 2 * page_count
+        return {
+            "aweme_id": aweme,
+            "comments": comments,
+            "cursor": next_cursor,
+            "has_more": 1 if has_more else 0,
+            "cost": total_cost,
+            "pages": page_count,
+        }
+
+
 def fetch_transcript(
     aweme_id: str,
     *,
@@ -907,6 +1110,52 @@ def _build_parser() -> argparse.ArgumentParser:
         "--cursor", "--max-cursor", dest="cursor", type=int, default=0, help="Pagination max_cursor",
     )
 
+    p_mprofile = sub.add_parser(
+        "managed-profile",
+        parents=[common_sub],
+        help="Fetch a profile via managed read (all plans incl. Free and paid; 1 quota unit)",
+        description=(
+            "Fetch a TikTok profile via the managed read endpoint "
+            "GET /v1/data/user_profile (all plans incl. Free and paid; "
+            "1 quota unit per successful call)."
+        ),
+    )
+    p_mprofile.add_argument(
+        "identifier",
+        nargs="?",
+        default="",
+        help="TikTok @handle, username, or sec_user_id (MS4w...)",
+    )
+    p_mprofile.add_argument(
+        "--sec-user-id", default="", help="sec_user_id (MS4w...); may be combined with a username",
+    )
+
+    p_mcomments = sub.add_parser(
+        "managed-comments",
+        parents=[common_sub],
+        help="Fetch comments via managed read (all plans incl. Free and paid; 2 quota units/page)",
+        description=(
+            "Fetch TikTok video comments via the managed read endpoint "
+            "GET /v1/data/comments (all plans incl. Free and paid; "
+            "2 quota units per fetched page). Single page uses comments(); "
+            "--max-pages > 1 aggregates pages via iter_comments."
+        ),
+    )
+    p_mcomments.add_argument("aweme_id", help="Video aweme_id")
+    p_mcomments.add_argument("--cursor", type=int, default=0, help="Pagination cursor (default: 0)")
+    p_mcomments.add_argument(
+        "--count", type=int, default=20, help="Comments per page (1-50, default: 20)"
+    )
+    p_mcomments.add_argument(
+        "--limit", type=int, default=20, help="Maximum total comments to return (default: 20)"
+    )
+    p_mcomments.add_argument(
+        "--max-pages",
+        type=int,
+        default=1,
+        help="Maximum pages to fetch (default: 1; >1 aggregates pages via iter_comments)",
+    )
+
     p_comments = sub.add_parser("comments", parents=[common_sub], help="Fetch comments for a video")
     p_comments.add_argument("aweme_id", help="Video aweme_id")
     p_comments.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
@@ -1017,6 +1266,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.sec_user_id,
                 max_cursor=args.cursor,
                 count=args.count,
+                max_pages=args.max_pages,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+            )
+        elif args.command == "managed-profile":
+            result = fetch_managed_profile(
+                args.identifier,
+                sec_user_id=args.sec_user_id,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+            )
+        elif args.command == "managed-comments":
+            result = fetch_managed_comments(
+                args.aweme_id,
+                cursor=args.cursor,
+                count=args.count,
+                limit=args.limit,
                 max_pages=args.max_pages,
                 api_key=args.api_key,
                 signing_server=args.signing_server,

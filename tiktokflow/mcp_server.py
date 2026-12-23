@@ -10,6 +10,8 @@ from .cli import (
     fetch_creator_posts,
     fetch_feed,
     fetch_hashtag,
+    fetch_managed_comments,
+    fetch_managed_profile,
     fetch_music,
     fetch_quota,
     fetch_search,
@@ -168,6 +170,51 @@ def creator_posts(
         return _error_payload(exc)
 
 
+def managed_profile(
+    username: str = "",
+    sec_user_id: str = "",
+) -> dict[str, Any]:
+    """Fetch a TikTok user profile via managed read (all plans incl. Free; 1 quota unit).
+
+    Provide `username` (with or without a leading `@`) and/or `sec_user_id`.
+    Costs 1 quota unit on a successful read; failed reads are not charged.
+    Returns `{user, cost}` or an error payload on failure.
+    """
+    try:
+        return fetch_managed_profile(username, sec_user_id=sec_user_id)
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def managed_comments(
+    aweme_id: str,
+    cursor: int = 0,
+    count: int = 20,
+    limit: int = 20,
+    max_pages: int = 1,
+) -> dict[str, Any]:
+    """Fetch TikTok video comments via managed read (all plans incl. Free; 2 quota units/page).
+
+    `cursor` is the starting cursor, `count` the page size (1-50), `limit` the
+    maximum total comments, and `max_pages` the maximum pages fetched. With
+    `max_pages=1` (default) one page is fetched with comments(); with
+    `max_pages>1` pages are aggregated via iter_comments up to `limit` comments
+    and `max_pages` pages (raise `limit` above `count` to fetch multiple pages).
+    Each fetched page costs 2 quota units. Returns
+    `{aweme_id, comments, cursor, has_more, cost, pages}` or an error payload.
+    """
+    try:
+        return fetch_managed_comments(
+            aweme_id,
+            cursor=cursor,
+            count=count,
+            limit=limit,
+            max_pages=max_pages,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
 def get_quota() -> dict[str, Any]:
     """Check the active TIKTOKFLOW_API_KEY plan, monthly limit, remaining quota, and reset timestamp."""
     try:
@@ -280,6 +327,8 @@ def build_mcp_server(*, name: str = "tiktokflow") -> Any:
         get_hashtag,
         get_quota,
         creator_posts,
+        managed_profile,
+        managed_comments,
     ):
         server.tool()(fn)
     return server

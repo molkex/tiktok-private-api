@@ -18,6 +18,7 @@ class TestReleaseMetadata(unittest.TestCase):
         assert match is not None
         self.assertEqual(match.group(1), tiktokflow.__version__)
         self.assertRegex(tiktokflow.__version__, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(tiktokflow.__version__, "0.8.3")
 
     def test_readme_documents_managed_reads_and_doctor(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -27,6 +28,12 @@ class TestReleaseMetadata(unittest.TestCase):
             "iter_comments",
             "data_routes",
             "2,500 units/mo",
+            "managed-profile",
+            "managed-comments",
+            "managed_profile",
+            "managed_comments",
+            "creator-posts @nasa",
+            "5 units",
         ):
             with self.subTest(token=token):
                 self.assertIn(token, readme)
@@ -40,12 +47,30 @@ class TestReleaseMetadata(unittest.TestCase):
             "iter_comments",
             "data_routes",
             "2,500 units/mo",
+            "managed-profile",
+            "managed-comments",
+            "managed_profile",
+            "managed_comments",
+            "creator-posts @nasa",
+            "5 units",
         ):
             with self.subTest(token=token):
                 self.assertIn(token, status)
         self.assertNotIn("paid plans", status)
 
+    def test_agent_docs_list_managed_cli_and_mcp(self) -> None:
+        for name in ("SKILL.md", "llms.txt"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for token in (
+                "managed-profile",
+                "managed-comments",
+                "managed_profile",
+                "managed_comments",
+                "creator-posts @nasa",
+            ):
+                with self.subTest(doc=name, token=token):
+                    self.assertIn(token, text)
+
 
 if __name__ == "__main__":
     unittest.main()
-

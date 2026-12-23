@@ -48,10 +48,18 @@ tiktokflow user tiktok
 tiktokflow video 7295000000000000000
 tiktokflow search "python" --count 10
 tiktokflow feed --count 10
+tiktokflow managed-profile @nasa
+tiktokflow managed-comments 7665075736742530317
+# All three managed endpoints in one command (2+1+2 = 5 units of the free 2,500/mo):
+tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317
 ```
 
 ### MCP (`tiktokflow-mcp`)
-Tools: `get_user`, `get_video`, `search_videos`, `get_feed`, `get_quota`.
+Tools: `get_user`, `get_video`, `search_videos`, `get_feed`, `get_user_posts`,
+`get_comments`, `get_transcript`, `get_trending`, `get_music`, `get_hashtag`,
+`get_quota`, `creator_posts`, `managed_profile`, `managed_comments`.
+Managed tools run on all plans incl. Free: `creator_posts` 2 units/page,
+`managed_profile` 1 unit, `managed_comments` 2 units/page.
 
 ## Quota Headers & Errors
 

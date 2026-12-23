@@ -103,7 +103,7 @@ class UploadAPI:
         title: str,
         hashtags: Iterable[str] = (),
         music_id: str = "",
-        privacy: int = 0,
+        privacy: int | str = 0,
         disable_comment: bool = False,
         disable_duet: bool = False,
         disable_stitch: bool = False,
@@ -153,7 +153,7 @@ class UploadAPI:
         title: str,
         hashtags: Iterable[str] = (),
         music_id: str = "",
-        privacy: int = 0,
+        privacy: int | str = 0,
         cover_index: int = 0,
         disable_comment: bool = False,
         max_workers: int = 4,
@@ -293,9 +293,157 @@ class UploadAPI:
 # shared pure payload / request builders (used by UploadAPI & AsyncUploadAPI)
 # ------------------------------------------------------------------
 
+_PRIVACY_ALIASES: dict[str, int] = {
+    "public": 0, "everyone": 0, "0": 0,
+    "private": 1, "self": 1, "self_only": 1, "1": 1,
+    "friends": 2, "friend": 2, "mutual_follow_friends": 2, "2": 2,
+    "only_subscriber": 4, "subscriber": 4, "subscribers": 4, "4": 4,
+}
+# Decompiled Android 46.7.3 create builder (X.C0ljZ.LIZ): the privacy setting
+# enum is sent as-is in `is_private` and mapped to `initial_privacy_status`:
+# 0=public, 1=private/self, 2=friends, 4=only_subscriber. Any other non-zero
+# value stays private for backward compatibility with the old binary mapping.
+_PRIVACY_STATUS: dict[int, str] = {
+    0: "public", 1: "private", 2: "friend", 4: "only_subscriber",
+}
+
+
+def _resolve_privacy(privacy: Any) -> tuple[int, str]:
+    """Return ``(is_private, initial_privacy_status)`` for the create APIs.
+
+    Accepts the legacy ints (0 public, 1 private, 2 friends, 4 subscribers),
+    string aliases (``"public"``, ``"private"``, ``"friends"``), and numeric
+    strings. Unknown non-zero ints keep the historical meaning "private".
+    """
+    if isinstance(privacy, bool):
+        mode = int(privacy)
+    elif isinstance(privacy, str):
+        key = privacy.strip().lower()
+        if key in _PRIVACY_ALIASES:
+            mode = _PRIVACY_ALIASES[key]
+        else:
+            try:
+                mode = int(key)
+            except ValueError as exc:
+                raise InvalidRequest(f"unsupported privacy mode: {privacy!r}") from exc
+    else:
+        try:
+            mode = int(privacy)
+        except (TypeError, ValueError) as exc:
+            raise InvalidRequest(f"unsupported privacy mode: {privacy!r}") from exc
+    if mode not in _PRIVACY_STATUS:
+        mode = 0 if mode == 0 else 1
+    return mode, _PRIVACY_STATUS[mode]
+
+
+def _cover_tsp_seconds(cover_ts_ms: Any) -> float:
+    """Convert the public millisecond offset to the float-seconds wire value."""
+    try:
+        ms = float(cover_ts_ms or 0)
+    except (TypeError, ValueError) as exc:
+        raise InvalidRequest(f"invalid cover_ts_ms: {cover_ts_ms!r}") from exc
+    if ms < 0:
+        ms = 0.0
+    return round(ms / 1000.0, 3)
+
+
+def _extract_dimensions(meta: Any) -> tuple[int, int]:
+    """Best-effort width/height from VOD/ImageX commit metadata.
+
+    Different commit response shapes use ``Width``/``Height``, lowercase
+    ``width``/``height``, ``ImageWidth``/``ImageHeight`` or nest them under
+    ``VideoMeta``/``ImageMeta``. Missing/invalid values return 0.
+    """
+    if not isinstance(meta, dict) or not meta:
+        return 0, 0
+    layers: list[dict[str, Any]] = [meta]
+    for key in ("VideoMeta", "video_meta", "ImageMeta", "image_meta", "meta"):
+        nested = meta.get(key)
+        if isinstance(nested, dict):
+            layers.append(nested)
+    width = 0
+    height = 0
+    width_keys = ("width", "imagewidth", "image_width", "videowidth", "video_width", "width_px")
+    height_keys = ("height", "imageheight", "image_height", "videoheight", "video_height", "height_px")
+    for layer in layers:
+        lowered = {str(k).lower(): v for k, v in layer.items()}
+        if not width:
+            for key in width_keys:
+                try:
+                    value = int(lowered.get(key) or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                if value > 0:
+                    width = value
+                    break
+        if not height:
+            for key in height_keys:
+                try:
+                    value = int(lowered.get(key) or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                if value > 0:
+                    height = value
+                    break
+        if width and height:
+            break
+    return width, height
+
+
+def _build_caption_entities(title: str, hashtags: Iterable[str]) -> tuple[str, list[dict[str, Any]], str]:
+    """Build caption, text_extra hashtag entities and rich markup_text.
+
+    The decompiled app uses the same ``markup_text`` + ``text_extra`` builder
+    for both video (create/aweme) and photo carousels (create/photo), so both
+    SDK paths share this helper. Materialising ``hashtags`` first also keeps
+    generator inputs from being consumed twice.
+    """
+    tags = [str(h) for h in hashtags if str(h).strip()]
+    caption = _build_text(title, tags)
+    text_extra: list[dict[str, Any]] = []
+    markup_parts: list[str] = []
+    search_from = 0
+    for idx, tag in enumerate(tags):
+        clean_tag = str(tag).lstrip("#").strip()
+        if not clean_tag:
+            continue
+        token = f"#{clean_tag}"
+        pos = caption.find(token, search_from)
+        if pos == -1:
+            continue
+        tag_id = str(130 + idx)
+        markup_parts.append(caption[search_from:pos])
+        markup_parts.append(f'<h id="{tag_id}">{token}</h>')
+        text_extra.append({
+            "sub_type": 0,
+            "start": pos,
+            "end": pos + len(token),
+            "hashtag_name": clean_tag,
+            "type": 1,
+            "line_idx": 0,
+            "should_append_emoji": False,
+            "is_commerce": False,
+            "tag_id": tag_id,
+            "extra_id": tag_id,
+            "product_id": 0,
+            "isVoiceEffectHashtag": False,
+            "is_third_party_highlight": False,
+            "group_id": 0,
+            "isPreset": False,
+            "is_verified_tako": 0,
+            "comment_id": 0,
+            "is_tako_user": False,
+            "isBlackTitle": False,
+        })
+        search_from = pos + len(token)
+    markup_parts.append(caption[search_from:])
+    return caption, text_extra, "".join(markup_parts)
+
+
 def _build_image_item(ref: str, meta: dict[str, Any]) -> dict[str, Any]:
-    w = int(meta.get("ImageWidth") or meta.get("Width") or 1080)
-    h = int(meta.get("ImageHeight") or meta.get("Height") or 1920)
+    w, h = _extract_dimensions(meta)
+    w = w or 1080
+    h = h or 1920
     return {
         "height_px": h,
         "width_px": w,
@@ -320,30 +468,40 @@ def _build_video_create_params(
 ) -> dict[str, Any]:
     # Field names verified against decompiled CreateAwemeApi (v46.4.3):
     # POST /aweme/v1/create/aweme/ form-urlencoded @FieldMap. item_* are
-    # ENABLE flags (inverse of the disable_* args); is_private is binary
-    # (0 = public, non-zero = private/self); cover_tsp is float seconds.
-    caption = _build_text(title, hashtags)
+    # ENABLE flags (inverse of the disable_* args); is_private carries the
+    # privacy enum (0=public, 1=private, 2=friends, 4=subscribers) and
+    # cover_tsp is float seconds. Android 46.7.3 create builder (X.C18Fg)
+    # always sends cover_tsp and initial_privacy_status too.
+    caption, text_extra, markup_text = _build_caption_entities(title, hashtags)
+    is_private, initial_privacy_status = _resolve_privacy(privacy)
+    music_id = str(music_id).strip() if music_id else ""
+    text_extra_json = (
+        json.dumps(text_extra, ensure_ascii=False, separators=(",", ":"))
+        if text_extra else "[]"
+    )
     data_params: dict[str, Any] = {
         "video_id": vid,
-        "markup_text": caption,   # verified field name (decompiled CreateAwemeApi)
+        "markup_text": markup_text,   # verified field name (decompiled CreateAwemeApi)
         "text": caption,          # sent alongside for robustness
-        "text_extra": "[]",
-        "is_private": 0 if int(privacy) == 0 else 1,
+        "text_extra": text_extra_json,
+        "is_hash_tag": 1 if text_extra else 0,
+        "is_private": is_private,
+        "initial_privacy_status": initial_privacy_status,
         "item_comment": 3 if disable_comment else 0,
         "item_duet": int(not disable_duet),
         "item_stitch": int(not disable_stitch),
         "item_react": 1,
         "creation_id": str(uuid.uuid4()),
         "new_sdk": 1,
+        "cover_tsp": _cover_tsp_seconds(cover_ts_ms),
     }
-    if meta.get("Width"):
-        data_params["video_width"] = int(meta["Width"])
-    if meta.get("Height"):
-        data_params["video_height"] = int(meta["Height"])
+    width, height = _extract_dimensions(meta)
+    if width:
+        data_params["video_width"] = width
+    if height:
+        data_params["video_height"] = height
     if music_id:
         data_params["music_id"] = music_id
-    if cover_ts_ms:
-        data_params["cover_tsp"] = round(cover_ts_ms / 1000.0, 3)
     return data_params
 
 
@@ -374,46 +532,12 @@ def _build_photo_create_params(
         else str(uuid.uuid4())
     )
 
-    caption = _build_text(title, hashtags)
-    text_extra: list[dict[str, Any]] = []
-    markup_parts: list[str] = []
-    search_from = 0
-    for idx, tag in enumerate(hashtags):
-        clean_tag = str(tag).lstrip("#").strip()
-        if not clean_tag:
-            continue
-        token = f"#{clean_tag}"
-        pos = caption.find(token, search_from)
-        if pos != -1:
-            tag_id = str(130 + idx)
-            markup_parts.append(caption[search_from:pos])
-            markup_parts.append(f'<h id="{tag_id}">{token}</h>')
-            text_extra.append({
-                "sub_type": 0,
-                "start": pos,
-                "end": pos + len(token),
-                "hashtag_name": clean_tag,
-                "type": 1,
-                "line_idx": 0,
-                "should_append_emoji": False,
-                "is_commerce": False,
-                "tag_id": tag_id,
-                "extra_id": tag_id,
-                "product_id": 0,
-                "isVoiceEffectHashtag": False,
-                "is_third_party_highlight": False,
-                "group_id": 0,
-                "isPreset": False,
-                "is_verified_tako": 0,
-                "comment_id": 0,
-                "is_tako_user": False,
-                "isBlackTitle": False,
-            })
-            search_from = pos + len(token)
-    markup_parts.append(caption[search_from:])
-    markup_text = "".join(markup_parts)
-
-    is_priv = 0 if int(privacy) == 0 else 1
+    caption, text_extra, markup_text = _build_caption_entities(title, hashtags)
+    is_priv, initial_privacy_status = _resolve_privacy(privacy)
+    music_id = str(music_id).strip() if music_id else ""
+    cover_item = image_items[cover_idx]
+    video_width = int(cover_item.get("width_px") or image_items[0].get("width_px") or 0) or 1080
+    video_height = int(cover_item.get("height_px") or image_items[0].get("height_px") or 0) or 1920
     c2pa_info = json.dumps({
         "c2pa_extra_data": '{"aigc_percentage_type":0}',
         "first_aigc_src": "",
@@ -455,7 +579,7 @@ def _build_photo_create_params(
         "channel_id": 0,
         "content_reuse_permission": 1,
         "content_type": "multi_photo",
-        "cover_tsp": 0,
+        "cover_tsp": _cover_tsp_seconds(0),
         "create_template": 0,
         "creation_id": creation_id,
         "duration": "0.5",
@@ -470,7 +594,7 @@ def _build_photo_create_params(
         "image_cnt": len(image_items),
         "image_content_type": 4,
         "image_post_content": json.dumps(image_post_content, ensure_ascii=False, separators=(",", ":")),
-        "initial_privacy_status": "public" if is_priv == 0 else "private",
+        "initial_privacy_status": initial_privacy_status,
         "is_composer": 0,
         "is_draft": 0,
         "is_hash_tag": 1 if text_extra else 0,
@@ -509,9 +633,9 @@ def _build_photo_create_params(
         "tts_voice_attr": "[]",
         "vc_filter_attr": "[]",
         "video_cnt": 0,
-        "video_height": 1920,
+        "video_height": video_height,
         "video_type": 0,
-        "video_width": 1080,
+        "video_width": video_width,
         "voice_filter_ids": "[]",
     }
     if music_id:

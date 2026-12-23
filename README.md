@@ -79,7 +79,11 @@ pip install "tiktok-private-api[mcp]"
 TIKTOKFLOW_API_KEY="sk_live_..." tiktokflow-mcp
 ```
 
-Tools exposed by `tiktokflow-mcp`: `get_user`, `get_video`, `search_videos`, `get_feed`, `get_quota`.
+Tools exposed by `tiktokflow-mcp`: `get_user`, `get_video`, `search_videos`, `get_feed`,
+`get_user_posts`, `get_comments`, `get_transcript`, `get_trending`, `get_music`,
+`get_hashtag`, `get_quota`, `creator_posts`, `managed_profile`, `managed_comments`.
+The managed tools (`creator_posts`, `managed_profile`, `managed_comments`) run on
+all plans incl. Free — see the managed reads section below for costs and return shapes.
 
 ### Managed reads (creator posts, profiles, comments)
 
@@ -110,10 +114,33 @@ eagerly and stops at `max_pages` (default 10), `limit`, an empty page,
 `has_more=false`, or a non-advancing cursor. Async equivalents live on
 `AsyncRemoteSigner`.
 
-CLI: `tiktokflow creator-posts @handle --count 20` (accepts a `@handle` or `sec_user_id`;
-use `--max-pages N` to aggregate pages). Monitor creators for new posts and deliver
-JSON webhooks/JSONL with [`examples/creator_monitor.py`](examples/creator_monitor.py)
-(`--once`, `--dry-run`).
+CLI and MCP expose all three managed endpoints (all plans incl. Free; JSON output):
+
+```bash
+# Free-tier smoke test: all 3 managed endpoints in one command (2+1+2 = 5 units of 2,500/mo)
+tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317
+
+tiktokflow creator-posts @handle --count 20          # 2 units/page; --max-pages N aggregates
+tiktokflow managed-profile @nasa                    # 1 unit -> {user, cost}
+tiktokflow managed-profile --sec-user-id MS4w...    # positional sec_user_id also accepted
+tiktokflow managed-comments 7665075736742530317     # 2 units -> {aweme_id, comments, cursor, has_more, cost, pages}
+tiktokflow managed-comments 7665075736742530317 --count 20 --limit 50 --max-pages 3
+```
+
+`managed-profile` accepts a `@handle`/username or a `sec_user_id` (`MS4w...`)
+positionally and/or via `--sec-user-id` (a username and a `sec_user_id` may be
+combined). `managed-comments` defaults to one page (`--cursor 0 --count 20 --limit 20
+--max-pages 1`); with `--max-pages > 1` it aggregates pages via `iter_comments`
+until `--limit` comments or `--max-pages` pages are reached (raise `--limit` above
+`--count` to read more than one page; `--count` is 1-50). Each fetched page costs
+2 units; `pages` in the output is the number of pages fetched and `cost` is the
+total units charged. `managed_profile` and `managed_comments` are also MCP tools
+with the same arguments and return shapes:
+`managed_profile(username=..., sec_user_id=...)` and
+`managed_comments(aweme_id, cursor=0, count=20, limit=20, max_pages=1)`.
+
+Monitor creators for new posts and deliver JSON webhooks/JSONL with
+[`examples/creator_monitor.py`](examples/creator_monitor.py) (`--once`, `--dry-run`).
 
 ## Molkex Social Suite
 
@@ -326,6 +353,8 @@ Runnable end-to-end examples live in [`examples/`](examples/):
 - [`fleet_stats_collector.py`](examples/fleet_stats_collector.py) — bulk creator-profile, video-stats and transcript collector built on `JsonAccountStore`, `AsyncAccountFleet` and the reusable `tiktokflow.fleet_stats` helpers (`from tiktokflow import fleet_stats`).
 - [`upload_video_proxy.py`](examples/upload_video_proxy.py) — upload a local video through one proxy or a rotating HTTP/SOCKS5 pool, sync or async, with quota reporting and dry-run validation.
 - [`direct_post_oauth.py`](examples/direct_post_oauth.py) — publish through TikTok's official OAuth Direct Post API (no signing key or mobile session needed) and poll `PostStatus` until complete.
+
+`upload_video` and `upload_photo` accept `privacy` modes `0` public, `1` private/self-only, `2` friends and `4` only subscribers (string aliases such as `"public"`, `"private"`, `"friends"` are accepted too). The SDK sends matching `is_private` and `initial_privacy_status` values on both iOS and Android, always sends `cover_tsp` in float seconds, carries `video_width`/`video_height`, `music_id` and rich hashtag markup through the shared create builders, and derives photo dimensions from the selected cover image. Earlier releases collapsed every non-zero privacy mode to private and could make friends-only posts hidden. Note: `visibility_type` is not sent — it was not present in the decompiled Android create payload available when auditing.
 
 ```bash
 # Fleet stats: validate targets/accounts locally, then collect over a proxy pool
