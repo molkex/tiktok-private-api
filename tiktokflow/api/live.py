@@ -112,11 +112,21 @@ class LiveAPI:
 
     # ── interactions ──────────────────────────────────────────────
 
-    def like(self, room_id: str, *, count: int = 1) -> dict[str, Any]:
-        """POST /webcast/room/like/"""
+    def like(self, room_id: str, *, count: int = 1, anchor_id: str = "") -> dict[str, Any]:
+        """POST /webcast/room/like/ — like a live room.
+
+        Form body: ``room_id`` + ``count`` (the payload already exercised by the
+        live route test). When ``anchor_id`` is supplied it is forwarded as an
+        extra form field; it is optional and NOT verified against a live capture,
+        so it is omitted by default and the default wire payload is unchanged.
+        Live-like availability still depends on the session/account and on the
+        room being live (rejected/ended rooms raise InvalidRequest per status)."""
+        data: dict[str, Any] = {"room_id": room_id, "count": count}
+        if anchor_id:
+            data["anchor_id"] = anchor_id
         return self._t.post(
             f"{self._wc()}/webcast/room/like/",
-            data={"room_id": room_id, "count": count},
+            data=data,
             full_sign=True,
         )
 

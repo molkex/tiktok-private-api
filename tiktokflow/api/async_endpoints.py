@@ -2138,10 +2138,17 @@ class AsyncLiveAPI:
             full_sign=True,
         )
 
-    async def like(self, room_id: str, *, count: int = 1) -> dict[str, Any]:
+    async def like(self, room_id: str, *, count: int = 1, anchor_id: str = "") -> dict[str, Any]:
+        """POST /webcast/room/like/ — async mirror of LiveAPI.like.
+
+        Sends ``room_id`` + ``count``; optional ``anchor_id`` is forwarded only
+        when supplied (not verified against a live capture, omitted by default)."""
+        data: dict[str, Any] = {"room_id": room_id, "count": count}
+        if anchor_id:
+            data["anchor_id"] = anchor_id
         return await self._t.post(
             f"{self._wc()}/webcast/room/like/",
-            data={"room_id": room_id, "count": count},
+            data=data,
             full_sign=True,
         )
 

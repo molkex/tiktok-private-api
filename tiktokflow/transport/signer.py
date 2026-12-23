@@ -78,17 +78,17 @@ def _user_profile_params(username: Any = "", sec_user_id: Any = "") -> dict[str,
     return params
 
 
-def _normalize_aweme_id(aweme_id: Any) -> str:
+def _normalize_aweme_id(aweme_id: Any, endpoint: str = "comments") -> str:
     if isinstance(aweme_id, bool):
-        raise InvalidRequest("comments: aweme_id must be a non-empty string or integer")
+        raise InvalidRequest(f"{endpoint}: aweme_id must be a non-empty string or integer")
     if isinstance(aweme_id, int):
         value = str(aweme_id).strip()
     elif isinstance(aweme_id, str):
         value = aweme_id.strip()
     else:
-        raise InvalidRequest("comments: aweme_id must be a non-empty string or integer")
+        raise InvalidRequest(f"{endpoint}: aweme_id must be a non-empty string or integer")
     if not value:
-        raise InvalidRequest("comments: aweme_id is required")
+        raise InvalidRequest(f"{endpoint}: aweme_id is required")
     return value
 
 
@@ -112,6 +112,24 @@ def _comments_params(aweme_id: Any, cursor: Any, count: Any) -> dict[str, Any]:
     if not 1 <= page_size <= 50:
         raise InvalidRequest("comments: count must be an integer between 1 and 50")
     return {"aweme_id": aweme, "cursor": page_cursor, "count": page_size}
+
+
+def _video_detail_params(aweme_id: Any) -> dict[str, Any]:
+    """Validate and build query params for ``GET /v1/data/video_detail``."""
+    return {"aweme_id": _normalize_aweme_id(aweme_id, "video_detail")}
+
+
+def _transcript_params(aweme_id: Any, lang: Any = "") -> dict[str, Any]:
+    """Validate and build query params for ``GET /v1/data/transcript``."""
+    params: dict[str, Any] = {"aweme_id": _normalize_aweme_id(aweme_id, "transcript")}
+    if lang is None:
+        return params
+    if not isinstance(lang, str):
+        raise InvalidRequest("transcript: lang must be a string")
+    language = lang.strip()
+    if language:
+        params["lang"] = language
+    return params
 
 
 def _iter_comments_args(
@@ -678,6 +696,39 @@ class RemoteSigner:
         data = _managed_read_body(resp, "comments")
         return _normalize_comments_data(resp, data, raw=bool(raw))
 
+    def video_detail(self, aweme_id: str | int) -> dict[str, Any]:
+        """Fetch full video detail via ``GET /v1/data/video_detail``.
+
+        Managed read-only endpoint (all plans incl. Free and paid; 1 quota unit
+        charged on success; failed reads are not charged). Returns the server
+        JSON object as-is (``aweme_id``, ``desc``, ``create_time``, ``author``,
+        ``video``, ``statistics``, ``music``, ``text_extra``, ``source``, ``cost``).
+        Error mapping and ``X-Quota-*`` tracking match :meth:`user_profile`/`comments`.
+        """
+        params = _video_detail_params(aweme_id)
+        resp = self._client.get(f"{self._url}/v1/data/video_detail", params=params)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, "video_detail")
+        return _managed_read_body(resp, "video_detail")
+
+    def transcript(self, aweme_id: str | int, lang: str = "") -> dict[str, Any]:
+        """Fetch parsed subtitles/transcript via ``GET /v1/data/transcript``.
+
+        Managed read-only endpoint (all plans incl. Free and paid; 1 quota unit
+        charged on success; failed reads are not charged). Optional ``lang``
+        (e.g. ``eng-US``) is sent only when non-empty; the server auto-selects
+        otherwise. Returns the server JSON object as-is (``aweme_id``,
+        ``language``, ``format``, ``cues``, ``text``, ``tracks``, ``webvtt``,
+        ``source``, ``cost``). A video without captions returns a valid empty
+        transcript (charged 1 unit). Error mapping and ``X-Quota-*`` tracking match
+        :meth:`user_profile`/`comments`.
+        """
+        params = _transcript_params(aweme_id, lang)
+        resp = self._client.get(f"{self._url}/v1/data/transcript", params=params)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, "transcript")
+        return _managed_read_body(resp, "transcript")
+
     def iter_comments(
         self,
         aweme_id: str,
@@ -983,6 +1034,22 @@ class AsyncRemoteSigner:
         _raise_for_managed_read_error(resp, "comments")
         data = _managed_read_body(resp, "comments")
         return _normalize_comments_data(resp, data, raw=bool(raw))
+
+    async def video_detail(self, aweme_id: str | int) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.video_detail`."""
+        params = _video_detail_params(aweme_id)
+        resp = await self._client.get(f"{self._url}/v1/data/video_detail", params=params)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, "video_detail")
+        return _managed_read_body(resp, "video_detail")
+
+    async def transcript(self, aweme_id: str | int, lang: str = "") -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.transcript`."""
+        params = _transcript_params(aweme_id, lang)
+        resp = await self._client.get(f"{self._url}/v1/data/transcript", params=params)
+        self._record_quota(resp)
+        _raise_for_managed_read_error(resp, "transcript")
+        return _managed_read_body(resp, "transcript")
 
     def iter_comments(
         self,

@@ -50,16 +50,20 @@ tiktokflow search "python" --count 10
 tiktokflow feed --count 10
 tiktokflow managed-profile @nasa
 tiktokflow managed-comments 7665075736742530317
-# All three managed endpoints in one command (2+1+2 = 5 units of the free 2,500/mo):
+# Free-tier smoke test (creator-posts + managed-profile + managed-comments: 2+1+2 = 5 units of 2,500/mo):
 tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317
+tiktokflow managed-video-detail 7665075736742530317
+tiktokflow managed-transcript 7665075736742530317 --lang eng-US
 ```
 
 ### MCP (`tiktokflow-mcp`)
 Tools: `get_user`, `get_video`, `search_videos`, `get_feed`, `get_user_posts`,
 `get_comments`, `get_transcript`, `get_trending`, `get_music`, `get_hashtag`,
-`get_quota`, `creator_posts`, `managed_profile`, `managed_comments`.
-Managed tools run on all plans incl. Free: `creator_posts` 2 units/page,
-`managed_profile` 1 unit, `managed_comments` 2 units/page.
+`get_quota`, `creator_posts`, `managed_profile`, `managed_comments`,
+`managed_video_detail`, `managed_transcript`.
+Managed tools run on all plans (Free and paid): `creator_posts` 2 units/page,
+`managed_profile` 1 unit, `managed_comments` 2 units/page,
+`managed_video_detail` 1 unit, `managed_transcript` 1 unit.
 
 ## Quota Headers & Errors
 

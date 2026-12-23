@@ -3,9 +3,9 @@
 This SDK is early. Reads work well, logins work, writes are a problem.
 This page is the honest truth about every endpoint and about what we need help with.
 
-**Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana or Telegram Stars).
+**Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana).
 
-Last updated: 2026-12-23 (`v0.8.3`).
+Last updated: 2026-12-23 (`v0.8.4`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -142,7 +142,7 @@ live-verified on a real Android Pixel 4 device).
 | transport | ✅ sync + async (`bare=True` MSSDK, `AsyncUploadAPI` VOD/ImageX parity, 100% parity) | ✅ sync + async (100% parity) |
 | 13 API modules | ✅ same for both (incl. `effect`, `/webcast/*` `live`, `transcript`/`download`/`iter_*`, `validate_video_file`) | ✅ same for both |
 | engagement writes | ✅ `HybridOracleClient` / `AsyncHybridOracleClient` (live-verified) | 🟡 reads/enrollment live; UI oracle Android-only |
-| CLI & MCP | ✅ `tiktokflow` (`user`, `video`, `search`, `feed`, `user-posts`, `creator-posts`, `managed-profile`, `managed-comments`, `comments`, `transcript`, `trending`, `music`, `hashtag`, `quota`, `doctor`) & `tiktokflow-mcp` (14 tools, `[mcp]`) | ✅ same (`--platform ios`) |
+| CLI & MCP | ✅ `tiktokflow` (`user`, `video`, `search`, `feed`, `user-posts`, `creator-posts`, `managed-profile`, `managed-comments`, `managed-video-detail`, `managed-transcript`, `comments`, `transcript`, `trending`, `music`, `hashtag`, `quota`, `doctor`) & `tiktokflow-mcp` (16 tools, `[mcp]`) | ✅ same (`--platform ios`) |
 | Web & Fleet | ✅ `WebClient` / `AsyncWebClient` (full read, media, and iterator parity); OS-agnostic `AccountStore` (`Memory` / `Json` / `Redis` / `Postgres`), `AsyncAccountFleet`, and unified `from_session()` across all 4 mobile clients | ✅ same |
 | select | `TikTokAPI(platform="android")` (default) | `TikTokAPI(platform="ios")` |
 
@@ -153,7 +153,7 @@ live-verified on a real Android Pixel 4 device).
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
 
-## Managed reads, CLI/MCP & doctor (`v0.8.3`)
+## Managed reads, CLI/MCP & doctor (`v0.8.4`)
 
 `RemoteSigner` / `AsyncRemoteSigner` expose hosted managed reads on top of `creator_posts`:
 
@@ -162,14 +162,26 @@ live-verified on a real Android Pixel 4 device).
 | `creator_posts` / `iter_creator_posts` | `/v1/data/creator_posts` | 2 units/page |
 | `user_profile` | `/v1/data/user_profile` | 1 unit |
 | `comments` / `iter_comments` | `/v1/data/comments` | 2 units/page |
+| `video_detail` | `/v1/data/video_detail` | 1 unit |
+| `transcript` (optional `lang`) | `/v1/data/transcript` | 1 unit |
 
-All three endpoints are available on every plan, including Free (**2,500 units/mo**). Units are charged from the monthly quota on a successful read (failed reads and validation errors are not charged). `user_profile(username=..., sec_user_id=...)` returns `{user, cost}`; `comments(aweme_id, cursor=0, count=20)` returns `{comments, cursor, has_more, cost}`; `raw=True` returns the unnormalized payload. `iter_comments` stops at `max_pages`, `limit`, `has_more=false`, an empty page, or a non-advancing cursor, and pays 2 units for each page it fetches.
+All five endpoints are available on every plan (Free and paid; **2,500 units/mo** on Free). Units are charged from the monthly quota on a successful read (failed reads and validation errors are not charged). `user_profile(username=..., sec_user_id=...)` returns `{user, cost}`; `comments(aweme_id, cursor=0, count=20)` returns `{comments, cursor, has_more, cost}`; `raw=True` returns the unnormalized payload. `video_detail(aweme_id)` returns the server payload as-is (`aweme_id`, `desc`, `create_time`, `author`, `video`, `statistics`, `music`, `text_extra`, `source`, `cost`); `transcript(aweme_id, lang="")` returns the server payload as-is (`aweme_id`, `language`, `format`, `cues`, `text`, `tracks`, `webvtt`, `source`, `cost`) and sends `lang` only when non-empty (captionless videos return a valid empty transcript, still 1 unit). `iter_comments` stops at `max_pages`, `limit`, `has_more=false`, an empty page, or a non-advancing cursor, and pays 2 units for each page it fetches.
 
-**CLI (v0.8.3):** `tiktokflow managed-profile` accepts a positional `@handle`/username or `sec_user_id` (`MS4w...`) and/or `--sec-user-id`; it calls the managed `user_profile` read and prints `{user, cost}` (1 unit). `tiktokflow managed-comments AWEME_ID` accepts `--cursor 0`, `--count 20` (1-50), `--limit 20` (max total comments), and `--max-pages 1`. With `--max-pages 1` it fetches one page via `comments()`; with `--max-pages > 1` it aggregates via `iter_comments` until `--limit` comments or `--max-pages` pages are reached (raise `--limit` above `--count` to read more than one page). Output is `{aweme_id, comments, cursor, has_more, cost, pages}` where `pages` is the number of pages fetched and `cost` is 2 units/page. All commands print JSON to stdout; validation/API errors print a JSON error to stderr and exit nonzero (2 for auth/quota, 1 for other SDK errors).
+**CLI:** `tiktokflow managed-profile` accepts a positional `@handle`/username or `sec_user_id` (`MS4w...`) and/or `--sec-user-id`; it calls the managed `user_profile` read and prints `{user, cost}` (1 unit). `tiktokflow managed-comments AWEME_ID` accepts `--cursor 0`, `--count 20` (1-50), `--limit 20` (max total comments), and `--max-pages 1`. With `--max-pages 1` it fetches one page via `comments()`; with `--max-pages > 1` it aggregates via `iter_comments` until `--limit` comments or `--max-pages` pages are reached (raise `--limit` above `--count` to read more than one page). Output is `{aweme_id, comments, cursor, has_more, cost, pages}` where `pages` is the number of pages fetched and `cost` is 2 units/page. `tiktokflow managed-video-detail AWEME_ID` prints full video detail (1 unit) and `tiktokflow managed-transcript AWEME_ID [--lang LANG]` prints parsed WebVTT/cues/text transcript (1 unit); both return the server payload as-is. All commands print JSON to stdout; validation/API errors print a JSON error to stderr and exit nonzero (2 for auth/quota, 1 for other SDK errors).
 
-**MCP (v0.8.3):** `managed_profile(username=..., sec_user_id=...)` and `managed_comments(aweme_id, cursor=0, count=20, limit=20, max_pages=1)` expose the same arguments and return shapes; `tiktokflow-mcp` now registers 14 tools. **Free-tier smoke test** (all three managed endpoints in one command, 2+1+2 = **5 units** of the free 2,500/mo): `tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317` (NASA profile, posts, and comments live-verified).
+**MCP:** `managed_profile(username=..., sec_user_id=...)`, `managed_comments(aweme_id, cursor=0, count=20, limit=20, max_pages=1)`, `managed_video_detail(aweme_id)`, and `managed_transcript(aweme_id, lang="")` expose the same arguments and return shapes; `tiktokflow-mcp` now registers 16 tools. **Free-tier smoke test** (creator-posts + managed-profile + managed-comments, 2+1+2 = **5 units** of the free 2,500/mo): `tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317` (NASA profile, posts, and comments live-verified). `managed-video-detail` / `managed-transcript` add 1 unit each for full video detail and parsed transcript.
 
 `tiktokflow doctor` now returns top-level `plan`, `limit`, `remaining`, `reset_at`, and `auth_latency_ms`, plus one `data_routes` entry per `/v1/data/*` route: `status` (`advertised` / `missing` / `unknown`), `cost`, `openapi` and `pricing` flags, and `probed: false`. Route status comes only from the free `GET /openapi.json` and `GET /pricing` documents (plus `GET /v1/auth/check` for the key); doctor never calls `/v1/data/*`, so the route check spends no managed-read units. Unreachable docs yield `unknown` rather than a false `missing`. `--skip-live` stops after the key/quota/docs checks.
+
+## Client examples, high-volume & REST docs (`v0.8.4`)
+
+- [`examples/bulk_profile_edit.py`](examples/bulk_profile_edit.py) — safe, rate-limited bulk edits of nickname, signature and avatar over `JsonAccountStore` + `AsyncAccountFleet` (per-account and global RPM caps, jitter/backoff on throttle errors, retries, dry-run by default; `--apply` required to write). Honest limits: edit-profile writes need real logged-in sessions, and avatar upload adds extra HTTP calls per edit, so start slow and trial on 2-3 accounts first.
+- [`examples/live_room_likes.py`](examples/live_room_likes.py) — multi-session Live room likes through the existing `live.like` (`POST /webcast/room/like/`), sequential per session with pacing/jitter, retries/backoff, dry-run by default; optional `--anchor-id` is forwarded only when set (unverified field; omitted by default). Availability depends on a live room and a session/account for which TikTok accepts likes.
+- [`docs/HIGH_VOLUME_GUIDE.md`](docs/HIGH_VOLUME_GUIDE.md) + [`examples/multi_key_high_volume.py`](examples/multi_key_high_volume.py) — API-key pool, proxy rotation, RPM/unit sizing and failure handling; works through the 50k requests/day example on Scale (`2,500,000 units/mo`, `100 req/s` burst `1,000`) with concrete key/proxy/concurrency math.
+- [`examples/upload_video_proxy.py`](examples/upload_video_proxy.py) — now accepts `--platform android|ios` and `--concurrency N` for parallel uploads; per-account parallel limits are not guaranteed and should be probed conservatively.
+- [`docs/OSINT_ENDPOINT_MAP.md`](docs/OSINT_ENDPOINT_MAP.md) — what OSINT/analysis/viewers/downloader/creator needs map to, which transport works, and which are dead ends or not exposed; [`docs/REST_QUICKSTART.md`](docs/REST_QUICKSTART.md) — n8n / curl / JavaScript usage without Python (free key via the bot, auth, `/v1/auth/check`, `/v1/sign`, all managed `/v1/data/*` reads, errors and quota handling).
+
+All five managed reads are public REST (`GET /v1/data/creator_posts`, `/v1/data/user_profile`, `/v1/data/comments`, `/v1/data/video_detail`, `/v1/data/transcript`), share the `X-API-Key`/Bearer auth and cost 2/1/2/1/1 units per successful response respectively (failed reads and validation errors are not charged). `video_detail`/`transcript` use the pool first and fall back to public web data, so they also work without a logged-in Android session.
 
 ## Examples & fleet helpers (`v0.8.1`)
 

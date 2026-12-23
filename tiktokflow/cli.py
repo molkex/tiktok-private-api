@@ -487,6 +487,73 @@ def fetch_managed_comments(
         }
 
 
+def _managed_aweme_id(aweme_id: Any) -> str:
+    if isinstance(aweme_id, bool):
+        raise InvalidRequest("aweme_id must be a non-empty string or integer")
+    if isinstance(aweme_id, int):
+        value = str(aweme_id).strip()
+    elif isinstance(aweme_id, str):
+        value = aweme_id.strip()
+    else:
+        raise InvalidRequest("aweme_id must be a non-empty string or integer")
+    if not value:
+        raise InvalidRequest("aweme_id is required")
+    return value
+
+
+def fetch_managed_video_detail(
+    aweme_id: str,
+    *,
+    api_key: str = "",
+    signing_server: str = "",
+) -> dict[str, Any]:
+    """Fetch full video detail via managed ``GET /v1/data/video_detail``.
+
+    Available on all plans including Free and paid; costs 1 quota unit on a
+    successful call (failed reads are not charged). Returns the server JSON
+    payload as-is: ``{aweme_id, desc, create_time, author, video, statistics,
+    music, text_extra, source, cost}``.
+    """
+    key, server = _resolve_auth(api_key, signing_server)
+    if not key:
+        raise AuthError(
+            "Missing API key: pass --api-key or set TIKTOKFLOW_API_KEY "
+            "(get a free key via @tiktok_private_api_bot).",
+            http_status=401,
+        )
+    aweme = _managed_aweme_id(aweme_id)
+    with RemoteSigner(server, key) as signer:
+        return signer.video_detail(aweme)
+
+
+def fetch_managed_transcript(
+    aweme_id: str,
+    *,
+    lang: str = "",
+    api_key: str = "",
+    signing_server: str = "",
+) -> dict[str, Any]:
+    """Fetch parsed WebVTT transcript via managed ``GET /v1/data/transcript``.
+
+    Available on all plans including Free and paid; costs 1 quota unit on a
+    successful call (failed reads are not charged; a video without captions
+    returns a valid empty transcript and still costs 1 unit). Optional ``lang``
+    (e.g. ``eng-US``) is forwarded only when non-empty. Returns the server JSON
+    payload as-is: ``{aweme_id, language, format, cues, text, tracks, webvtt,
+    source, cost}``.
+    """
+    key, server = _resolve_auth(api_key, signing_server)
+    if not key:
+        raise AuthError(
+            "Missing API key: pass --api-key or set TIKTOKFLOW_API_KEY "
+            "(get a free key via @tiktok_private_api_bot).",
+            http_status=401,
+        )
+    aweme = _managed_aweme_id(aweme_id)
+    with RemoteSigner(server, key) as signer:
+        return signer.transcript(aweme, lang=lang)
+
+
 def fetch_transcript(
     aweme_id: str,
     *,
@@ -1156,6 +1223,36 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Maximum pages to fetch (default: 1; >1 aggregates pages via iter_comments)",
     )
 
+    p_mvideo = sub.add_parser(
+        "managed-video-detail",
+        parents=[common_sub],
+        help="Fetch video detail via managed read (all plans incl. Free and paid; 1 quota unit)",
+        description=(
+            "Fetch full TikTok video detail via the managed read endpoint "
+            "GET /v1/data/video_detail (all plans incl. Free and paid; "
+            "1 quota unit per successful call). Returns the server payload "
+            "with desc, create_time, author, video, statistics, music, "
+            "text_extra, source and cost."
+        ),
+    )
+    p_mvideo.add_argument("aweme_id", help="Video aweme_id")
+
+    p_mtranscript = sub.add_parser(
+        "managed-transcript",
+        parents=[common_sub],
+        help="Fetch WebVTT transcript via managed read (all plans incl. Free and paid; 1 quota unit)",
+        description=(
+            "Fetch parsed WebVTT subtitles/transcript via the managed read "
+            "endpoint GET /v1/data/transcript (all plans incl. Free and paid; "
+            "1 quota unit per successful call). Returns the server payload "
+            "with webvtt, cues, text, tracks, language, format and cost."
+        ),
+    )
+    p_mtranscript.add_argument("aweme_id", help="Video aweme_id")
+    p_mtranscript.add_argument(
+        "--lang", default="", help="Optional language code (e.g. eng-US); omitted = auto-select"
+    )
+
     p_comments = sub.add_parser("comments", parents=[common_sub], help="Fetch comments for a video")
     p_comments.add_argument("aweme_id", help="Video aweme_id")
     p_comments.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
@@ -1284,6 +1381,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 count=args.count,
                 limit=args.limit,
                 max_pages=args.max_pages,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+            )
+        elif args.command == "managed-video-detail":
+            result = fetch_managed_video_detail(
+                args.aweme_id,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+            )
+        elif args.command == "managed-transcript":
+            result = fetch_managed_transcript(
+                args.aweme_id,
+                lang=args.lang,
                 api_key=args.api_key,
                 signing_server=args.signing_server,
             )

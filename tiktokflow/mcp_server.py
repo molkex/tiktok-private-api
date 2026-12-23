@@ -12,6 +12,8 @@ from .cli import (
     fetch_hashtag,
     fetch_managed_comments,
     fetch_managed_profile,
+    fetch_managed_transcript,
+    fetch_managed_video_detail,
     fetch_music,
     fetch_quota,
     fetch_search,
@@ -215,6 +217,39 @@ def managed_comments(
         return _error_payload(exc)
 
 
+def managed_video_detail(aweme_id: str) -> dict[str, Any]:
+    """Fetch full TikTok video detail via managed read (all plans incl. Free and paid; 1 quota unit).
+
+    ``aweme_id`` is the numeric video aweme_id. Uses ``RemoteSigner.video_detail``
+    (``GET /v1/data/video_detail``); costs 1 quota unit on a successful read,
+    and failed reads are not charged. Returns the server payload as-is
+    (``aweme_id``, ``desc``, ``create_time``, ``author``, ``video``,
+    ``statistics``, ``music``, ``text_extra``, ``source``, ``cost``) or an
+    error payload on failure.
+    """
+    try:
+        return fetch_managed_video_detail(aweme_id)
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def managed_transcript(aweme_id: str, lang: str = "") -> dict[str, Any]:
+    """Fetch parsed WebVTT subtitles/transcript via managed read (all plans incl. Free and paid; 1 quota unit).
+
+    ``aweme_id`` is the numeric video aweme_id; optional ``lang`` (e.g.
+    ``eng-US``) is sent only when non-empty, otherwise the server auto-selects.
+    Uses ``RemoteSigner.transcript`` (``GET /v1/data/transcript``); costs 1 quota
+    unit on a successful read, and failed reads are not charged (a video without
+    captions returns a valid empty transcript and still costs 1 unit). Returns
+    the server payload as-is (``aweme_id``, ``language``, ``format``, ``cues``,
+    ``text``, ``tracks``, ``webvtt``, ``source``, ``cost``) or an error payload.
+    """
+    try:
+        return fetch_managed_transcript(aweme_id, lang=lang)
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
 def get_quota() -> dict[str, Any]:
     """Check the active TIKTOKFLOW_API_KEY plan, monthly limit, remaining quota, and reset timestamp."""
     try:
@@ -329,6 +364,8 @@ def build_mcp_server(*, name: str = "tiktokflow") -> Any:
         creator_posts,
         managed_profile,
         managed_comments,
+        managed_video_detail,
+        managed_transcript,
     ):
         server.tool()(fn)
     return server

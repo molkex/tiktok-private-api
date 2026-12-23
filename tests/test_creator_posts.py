@@ -676,8 +676,13 @@ class TestCreatorPostsMCP(unittest.TestCase):
         self.assertIn("creator_posts", registered)
         self.assertIn("managed_profile", registered)
         self.assertIn("managed_comments", registered)
-        self.assertEqual(registered[-2:], ["managed_profile", "managed_comments"])
-        self.assertEqual(len(registered), 14)
+        self.assertIn("managed_video_detail", registered)
+        self.assertIn("managed_transcript", registered)
+        self.assertEqual(
+            registered[-4:],
+            ["managed_profile", "managed_comments", "managed_video_detail", "managed_transcript"],
+        )
+        self.assertEqual(len(registered), 16)
 
 
 if __name__ == "__main__":

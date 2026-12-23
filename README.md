@@ -44,8 +44,8 @@ device on first use.
 
 Open [`@tiktok_private_api_bot`](https://t.me/tiktok_private_api_bot) on
 Telegram, send `/key`, and save the key it replies with (shown once). Use `/usage`
-to inspect your monthly usage or `/upgrade` to unlock higher volume (Telegram Stars
-or Crypto) — or check from the terminal with `tiktokflow quota`.
+to inspect your monthly usage or `/upgrade` to unlock higher volume (0%-fee direct
+USDT on TRC20/BEP20/TON/Solana) — or check from the terminal with `tiktokflow quota`.
 
 | Plan | Price | Monthly Quota | Rate Limit | Best For |
 |---|---|---|---|---|
@@ -81,17 +81,20 @@ TIKTOKFLOW_API_KEY="sk_live_..." tiktokflow-mcp
 
 Tools exposed by `tiktokflow-mcp`: `get_user`, `get_video`, `search_videos`, `get_feed`,
 `get_user_posts`, `get_comments`, `get_transcript`, `get_trending`, `get_music`,
-`get_hashtag`, `get_quota`, `creator_posts`, `managed_profile`, `managed_comments`.
-The managed tools (`creator_posts`, `managed_profile`, `managed_comments`) run on
-all plans incl. Free — see the managed reads section below for costs and return shapes.
+`get_hashtag`, `get_quota`, `creator_posts`, `managed_profile`, `managed_comments`,
+`managed_video_detail`, `managed_transcript`.
+The managed tools (`creator_posts`, `managed_profile`, `managed_comments`,
+`managed_video_detail`, `managed_transcript`) run on all plans incl. Free — see
+the managed reads section below for costs and return shapes.
 
-### Managed reads (creator posts, profiles, comments)
+### Managed reads (creator posts, profiles, comments, video detail, transcript)
 
 Hosted read-only endpoints that use the server's session pool — no account
 pool or login on your side. They are available on every plan including Free
-(`2,500 units/mo`); each successful call is charged from the monthly quota:
-`creator_posts` **2 units/page**, `user_profile` **1 unit**, `comments`
-**2 units/page** (and `iter_comments` **2 units per page fetched**).
+and paid (`2,500 units/mo` on Free); each successful call is charged from the
+monthly quota: `creator_posts` **2 units/page**, `user_profile` **1 unit**,
+`comments` **2 units/page** (and `iter_comments` **2 units per page fetched**),
+`video_detail` **1 unit**, `transcript` **1 unit**.
 
 ```python
 from tiktokflow import DEFAULT_SIGNING_SERVER
@@ -102,6 +105,8 @@ signer = RemoteSigner(DEFAULT_SIGNING_SERVER, "sk_live_...")
 page = signer.creator_posts("MS4wLjABAAAA...", count=20)  # {aweme_list, has_more, max_cursor, cost}
 profile = signer.user_profile(username="@tiktok")         # {user, cost}
 page = signer.comments("7300000000000000001", count=20)   # {comments, cursor, has_more, cost}
+video = signer.video_detail("7300000000000000001")        # {aweme_id, desc, author, video, statistics, music, ..., cost}
+subs = signer.transcript("7300000000000000001", lang="eng-US")  # {aweme_id, language, cues, text, webvtt, ..., cost}
 
 for comment in signer.iter_comments("7300000000000000001", max_pages=3, limit=50):
     print(comment["cid"], comment["text"])
@@ -112,12 +117,17 @@ for comment in signer.iter_comments("7300000000000000001", max_pages=3, limit=50
 Pass `raw=True` for the unnormalized server payload. `iter_comments` validates
 eagerly and stops at `max_pages` (default 10), `limit`, an empty page,
 `has_more=false`, or a non-advancing cursor. Async equivalents live on
-`AsyncRemoteSigner`.
+`AsyncRemoteSigner`. `video_detail(aweme_id)` returns the server payload as-is
+(video metadata, author, stats, music, `text_extra`, `source`, `cost`);
+`transcript(aweme_id, lang="")` returns the server payload as-is (`language`,
+`format`, `cues`, `text`, `tracks`, `webvtt`, `source`, `cost`), sending
+`lang` only when non-empty; captionless videos return a valid empty transcript
+(still 1 unit).
 
-CLI and MCP expose all three managed endpoints (all plans incl. Free; JSON output):
+CLI and MCP expose all five managed endpoints (all plans incl. Free; JSON output):
 
 ```bash
-# Free-tier smoke test: all 3 managed endpoints in one command (2+1+2 = 5 units of 2,500/mo)
+# Free-tier smoke test (creator-posts + managed-profile + managed-comments: 2+1+2 = 5 units of 2,500/mo)
 tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317
 
 tiktokflow creator-posts @handle --count 20          # 2 units/page; --max-pages N aggregates
@@ -125,6 +135,8 @@ tiktokflow managed-profile @nasa                    # 1 unit -> {user, cost}
 tiktokflow managed-profile --sec-user-id MS4w...    # positional sec_user_id also accepted
 tiktokflow managed-comments 7665075736742530317     # 2 units -> {aweme_id, comments, cursor, has_more, cost, pages}
 tiktokflow managed-comments 7665075736742530317 --count 20 --limit 50 --max-pages 3
+tiktokflow managed-video-detail 7665075736742530317 # 1 unit -> server video payload as-is
+tiktokflow managed-transcript 7665075736742530317 --lang eng-US  # 1 unit -> WebVTT/cues/text
 ```
 
 `managed-profile` accepts a `@handle`/username or a `sec_user_id` (`MS4w...`)
@@ -138,6 +150,11 @@ total units charged. `managed_profile` and `managed_comments` are also MCP tools
 with the same arguments and return shapes:
 `managed_profile(username=..., sec_user_id=...)` and
 `managed_comments(aweme_id, cursor=0, count=20, limit=20, max_pages=1)`.
+`managed-video-detail` and `managed-transcript` print the server video/transcript
+payloads as-is (1 unit each); `--lang` is optional and omitted when empty.
+`managed_video_detail` and `managed_transcript` are also MCP tools with the same
+arguments: `managed_video_detail(aweme_id)` and
+`managed_transcript(aweme_id, lang="")`.
 
 Monitor creators for new posts and deliver JSON webhooks/JSONL with
 [`examples/creator_monitor.py`](examples/creator_monitor.py) (`--once`, `--dry-run`).

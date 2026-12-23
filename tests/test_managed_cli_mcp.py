@@ -703,6 +703,8 @@ class TestManagedMCP(unittest.TestCase):
                 "creator_posts",
                 "managed_profile",
                 "managed_comments",
+                "managed_video_detail",
+                "managed_transcript",
             ],
         )
 
