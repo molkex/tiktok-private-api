@@ -33,6 +33,8 @@ class EnrollmentReport:
     dctoken_ok: bool = False
     dc_at_ok: bool = False
     did_cert_ok: bool = False
+    dtoken_sign_ok: bool = False
+    ts_sign_ok: bool = False
     steps: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -40,9 +42,15 @@ class EnrollmentReport:
         """Enough of the chain completed to attempt a write."""
         return self.seed_ok and self.token_ok and self.ri_report_ok
 
+    @property
+    def attested(self) -> bool:
+        """True only when the full guarded-attestation chain is present."""
+        return self.ready and self.dtoken_sign_ok and self.ts_sign_ok
+
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["ready"] = self.ready
+        data["attested"] = self.attested
         return data
 
 
@@ -70,7 +78,14 @@ class Enrollment:
     """Runs the MSSDK cold start against a client transport."""
 
     def __init__(self, transport: Any, mssdk: MSSDKAPI | None = None) -> None:
-        t = getattr(transport, "transport", None) or getattr(transport, "_transport", None) or transport
+        # Unwrap client wrappers (which expose ``.transport``) without being
+        # fooled by mock auto-attributes in tests.
+        t = transport
+        attrs = getattr(transport, "__dict__", {}) or {}
+        if "transport" in attrs and getattr(transport, "transport", None) is not None:
+            t = transport.transport
+        elif "_transport" in attrs and getattr(transport, "_transport", None) is not None:
+            t = transport._transport
         self._t = t
         self.mssdk = mssdk or MSSDKAPI(t)
 
@@ -117,6 +132,8 @@ class Enrollment:
             report.dc_at_ok = _ok(step("dc_at", self.mssdk.dc_at))
         if include_did_cert:
             report.did_cert_ok = _ok(step("did_cert", self.mssdk.did_cert))
+        report.dtoken_sign_ok = bool(getattr(device, "dtoken_sign", "") or "")
+        report.ts_sign_ok = bool(getattr(device, "ts_sign", "") or "")
         return report
 
 
@@ -124,7 +141,12 @@ class AsyncEnrollment:
     """Async counterpart of :class:`Enrollment`."""
 
     def __init__(self, transport: Any, mssdk: AsyncMSSDKAPI | None = None) -> None:
-        t = getattr(transport, "transport", None) or getattr(transport, "_transport", None) or transport
+        t = transport
+        attrs = getattr(transport, "__dict__", {}) or {}
+        if "transport" in attrs and getattr(transport, "transport", None) is not None:
+            t = transport.transport
+        elif "_transport" in attrs and getattr(transport, "_transport", None) is not None:
+            t = transport._transport
         self._t = t
         self.mssdk = mssdk or AsyncMSSDKAPI(t)
 
@@ -171,4 +193,6 @@ class AsyncEnrollment:
             report.dc_at_ok = _ok(await step("dc_at", self.mssdk.dc_at))
         if include_did_cert:
             report.did_cert_ok = _ok(await step("did_cert", self.mssdk.did_cert))
+        report.dtoken_sign_ok = bool(getattr(device, "dtoken_sign", "") or "")
+        report.ts_sign_ok = bool(getattr(device, "ts_sign", "") or "")
         return report

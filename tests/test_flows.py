@@ -5,7 +5,7 @@ import io
 import unittest
 from unittest import mock
 
-from tiktokflow.api.enrollment import Enrollment, EnrollmentReport
+from tiktokflow.api.enrollment import AsyncEnrollment, Enrollment, EnrollmentReport
 from tiktokflow.api.passport import PassportAPI
 from tiktokflow.api.registration import (
     register_email_account,
@@ -124,6 +124,82 @@ class TestEnrollment(unittest.TestCase):
         self.assertFalse(report.dc_at_ok)
         self.assertEqual(report.steps["dc_at"], "failed")
 
+    def test_fresh_device_ready_not_attested(self):
+        t = _Transport({
+            "/ms/get_seed": {"status_code": 0},
+            "/sdi/get_token": {"status_code": 0},
+            "/ri/report": {"status_code": 0},
+        })
+        report = Enrollment(t).run(include_dc=False)
+        self.assertTrue(report.ready)
+        self.assertFalse(report.attested)
+        self.assertFalse(report.dtoken_sign_ok)
+        self.assertFalse(report.ts_sign_ok)
+
+    def test_enrolled_device_attested_sync(self):
+        t = _Transport({
+            "/ms/get_seed": {"status_code": 0},
+            "/sdi/get_token": {"status_code": 0},
+            "/ri/report": {"status_code": 0},
+        })
+        t.device.dtoken_sign = "dsig"
+        t.device.ts_sign = "tsig"
+        report = Enrollment(t).run(include_dc=False)
+        self.assertTrue(report.ready)
+        self.assertTrue(report.attested)
+        self.assertTrue(report.dtoken_sign_ok)
+        self.assertTrue(report.ts_sign_ok)
+        payload = report.to_dict()
+        self.assertIn("dtoken_sign_ok", payload)
+        self.assertIn("ts_sign_ok", payload)
+        self.assertIn("attested", payload)
+
+    def test_fresh_device_ready_not_attested_async(self):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+
+        transport = MagicMock()
+        transport.device = _Device()
+        mssdk = MagicMock()
+        mssdk.get_seed = AsyncMock(return_value={"status_code": 0})
+        mssdk.dyn_task = AsyncMock(return_value={"status_code": 0})
+        mssdk.dyn_report = AsyncMock(return_value={"status_code": 0})
+        mssdk.get_token = AsyncMock(return_value={"status_code": 0})
+        mssdk.ri_report = AsyncMock(return_value={"status_code": 0})
+
+        async def _run():
+            return await AsyncEnrollment(transport, mssdk).run(include_dc=False)
+
+        report = asyncio.run(_run())
+        self.assertTrue(report.ready)
+        self.assertFalse(report.attested)
+        self.assertFalse(report.dtoken_sign_ok)
+        self.assertFalse(report.ts_sign_ok)
+
+    def test_enrolled_device_attested_async(self):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+
+        transport = MagicMock()
+        device = _Device()
+        device.dtoken_sign = "dsig"
+        device.ts_sign = "tsig"
+        transport.device = device
+        mssdk = MagicMock()
+        mssdk.get_seed = AsyncMock(return_value={"status_code": 0})
+        mssdk.dyn_task = AsyncMock(return_value={"status_code": 0})
+        mssdk.dyn_report = AsyncMock(return_value={"status_code": 0})
+        mssdk.get_token = AsyncMock(return_value={"status_code": 0})
+        mssdk.ri_report = AsyncMock(return_value={"status_code": 0})
+
+        async def _run():
+            return await AsyncEnrollment(transport, mssdk).run(include_dc=False)
+
+        report = asyncio.run(_run())
+        self.assertTrue(report.ready)
+        self.assertTrue(report.attested)
+        self.assertTrue(report.dtoken_sign_ok)
+        self.assertTrue(report.ts_sign_ok)
 
 class TestStickyWrite(unittest.TestCase):
     def test_persists_first_try(self):
