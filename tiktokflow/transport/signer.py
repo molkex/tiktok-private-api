@@ -8,9 +8,12 @@ Usage:
 from __future__ import annotations
 
 import base64
+import logging
 from typing import Any, AsyncIterator, Iterator
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 from ..core.quota import (
     DEFAULT_UPGRADE_URL,
@@ -573,6 +576,7 @@ class RemoteSigner:
         self._url = server_url.rstrip("/")
         self._api_key = api_key
         self.last_quota: QuotaStatus | None = None
+        self.last_guard_omitted: list[str] = []
         self._quota_warned: set[str] = set()
         headers = {"Content-Type": "application/json"}
         if api_key:
@@ -669,6 +673,15 @@ class RemoteSigner:
         self._record_quota(resp)
         _handle_error(resp)
         data = resp.json()
+        guard_omitted = data.get("guard_omitted") if isinstance(data, dict) else None
+        if isinstance(guard_omitted, list):
+            self.last_guard_omitted = [str(x) for x in guard_omitted]
+        else:
+            self.last_guard_omitted = []
+        if self.last_guard_omitted:
+            log.warning("signing server omitted guards: %s", self.last_guard_omitted)
+        else:
+            log.debug("signing server guard_omitted: %s", self.last_guard_omitted)
         return data["headers"], data["ts"]
 
     def register(
@@ -1039,6 +1052,7 @@ class AsyncRemoteSigner:
         self._url = server_url.rstrip("/")
         self._api_key = api_key
         self.last_quota: QuotaStatus | None = None
+        self.last_guard_omitted: list[str] = []
         self._quota_warned: set[str] = set()
         headers = {"Content-Type": "application/json"}
         if api_key:
@@ -1131,6 +1145,15 @@ class AsyncRemoteSigner:
         self._record_quota(resp)
         _handle_error(resp)
         data = resp.json()
+        guard_omitted = data.get("guard_omitted") if isinstance(data, dict) else None
+        if isinstance(guard_omitted, list):
+            self.last_guard_omitted = [str(x) for x in guard_omitted]
+        else:
+            self.last_guard_omitted = []
+        if self.last_guard_omitted:
+            log.warning("signing server omitted guards: %s", self.last_guard_omitted)
+        else:
+            log.debug("signing server guard_omitted: %s", self.last_guard_omitted)
         return data["headers"], data["ts"]
 
     async def ttencrypt(self, data: bytes) -> bytes:
