@@ -37,10 +37,12 @@ from .core import (
 from .errors import (
     AuthError,
     InvalidRequest,
+    ManagedReadUnavailableError,
     QuotaExceededError,
     RateLimitError,
     ServerError,
     TikTokError,
+    WebUnavailableError,
 )
 
 __version__ = "0.8.5"
@@ -434,6 +436,7 @@ __all__ = [
     "HybridOracleClient",
     "InvalidRequest",
     "JsonAccountStore",
+    "ManagedReadUnavailableError",
     "MemoryAccountStore",
     "OracleJobResult",
     "PlatformKind",
@@ -448,6 +451,7 @@ __all__ = [
     "TikTokAPI",
     "TikTokError",
     "WebClient",
+    "WebUnavailableError",
     "audit_device",
     "clear_geo_cache",
     "detect_connected_device",

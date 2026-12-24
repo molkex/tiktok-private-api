@@ -64,3 +64,44 @@ class InvalidRequest(TikTokError):
 
 class ServerError(TikTokError):
     """5xx на стороне TikTok — имеет смысл ретраить."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None, **kw):
+        super().__init__(message, **kw)
+        self.retry_after = retry_after
+
+
+class ManagedReadUnavailableError(ServerError):
+    """HTTP 503 от managed-read эндпоинтов (например ``managed_read_unavailable``).
+
+    Ошибки 503 на managed reads не списывают квоту (``charged=False``).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        endpoint: str = "",
+        retry_after: float | None = None,
+        charged: bool = False,
+        **kw,
+    ):
+        super().__init__(message, retry_after=retry_after, **kw)
+        self.endpoint = endpoint
+        self.charged = charged
+
+
+class WebUnavailableError(ServerError):
+    """Веб-фронт TikTok вернул ``Site Maintenance`` HTML или пустой HTTP 200."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        url: str = "",
+        reason: str = "",
+        retry_after: float | None = None,
+        **kw,
+    ):
+        super().__init__(message, retry_after=retry_after, **kw)
+        self.url = url
+        self.reason = reason

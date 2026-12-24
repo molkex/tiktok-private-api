@@ -18,13 +18,39 @@ log = logging.getLogger(__name__)
 from ..core.quota import (
     DEFAULT_UPGRADE_URL,
     QuotaStatus,
+    parse_retry_after,
     raise_for_signer_error,
     record_quota_from_response,
 )
-from ..errors import InvalidRequest, QuotaExceededError, ServerError
+from ..errors import InvalidRequest, ManagedReadUnavailableError, QuotaExceededError, ServerError
 
 _USER_PROFILE_COST = 1
 _COMMENTS_COST = 2
+_MANAGED_READ_ENDPOINTS = frozenset({
+    "creator_posts",
+    "user_profile",
+    "comments",
+    "video_detail",
+    "transcript",
+})
+
+
+def _body_retry_after(body: dict[str, Any]) -> float | None:
+    raw = body.get("retry_after")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw) if raw >= 0 else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            val = float(text)
+            return val if val >= 0 else None
+        except ValueError:
+            return None
+    return None
 
 
 def _handle_error(resp: httpx.Response) -> None:
@@ -454,9 +480,23 @@ def _raise_for_managed_read_error(resp: httpx.Response, endpoint: str = "creator
             parts.append(detail)
         elif not detail and text and text != err_code:
             parts.append(text[:200])
+        retry_after = parse_retry_after(getattr(resp, "headers", None))
+        if retry_after is None:
+            retry_after = _body_retry_after(body)
+        code = err_code or "service_unavailable"
+        if code == "managed_read_unavailable" or endpoint in _MANAGED_READ_ENDPOINTS:
+            raise ManagedReadUnavailableError(
+                ": ".join(parts),
+                endpoint=endpoint,
+                code=code,
+                retry_after=retry_after,
+                charged=False,
+                http_status=503,
+            )
         raise ServerError(
             ": ".join(parts),
-            code=err_code or "service_unavailable",
+            code=code,
+            retry_after=retry_after,
             http_status=503,
         )
 

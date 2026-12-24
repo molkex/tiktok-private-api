@@ -29,6 +29,7 @@ class AsyncWebClient:
         timeout: float = 15.0,
         auto_geo: bool | None = None,
         strict_audit: bool = False,
+        raise_on_block: bool = False,
         web_signer: WebSigner | Any | None = None,
         device_context: WebDeviceContext | dict[str, Any] | None = None,
         client: WebClient | None = None,
@@ -46,6 +47,7 @@ class AsyncWebClient:
             timeout=timeout,
             auto_geo=auto_geo,
             strict_audit=strict_audit,
+            raise_on_block=raise_on_block,
             web_signer=web_signer,
             device_context=device_context,
         )
@@ -77,6 +79,10 @@ class AsyncWebClient:
     @property
     def geo_probe(self) -> Any:
         return self._sync.geo_probe
+
+    @property
+    def last_block_reason(self) -> str | None:
+        return self._sync.last_block_reason
 
     def headers(self) -> dict[str, str]:
         return self._sync.headers()

@@ -16,6 +16,7 @@ from .scraper import (
     comment_replies_web,
     comments_web,
     creator_posts_web,
+    is_maintenance_html,
     music_detail_web,
     user_followers_web,
     user_following_web,
@@ -27,7 +28,7 @@ from ..core.audit import AuditIssue, audit_web_headers
 from ..core.media import extract_caption_tracks, extract_video_download_url, parse_webvtt
 from ..core.region import RegionProfile, resolve_region
 from ..core.session import SessionBundle, merge_raw_cookies
-from ..errors import InvalidRequest, ServerError
+from ..errors import InvalidRequest, ServerError, WebUnavailableError
 from ..profiles.web import WebDeviceContext, WebProfile, build_web_device, get_web_profile
 
 _logger = logging.getLogger(__name__)
@@ -63,10 +64,13 @@ class WebClient:
         timeout: float = 15.0,
         auto_geo: bool | None = None,
         strict_audit: bool = False,
+        raise_on_block: bool = False,
         web_signer: WebSigner | Any | None = None,
         device_context: WebDeviceContext | dict[str, Any] | None = None,
     ) -> None:
         self.profile: WebProfile = get_web_profile(variant)
+        self.raise_on_block: bool = bool(raise_on_block)
+        self.last_block_reason: str | None = None
         self.session: SessionBundle | None = (
             SessionBundle.from_any(session) if session is not None else None
         )
@@ -307,19 +311,88 @@ class WebClient:
 
         status, _hdrs, text = self._send_raw(method, target_url, headers=req_headers, data=body_payload)
         if not text:
+            if status == 200:
+                self.last_block_reason = "empty_response"
+                _logger.warning("WebClient %s %s returned empty HTTP 200 response", method.upper(), url)
+                if self.raise_on_block:
+                    raise WebUnavailableError(
+                        f"TikTok web endpoint returned an empty HTTP 200 response: {url}",
+                        code="empty_response",
+                        http_status=status,
+                        url=url,
+                        reason="empty_response",
+                    )
+                return {
+                    "status_code": status,
+                    "_empty": True,
+                    "_blocked": True,
+                    "_reason": "empty_response",
+                }
+            self.last_block_reason = f"http_{status}"
             return {"status_code": status, "_empty": True}
         try:
             parsed = _json.loads(text)
+            self.last_block_reason = None
             if isinstance(parsed, dict):
                 return parsed
             return {"data": parsed, "status_code": status}
         except ValueError:
+            if is_maintenance_html(text):
+                self.last_block_reason = "site_maintenance"
+                _logger.warning(
+                    "WebClient %s %s returned Site Maintenance HTML (%d bytes)",
+                    method.upper(),
+                    url,
+                    len(text),
+                )
+                if self.raise_on_block:
+                    raise WebUnavailableError(
+                        f"TikTok web endpoint returned Site Maintenance HTML: {url}",
+                        code="site_maintenance",
+                        http_status=status,
+                        url=url,
+                        reason="site_maintenance",
+                    )
+                return {
+                    "status_code": status,
+                    "_raw": text,
+                    "_maintenance": True,
+                    "_blocked": True,
+                    "_reason": "site_maintenance",
+                }
+            self.last_block_reason = "non_json" if status == 200 else f"http_{status}"
             return {"status_code": status, "_raw": text}
 
     def fetch_page(self, url: str) -> str:
         status, _hdrs, text = self._send_raw("GET", url)
         if status != 200:
+            self.last_block_reason = f"http_{status}"
             return ""
+        if not text:
+            self.last_block_reason = "empty_response"
+            _logger.warning("WebClient GET %s returned empty HTTP 200 response", url)
+            if self.raise_on_block:
+                raise WebUnavailableError(
+                    f"TikTok web page returned an empty HTTP 200 response: {url}",
+                    code="empty_response",
+                    http_status=status,
+                    url=url,
+                    reason="empty_response",
+                )
+            return ""
+        if is_maintenance_html(text):
+            self.last_block_reason = "site_maintenance"
+            _logger.warning("WebClient GET %s returned Site Maintenance HTML (%d bytes)", url, len(text))
+            if self.raise_on_block:
+                raise WebUnavailableError(
+                    f"TikTok web page returned Site Maintenance HTML: {url}",
+                    code="site_maintenance",
+                    http_status=status,
+                    url=url,
+                    reason="site_maintenance",
+                )
+            return ""
+        self.last_block_reason = None
         return text
 
     @staticmethod
@@ -685,7 +758,7 @@ class WebClient:
             if selected is None:
                 selected = usable[0]
         if selected is None:
-            return {
+            out: dict[str, Any] = {
                 "aweme_id": aweme_id,
                 "language": lang,
                 "format": "",
@@ -693,6 +766,10 @@ class WebClient:
                 "text": "",
                 "tracks": tracks,
             }
+            if not detail and self.last_block_reason in ("site_maintenance", "empty_response"):
+                out["_blocked"] = True
+                out["_reason"] = self.last_block_reason
+            return out
         status, _hdrs, raw_text = self._send_raw("GET", selected["url"])
         cues = parse_webvtt(raw_text) if status == 200 and raw_text else []
         return {
@@ -709,6 +786,14 @@ class WebClient:
         detail = self.video_detail(aweme_id) or {}
         url = extract_video_download_url(detail)
         if not url:
+            if not detail and self.last_block_reason in ("site_maintenance", "empty_response"):
+                raise WebUnavailableError(
+                    f"TikTok web front unavailable ({self.last_block_reason}) while fetching video detail for aweme_id={aweme_id}",
+                    code=self.last_block_reason,
+                    http_status=200,
+                    url=f"https://www.tiktok.com/@_/video/{aweme_id}",
+                    reason=self.last_block_reason,
+                )
             raise InvalidRequest(f"No playable/downloadable video URL found for aweme_id={aweme_id}")
 
         proxy = self._next_proxy()

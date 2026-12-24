@@ -19,7 +19,13 @@ from .fleet import (
 from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy, match_carrier_from_isp
 from .mailbox import InboxKitten, MailTm, Mailbox
 from .oracle import AsyncHybridOracleClient, CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
-from .quota import DEFAULT_UPGRADE_URL, QuotaStatus, maybe_warn_quota, parse_quota_headers
+from .quota import (
+    DEFAULT_UPGRADE_URL,
+    QuotaStatus,
+    maybe_warn_quota,
+    parse_quota_headers,
+    parse_retry_after,
+)
 from .hardware import (
     HardwareInfo,
     apply_hardware_to_device,
@@ -90,6 +96,7 @@ __all__ = [
     "live_utc_offset_seconds",
     "match_carrier_from_isp",
     "merge_raw_cookies",
+    "parse_retry_after",
     "resolve_client_signer",
     "resolve_domain_selection",
     "resolve_idc_base_url",

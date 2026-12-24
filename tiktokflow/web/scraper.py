@@ -8,10 +8,34 @@ video.detail, multi_detail, and user posts.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
 import httpx
+
+log = logging.getLogger(__name__)
+
+_MAINTENANCE_MARKERS = (
+    "<title>site maintenance</title>",
+    "site maintenance",
+    "under maintenance",
+    "temporarily unavailable",
+)
+
+
+def is_maintenance_html(html: str) -> bool:
+    """Return True when HTML looks like TikTok's Site Maintenance interstitial."""
+    if not isinstance(html, str) or not html:
+        return False
+    if "__UNIVERSAL_DATA_FOR_REHYDRATION__" in html or "__FRONTITY_CONNECT_STATE__" in html:
+        return False
+    lower = html.lower()
+    if "<title>site maintenance</title>" in lower:
+        return True
+    if len(html) <= 4096 and any(marker in lower for marker in _MAINTENANCE_MARKERS[1:]):
+        return True
+    return False
 
 _CREATOR_STATE_RE = re.compile(
     r"""<script\b[^>]*\bid=["']__FRONTITY_CONNECT_STATE__["'][^>]*>(.*?)</script>""",
@@ -66,11 +90,17 @@ def _http_get(
 
 def _get_json(url: str, *, timeout: float = 10.0, proxy: str | None = None) -> dict[str, Any] | None:
     resp = _http_get(url, timeout=timeout, proxy=proxy)
-    if resp.status_code != 200 or not resp.content:
+    if resp.status_code != 200:
+        return None
+    if not resp.content:
+        log.warning("TikTok web API %s returned empty HTTP 200 response", url)
         return None
     try:
         return resp.json()
     except (ValueError, KeyError):
+        raw_text = getattr(resp, "text", "")
+        if isinstance(raw_text, str) and is_maintenance_html(raw_text):
+            log.warning("TikTok web API %s returned Site Maintenance HTML (%d bytes)", url, len(raw_text))
         return None
 
 
@@ -78,7 +108,11 @@ def _get_page(url: str, timeout: float = 15.0, *, proxy: str | None = None) -> s
     resp = _http_get(url, timeout=timeout, allow_redirects=True, proxy=proxy)
     if resp.status_code != 200:
         return ""
-    return resp.text
+    text = resp.text
+    if isinstance(text, str) and is_maintenance_html(text):
+        log.warning("TikTok web page %s returned Site Maintenance HTML (%d bytes)", url, len(text))
+        return ""
+    return text
 
 
 def _extract_universal(html: str) -> dict[str, Any]:
@@ -179,7 +213,13 @@ def oembed(aweme_id: str, *, proxy: str | None = None) -> dict[str, Any] | None:
     )
     if resp.status_code != 200 or not resp.content:
         return None
-    return resp.json()
+    try:
+        return resp.json()
+    except (ValueError, KeyError):
+        raw_text = getattr(resp, "text", "")
+        if isinstance(raw_text, str) and is_maintenance_html(raw_text):
+            log.warning("TikTok oEmbed %s returned Site Maintenance HTML (%d bytes)", url, len(raw_text))
+        return None
 
 
 def comments_web(
@@ -229,6 +269,9 @@ def creator_posts_web(
     path = f"/embed/@{handle}"
     response = httpx.get(f"https://www.tiktok.com{path}", proxy=proxy, timeout=timeout)
     if response.status_code != 200:
+        return None
+    if isinstance(response.text, str) and is_maintenance_html(response.text):
+        log.warning("TikTok creator embed %s returned Site Maintenance HTML (%d bytes)", path, len(response.text))
         return None
     match = _CREATOR_STATE_RE.search(response.text)
     if not match:
