@@ -17,7 +17,7 @@ import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote, urlparse
 
 from ..core.media import validate_video_file
@@ -542,6 +542,91 @@ def _build_image_item(ref: str, meta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Photo-carousel creation source defaults currently sent by the SDK. Exact wire
+# values distinguishing a real camera recording from a gallery upload are NOT
+# yet verified by captures in this repository (see docs/upload_camera_audit.md),
+# so these constants preserve existing payloads without guessing camera values.
+DEFAULT_PHOTO_SHOOT_WAY = "direct_shoot"
+DEFAULT_PHOTO_CONTENT_SOURCE = "upload"
+DEFAULT_PHOTO_RECORD_RESULT = "video"
+
+
+def build_tracking_events(
+    *,
+    content_source: str = DEFAULT_PHOTO_CONTENT_SOURCE,
+    record_result: str = DEFAULT_PHOTO_RECORD_RESULT,
+    from_item_id: str = "-1",
+    follow_up_last_item_id: str = "",
+) -> str:
+    """Serialize the ``tracking_events`` JSON field used by ``create/aweme``.
+
+    Preserves the exact key order emitted by ``_build_photo_create_params``.
+    Does not guess unverified camera values; callers supply explicit strings.
+    """
+    if not isinstance(content_source, str) or not content_source.strip():
+        raise InvalidRequest(f"invalid content_source: {content_source!r}")
+    if not isinstance(record_result, str) or not record_result.strip():
+        raise InvalidRequest(f"invalid record_result: {record_result!r}")
+    return json.dumps({
+        "record_result": record_result.strip(),
+        "content_source": content_source.strip(),
+        "from_item_id": str(from_item_id),
+        "follow_up_last_item_id": str(follow_up_last_item_id),
+    }, separators=(",", ":"))
+
+
+def apply_creation_source_overrides(
+    params: Mapping[str, Any],
+    *,
+    shoot_way: str | None = None,
+    content_source: str | None = None,
+    record_result: str | None = None,
+    extra_fields: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return a copy of ``create/aweme`` params with explicit source overrides.
+
+    This is an extensible hook for future verified camera-vs-gallery presets.
+    It never mutates ``params`` and never invents unverified wire values.
+    """
+    out = dict(params)
+    if shoot_way is not None:
+        if not isinstance(shoot_way, str) or not shoot_way.strip():
+            raise InvalidRequest(f"invalid shoot_way: {shoot_way!r}")
+        out["shoot_way"] = shoot_way.strip()
+    if content_source is not None or record_result is not None:
+        existing_raw = out.get("tracking_events")
+        if existing_raw is None:
+            existing: dict[str, Any] = {
+                "record_result": DEFAULT_PHOTO_RECORD_RESULT,
+                "content_source": DEFAULT_PHOTO_CONTENT_SOURCE,
+                "from_item_id": "-1",
+                "follow_up_last_item_id": "",
+            }
+        elif isinstance(existing_raw, Mapping):
+            existing = dict(existing_raw)
+        elif isinstance(existing_raw, str):
+            try:
+                parsed = json.loads(existing_raw)
+            except ValueError as exc:
+                raise InvalidRequest(f"invalid tracking_events JSON: {existing_raw!r}") from exc
+            if not isinstance(parsed, dict):
+                raise InvalidRequest("tracking_events JSON must be an object")
+            existing = parsed
+        else:
+            raise InvalidRequest(f"unsupported tracking_events type: {type(existing_raw).__name__}")
+        out["tracking_events"] = build_tracking_events(
+            content_source=content_source if content_source is not None else str(existing.get("content_source", DEFAULT_PHOTO_CONTENT_SOURCE)),
+            record_result=record_result if record_result is not None else str(existing.get("record_result", DEFAULT_PHOTO_RECORD_RESULT)),
+            from_item_id=str(existing.get("from_item_id", "-1")),
+            follow_up_last_item_id=str(existing.get("follow_up_last_item_id", "")),
+        )
+    if extra_fields is not None:
+        if not isinstance(extra_fields, Mapping):
+            raise InvalidRequest("extra_fields must be a mapping")
+        out.update(extra_fields)
+    return out
+
+
 def _build_video_create_params(
     vid: str,
     meta: dict[str, Any],
@@ -648,12 +733,7 @@ def _build_photo_create_params(
         "total_vid": 0,
         "total_audio": 0,
     }, separators=(",", ":"))
-    tracking_events = json.dumps({
-        "record_result": "video",
-        "content_source": "upload",
-        "from_item_id": "-1",
-        "follow_up_last_item_id": "",
-    }, separators=(",", ":"))
+    tracking_events = build_tracking_events()
     data_params: dict[str, Any] = {
         "add_yours_info": "{}",
         "ai_style_info": '{"task_id":""}',
@@ -718,7 +798,7 @@ def _build_photo_create_params(
         "retry_type": 0,
         "segment_count": 1,
         "segment_durations": "0.500",
-        "shoot_way": "direct_shoot",
+        "shoot_way": DEFAULT_PHOTO_SHOOT_WAY,
         "story_type": 1,
         "tab_name": "photo",
         "text_added": 0,
@@ -839,7 +919,7 @@ def _build_vod_request_spec(
         headers.update({
             "x-context": json.dumps({
                 "aweme_type": 150,
-                "shoot_way": "direct_shoot",
+                "shoot_way": DEFAULT_PHOTO_SHOOT_WAY,
                 "is_story": 0,
                 "privacy_type": 0,
                 "is_retry": 0,
