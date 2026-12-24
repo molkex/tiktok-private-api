@@ -10,6 +10,7 @@ from .transport import IOSTransport
 from .client import IOSClient
 from .async_transport import AsyncIOSTransport
 from .async_client import AsyncIOSClient
+from .dsign import refresh_device_guard, refresh_device_guard_async
 from .register import register_device, register_device_async
 
 __all__ = [
@@ -18,6 +19,8 @@ __all__ = [
     "IOSClient",
     "AsyncIOSTransport",
     "AsyncIOSClient",
+    "refresh_device_guard",
+    "refresh_device_guard_async",
     "register_device",
     "register_device_async",
 ]

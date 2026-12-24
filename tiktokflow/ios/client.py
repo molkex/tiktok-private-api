@@ -133,10 +133,47 @@ class IOSClient:
                 pass
         return bind_res
 
+    def refresh_device_guard(
+        self,
+        *,
+        force: bool = False,
+        dsign_url: str | None = None,
+        pubkey_b64: str | None = None,
+        timeout: float = 25.0,
+    ) -> dict[str, Any]:
+        """Bootstrap or refresh ``device_token``/``dtoken_sign`` via iOS ``/service/2/dsign/``."""
+        from .dsign import refresh_device_guard
+
+        proxies = getattr(self.transport, "_proxy_list", None) or None
+        proxy = (
+            self.transport._next_proxy()
+            if hasattr(self.transport, "_next_proxy")
+            else (proxies[0] if proxies else None)
+        )
+        return refresh_device_guard(
+            self.device,
+            signer=self._signer,
+            force=force,
+            dsign_url=dsign_url,
+            pubkey_b64=pubkey_b64,
+            proxy=proxy,
+            proxies=proxies,
+            timeout=timeout,
+        )
+
     def enroll(
-        self, *, include_dc: bool = True, include_did_cert: bool = False,
+        self,
+        *,
+        include_dc: bool = True,
+        include_did_cert: bool = False,
+        include_dsign: bool = False,
     ):
-        """Mint a fresh iOS device (if needed) and run the MSSDK cold-start cycle."""
+        """Mint a fresh iOS device (if needed) and run the MSSDK cold-start cycle.
+
+        Set ``include_dsign=True`` to also attempt ``/service/2/dsign/`` when
+        ``device_token`` or ``dtoken_sign`` is missing and ``device_id``/
+        ``install_id`` exist (safe for authenticated imported sessions).
+        """
         from ..api.enrollment import Enrollment
         from ..errors import InvalidRequest
         from .register import register_device
@@ -168,10 +205,35 @@ class IOSClient:
                 proxies=proxies,
             )
 
-        return Enrollment(self.transport, self.mssdk).run(
+        dsign_step: str | None = None
+        if include_dsign:
+            if self.device.device_token and self.device.dtoken_sign:
+                dsign_step = "skipped"
+            elif (
+                not self.device.device_id
+                or self.device.device_id == "0"
+                or not self.device.install_id
+                or self.device.install_id == "0"
+            ):
+                dsign_step = "skipped:no_ids"
+            else:
+                try:
+                    res = self.refresh_device_guard()
+                    dsign_step = (
+                        "skipped"
+                        if res.get("status") == "skipped"
+                        else ("ok" if res.get("ok") else "failed")
+                    )
+                except Exception as exc:
+                    dsign_step = f"error:{type(exc).__name__}"
+
+        report = Enrollment(self.transport, self.mssdk).run(
             include_dc=include_dc,
             include_did_cert=include_did_cert,
         )
+        if dsign_step is not None and hasattr(report, "steps"):
+            report.steps["dsign"] = dsign_step
+        return report
 
     def write_sticky(
         self,
