@@ -210,6 +210,164 @@ class TestAsyncUploadCameraSourceParity(unittest.IsolatedAsyncioTestCase):
         for absent in ("shoot_way", "tracking_events", "content_source", "is_record", "camera_type"):
             self.assertNotIn(absent, captured["video"])
 
+    async def test_async_upload_creation_source_overrides_and_validation(self) -> None:
+        captured: dict[str, dict] = {}
+        authkey_calls = 0
+
+        class _Transport:
+            def __init__(self) -> None:
+                self.device = SimpleNamespace(device_id="12345", device_platform="android")
+                self.base_url = "https://api16-normal-c-useast2a.tiktokv.com"
+
+            async def get(self, path: str, **kw):
+                nonlocal authkey_calls
+                authkey_calls += 1
+                return {
+                    "video_config": {"authorization2": {"space_name": "vod-sp"}},
+                    "photo_upload_config": {"authorization2": {"space_name": "img-sp"}},
+                }
+
+            async def post(self, path: str, **kw):
+                key = "photo" if kw["data"].get("aweme_type") == 150 else "video"
+                captured[key] = dict(kw["data"])
+                return {"status_code": 0}
+
+        api = AsyncUploadAPI(_Transport())
+        overrides = {
+            "shoot_way": "custom_shoot",
+            "content_source": "custom_src",
+            "record_result": "custom_res",
+            "extra_fields": {"is_record": 1, "camera_type": 2},
+        }
+        snapshot = json.loads(json.dumps(overrides))
+
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / "img.jpg"
+            img.write_bytes(b"img")
+            vid = Path(td) / "vid.mp4"
+            vid.write_bytes(b"vid")
+            with patch.object(
+                api,
+                "_vod_upload_file",
+                new=AsyncMock(return_value=("ref-1", {"Width": 1080, "Height": 1920})),
+            ):
+                for bad in (
+                    ["not-a-dict"],
+                    {"unknown_key": "x"},
+                    {"shoot_way": " "},
+                    {"extra_fields": ["bad"]},
+                ):
+                    with self.subTest(bad=bad):
+                        with self.assertRaises(InvalidRequest):
+                            await api.upload_video(str(vid), title="v", creation_source_overrides=bad)  # type: ignore[arg-type]
+                        with self.assertRaises(InvalidRequest):
+                            await api.upload_photo([str(img)], title="p", creation_source_overrides=bad)  # type: ignore[arg-type]
+                self.assertEqual(authkey_calls, 0)
+
+                await api.upload_video(str(vid), title="v", creation_source_overrides={})
+                for absent in ("shoot_way", "tracking_events", "is_record", "camera_type"):
+                    self.assertNotIn(absent, captured["video"])
+
+                await api.upload_video(str(vid), title="v", creation_source_overrides=overrides)
+                await api.upload_photo([str(img)], title="p", creation_source_overrides=overrides)
+
+        self.assertEqual(overrides, snapshot)
+        for kind in ("video", "photo"):
+            self.assertEqual(captured[kind]["shoot_way"], "custom_shoot")
+            self.assertEqual(captured[kind]["is_record"], 1)
+            self.assertEqual(captured[kind]["camera_type"], 2)
+            self.assertEqual(
+                json.loads(captured[kind]["tracking_events"]),
+                {
+                    "record_result": "custom_res",
+                    "content_source": "custom_src",
+                    "from_item_id": "-1",
+                    "follow_up_last_item_id": "",
+                },
+            )
+
+
+class TestSyncUploadCreationSourceOverrides(unittest.TestCase):
+    def test_sync_upload_default_none_empty_and_overrides(self) -> None:
+        captured: dict[str, dict] = {}
+        authkey_calls = 0
+
+        class _Transport:
+            def __init__(self) -> None:
+                self.device = SimpleNamespace(device_id="12345", device_platform="android")
+                self.base_url = "https://api16-normal-c-useast2a.tiktokv.com"
+
+            def get(self, path: str, **kw):
+                nonlocal authkey_calls
+                authkey_calls += 1
+                return {
+                    "video_config": {"authorization2": {"space_name": "vod-sp"}},
+                    "photo_upload_config": {"authorization2": {"space_name": "img-sp"}},
+                }
+
+            def post(self, path: str, **kw):
+                key = "photo" if kw["data"].get("aweme_type") == 150 else "video"
+                captured[key] = dict(kw["data"])
+                return {"status_code": 0}
+
+        api = UploadAPI(_Transport())
+        overrides = {
+            "shoot_way": "custom_shoot",
+            "content_source": "custom_src",
+            "record_result": "custom_res",
+            "extra_fields": {"is_record": 1, "camera_type": 2},
+        }
+        snapshot = json.loads(json.dumps(overrides))
+
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / "img.jpg"
+            img.write_bytes(b"img")
+            vid = Path(td) / "vid.mp4"
+            vid.write_bytes(b"vid")
+            with patch.object(
+                api,
+                "_vod_upload_file",
+                return_value=("ref-1", {"Width": 1080, "Height": 1920}),
+            ):
+                for bad in (
+                    "not-a-dict",
+                    {"bad_key": 1},
+                    {"content_source": ""},
+                    {"record_result": "   "},
+                    {"extra_fields": "bad"},
+                ):
+                    with self.subTest(bad=bad):
+                        with self.assertRaises(InvalidRequest):
+                            api.upload_video(str(vid), title="v", creation_source_overrides=bad)  # type: ignore[arg-type]
+                        with self.assertRaises(InvalidRequest):
+                            api.upload_photo([str(img)], title="p", creation_source_overrides=bad)  # type: ignore[arg-type]
+                self.assertEqual(authkey_calls, 0)
+
+                api.upload_video(str(vid), title="v", creation_source_overrides=None)
+                api.upload_photo([str(img)], title="p", creation_source_overrides=None)
+                self.assertEqual(captured["photo"]["shoot_way"], DEFAULT_PHOTO_SHOOT_WAY)
+                self.assertEqual(captured["photo"]["tracking_events"], build_tracking_events())
+                for absent in ("shoot_way", "tracking_events", "is_record", "camera_type"):
+                    self.assertNotIn(absent, captured["video"])
+
+                api.upload_video(str(vid), title="v", creation_source_overrides=overrides)
+                api.upload_photo([str(img)], title="p", creation_source_overrides=overrides)
+
+        self.assertEqual(overrides, snapshot)
+        for kind in ("video", "photo"):
+            self.assertEqual(captured[kind]["shoot_way"], "custom_shoot")
+            self.assertEqual(captured[kind]["is_record"], 1)
+            self.assertEqual(captured[kind]["camera_type"], 2)
+            self.assertEqual(
+                json.loads(captured[kind]["tracking_events"]),
+                {
+                    "record_result": "custom_res",
+                    "content_source": "custom_src",
+                    "from_item_id": "-1",
+                    "follow_up_last_item_id": "",
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

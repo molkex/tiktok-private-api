@@ -165,6 +165,7 @@ class UploadAPI:
         disable_stitch: bool = False,
         cover_ts_ms: int = 0,
         validate: bool = False,
+        creation_source_overrides: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Full flow: authkey -> VOD ApplyUploadInner -> POST bytes to TOS ->
         VOD CommitUploadInner -> POST /aweme/v1/create/aweme/.
@@ -172,11 +173,18 @@ class UploadAPI:
         The VOD upload half (apply/put/commit) is verified end-to-end. The
         create/aweme half uses the app's normal signed transport; the exact
         winning field set is still being pinned down, so a create failure
-        surfaces the upstream message rather than a signing error."""
+        surfaces the upstream message rather than a signing error.
+
+        Pass ``creation_source_overrides`` (keys: ``shoot_way``,
+        ``content_source``, ``record_result``, ``extra_fields``) to apply
+        explicit overrides via ``apply_creation_source_overrides(...)`` to the
+        ``create/aweme`` payload. ``None`` preserves existing defaults verbatim."""
         if not os.path.isfile(path):
             raise InvalidRequest(f"no such file: {path}")
         if validate:
             validate_video_file(path)
+        if creation_source_overrides is not None:
+            _apply_optional_source_overrides({}, creation_source_overrides)
 
         creds = self._authkey()
         auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_VOD)
@@ -202,6 +210,7 @@ class UploadAPI:
             disable_stitch=disable_stitch,
             cover_ts_ms=cover_ts_ms,
         )
+        data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
         return self._t.post(CREATE_AWEME, data=data_params, write=True, full_sign=True)
 
     def upload_photo(
@@ -215,17 +224,25 @@ class UploadAPI:
         cover_index: int = 0,
         disable_comment: bool = False,
         max_workers: int = 4,
+        creation_source_overrides: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes ->
         ImageX CommitImageUpload per image, then POST /aweme/v1/create/aweme/.
 
         Mirrors the (verified) video flow against the ImageX service; the exact
-        ImageX response shape is less battle-tested here."""
+        ImageX response shape is less battle-tested here.
+
+        Pass ``creation_source_overrides`` (keys: ``shoot_way``,
+        ``content_source``, ``record_result``, ``extra_fields``) to apply
+        explicit overrides via ``apply_creation_source_overrides(...)`` to the
+        ``create/aweme`` payload. ``None`` preserves existing defaults verbatim."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
         for p in paths:
             if not os.path.isfile(p):
                 raise InvalidRequest(f"no such file: {p}")
+        if creation_source_overrides is not None:
+            _apply_optional_source_overrides({}, creation_source_overrides)
 
         creds = self._authkey()
         auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_IMAGEX)
@@ -259,6 +276,7 @@ class UploadAPI:
             cover_index=cover_index,
             disable_comment=disable_comment,
         )
+        data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
         return self._t.post(CREATE_AWEME, data=data_params, write=True, full_sign=True)
 
     # ------------------------------------------------------------------
@@ -625,6 +643,41 @@ def apply_creation_source_overrides(
             raise InvalidRequest("extra_fields must be a mapping")
         out.update(extra_fields)
     return out
+
+
+_CREATION_SOURCE_OVERRIDE_KEYS = frozenset({
+    "shoot_way",
+    "content_source",
+    "record_result",
+    "extra_fields",
+})
+
+
+def _apply_optional_source_overrides(
+    params: dict[str, Any],
+    creation_source_overrides: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Validate and forward optional ``creation_source_overrides`` to ``apply_creation_source_overrides``.
+
+    Returns ``params`` unchanged when ``creation_source_overrides`` is ``None``.
+    """
+    if creation_source_overrides is None:
+        return params
+    if not isinstance(creation_source_overrides, Mapping):
+        raise InvalidRequest("creation_source_overrides must be a mapping")
+    unknown = sorted(set(creation_source_overrides) - _CREATION_SOURCE_OVERRIDE_KEYS)
+    if unknown:
+        raise InvalidRequest(
+            f"unknown creation_source_overrides keys: {', '.join(str(k) for k in unknown)}; "
+            f"expected subset of {sorted(_CREATION_SOURCE_OVERRIDE_KEYS)}"
+        )
+    return apply_creation_source_overrides(
+        params,
+        shoot_way=creation_source_overrides.get("shoot_way"),
+        content_source=creation_source_overrides.get("content_source"),
+        record_result=creation_source_overrides.get("record_result"),
+        extra_fields=creation_source_overrides.get("extra_fields"),
+    )
 
 
 def _build_video_create_params(

@@ -39,6 +39,7 @@ from .upload import (
     UPLOAD_AUTHKEY,
     VOD_SERVICE_IMAGEX,
     VOD_SERVICE_VOD,
+    _apply_optional_source_overrides,
     _authkey_credentials,
     _build_commit_body,
     _build_image_item,
@@ -879,12 +880,15 @@ class AsyncUploadAPI:
         disable_stitch: bool = False,
         cover_ts_ms: int = 0,
         validate: bool = False,
+        creation_source_overrides: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Full async flow: authkey -> VOD ApplyUploadInner -> POST bytes -> CommitUploadInner -> create/aweme."""
         if not await asyncio.to_thread(os.path.isfile, path):
             raise InvalidRequest(f"no such file: {path}")
         if validate:
             await asyncio.to_thread(validate_video_file, path)
+        if creation_source_overrides is not None:
+            _apply_optional_source_overrides({}, creation_source_overrides)
 
         creds = await self._authkey()
         auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_VOD)
@@ -908,6 +912,7 @@ class AsyncUploadAPI:
             disable_stitch=disable_stitch,
             cover_ts_ms=cover_ts_ms,
         )
+        data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
         return await self._t.post(CREATE_AWEME, data=data_params, full_sign=True)
 
     async def upload_photo(
@@ -921,6 +926,7 @@ class AsyncUploadAPI:
         cover_index: int = 0,
         disable_comment: bool = False,
         max_workers: int = 4,
+        creation_source_overrides: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes -> CommitImageUpload -> create/aweme."""
         if not paths:
@@ -928,6 +934,8 @@ class AsyncUploadAPI:
         for p in paths:
             if not await asyncio.to_thread(os.path.isfile, p):
                 raise InvalidRequest(f"no such file: {p}")
+        if creation_source_overrides is not None:
+            _apply_optional_source_overrides({}, creation_source_overrides)
 
         creds = await self._authkey()
         auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_IMAGEX)
@@ -958,6 +966,7 @@ class AsyncUploadAPI:
             cover_index=cover_index,
             disable_comment=disable_comment,
         )
+        data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
         return await self._t.post(CREATE_AWEME, data=data_params, full_sign=True)
 
     async def _authkey(self) -> dict[str, Any]:

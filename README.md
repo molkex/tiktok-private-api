@@ -155,6 +155,10 @@ payloads as-is (1 unit each); `--lang` is optional and omitted when empty.
 `managed_video_detail` and `managed_transcript` are also MCP tools with the same
 arguments: `managed_video_detail(aweme_id)` and
 `managed_transcript(aweme_id, lang="")`.
+If a managed-read endpoint returns HTTP `503` (e.g. `managed_read_unavailable`),
+the SDK raises `ManagedReadUnavailableError` (a `ServerError` subclass with
+`.endpoint`, `.retry_after`, and `.charged=False` — `503` responses are not
+billed).
 
 Monitor creators for new posts and deliver JSON webhooks/JSONL with
 [`examples/creator_monitor.py`](examples/creator_monitor.py) (`--once`, `--dry-run`).
@@ -352,6 +356,13 @@ tt_web = TikTokAPI(api_key="sk_live_...", platform="web")
 ```
 
 Android and iOS share 100% sync/async parity across all 13 API modules.
+On `WebClient` / `AsyncWebClient`, pass `raise_on_block=True` (or set the
+`raise_on_block` property) to raise `WebUnavailableError` (a `ServerError`
+subclass with `.url`, `.reason`, and `.retry_after`) when TikTok's web front
+returns a `Site Maintenance` page or an empty HTTP `200` response. With the
+default `raise_on_block=False`, read helpers return empty/blocked results and
+record the reason in `client.last_block_reason` (`download_video` still raises
+`WebUnavailableError` when no media URL is available because of a block).
 
 ## Rate limits & quota visibility
 
@@ -371,7 +382,7 @@ Runnable end-to-end examples live in [`examples/`](examples/):
 - [`upload_video_proxy.py`](examples/upload_video_proxy.py) — upload a local video through one proxy or a rotating HTTP/SOCKS5 pool, sync or async, with quota reporting and dry-run validation.
 - [`direct_post_oauth.py`](examples/direct_post_oauth.py) — publish through TikTok's official OAuth Direct Post API (no signing key or mobile session needed) and poll `PostStatus` until complete.
 
-`upload_video` and `upload_photo` accept `privacy` modes `0` public, `1` private/self-only, `2` friends and `4` only subscribers (string aliases such as `"public"`, `"private"`, `"friends"` are accepted too). The SDK sends matching `is_private` and `initial_privacy_status` values on both iOS and Android, always sends `cover_tsp` in float seconds, carries `video_width`/`video_height`, `music_id` and rich hashtag markup through the shared create builders, and derives photo dimensions from the selected cover image. Photo carousels publish through `/aweme/v1/create/aweme/` with `aweme_type=150`, `image_post_info` and `photo_mode=1` on both platforms. Earlier releases collapsed every non-zero privacy mode to private and could make friends-only posts hidden. Note: `visibility_type` is not sent — it was not present in the decompiled Android create payload available when auditing.
+`upload_video` and `upload_photo` accept `privacy` modes `0` public, `1` private/self-only, `2` friends and `4` only subscribers (string aliases such as `"public"`, `"private"`, `"friends"` are accepted too). The SDK sends matching `is_private` and `initial_privacy_status` values on both iOS and Android, always sends `cover_tsp` in float seconds, carries `video_width`/`video_height`, `music_id` and rich hashtag markup through the shared create builders, and derives photo dimensions from the selected cover image. Photo carousels publish through `/aweme/v1/create/aweme/` with `aweme_type=150`, `image_post_info` and `photo_mode=1` on both platforms. Both `upload_video` and `upload_photo` (sync and async) also accept an optional `creation_source_overrides` dict (`shoot_way`, `content_source`, `record_result`, `extra_fields`), forwarded to `apply_creation_source_overrides(...)` on the `create/aweme` payload; leaving it `None` preserves existing defaults verbatim. Earlier releases collapsed every non-zero privacy mode to private and could make friends-only posts hidden. Note: `visibility_type` is not sent — it was not present in the decompiled Android create payload available when auditing.
 
 ```bash
 # Fleet stats: validate targets/accounts locally, then collect over a proxy pool
