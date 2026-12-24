@@ -18,7 +18,13 @@ from .fleet import (
 )
 from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy, match_carrier_from_isp
 from .mailbox import InboxKitten, MailTm, Mailbox
-from .media_meta import align_jpeg_exif, strip_jpeg_exif
+from .media_meta import (
+    align_jpeg_exif,
+    inspect_mp4_metadata,
+    is_mp4,
+    strip_jpeg_exif,
+    strip_mp4_metadata,
+)
 from .oracle import AsyncHybridOracleClient, CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
 from .quota import (
     DEFAULT_UPGRADE_URL,
@@ -95,6 +101,8 @@ __all__ = [
     "detect_connected_device",
     "detect_connected_ios",
     "detect_geo_from_proxy",
+    "inspect_mp4_metadata",
+    "is_mp4",
     "live_utc_offset_seconds",
     "match_carrier_from_isp",
     "merge_raw_cookies",
@@ -105,4 +113,5 @@ __all__ = [
     "resolve_region",
     "resolve_session_input",
     "strip_jpeg_exif",
+    "strip_mp4_metadata",
 ]

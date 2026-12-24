@@ -14,15 +14,23 @@ from unittest.mock import AsyncMock, patch
 
 from tiktokflow.api.async_endpoints import AsyncUploadAPI
 from tiktokflow.api.upload import UploadAPI
+from tiktokflow.core import (
+    inspect_mp4_metadata as core_inspect_mp4_metadata,
+    is_mp4 as core_is_mp4,
+    strip_mp4_metadata as core_strip_mp4_metadata,
+)
 from tiktokflow.core.media_meta import (
     EXIF_PREFIX,
     XMP_PREFIX,
     align_jpeg_exif,
     device_exif_identity,
     inspect_jpeg_markers,
+    inspect_mp4_metadata,
     is_jpeg,
+    is_mp4,
     prepare_photo_bytes,
     strip_jpeg_exif,
+    strip_mp4_metadata,
 )
 from tiktokflow.errors import InvalidRequest
 from tiktokflow.ios.device import IOSDevice
@@ -486,6 +494,269 @@ class TestUploadPhotoExifIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(clean_info["software"])
         self.assertEqual(clean_info["make"], "Samsung")
         self.assertEqual(clean_info["model"], "SM-S918B")
+
+
+_XMP_UUID = bytes.fromhex("be7acfcb97a942e89c71999491e3afac")
+
+
+def _mp4_box(box_type: str | bytes, payload: bytes, *, ext64: bool = False) -> bytes:
+    btype = box_type.encode("latin-1") if isinstance(box_type, str) else box_type
+    if ext64:
+        return struct.pack(">I4sQ", 1, btype, 16 + len(payload)) + payload
+    return struct.pack(">I4s", 8 + len(payload), btype) + payload
+
+
+def _mp4_qt_text(box_type: str, text: str, lang: int = 0x15C7) -> bytes:
+    raw = text.encode("utf-8")
+    return _mp4_box(box_type, struct.pack(">HH", len(raw), lang) + raw)
+
+
+def _mp4_data_box(text: str, data_type: int = 1) -> bytes:
+    return _mp4_box("data", struct.pack(">II", data_type, 0) + text.encode("utf-8"))
+
+
+def _mp4_freeform(mean: str, name: str, value: str) -> bytes:
+    return _mp4_box(
+        "----",
+        _mp4_box("mean", b"\x00\x00\x00\x00" + mean.encode("utf-8"))
+        + _mp4_box("name", b"\x00\x00\x00\x00" + name.encode("utf-8"))
+        + _mp4_data_box(value),
+    )
+
+
+def _mp4_keys_box(entries: list[str]) -> bytes:
+    parts = [b"\x00\x00\x00\x00", struct.pack(">I", len(entries))]
+    for entry in entries:
+        raw = entry.encode("utf-8")
+        parts.append(struct.pack(">I4s", 8 + len(raw), b"mdta") + raw)
+    return _mp4_box("keys", b"".join(parts))
+
+
+def _make_synthetic_mp4(
+    *,
+    major_brand: str = "isom",
+    compatible: tuple[str, ...] = ("isom", "iso2", "avc1", "mp41"),
+    udta_children: bytes = b"",
+    moov_extra: bytes = b"",
+    top_extra: bytes = b"",
+    mdat_payload: bytes = b"\x00\x00\x00\x01VIDEOSTREAMDATA",
+    include_stco: bool = True,
+    ext64_udta: bool = False,
+) -> tuple[bytes, int]:
+    """Return ``(mp4_bytes, mdat_payload_offset)`` with a valid ``stco`` pointing into ``mdat``."""
+    ftyp = _mp4_box(
+        "ftyp",
+        major_brand.encode("latin-1")
+        + struct.pack(">I", 512)
+        + b"".join(b.encode("latin-1") for b in compatible),
+    )
+    udta = _mp4_box("udta", udta_children, ext64=ext64_udta) if udta_children else b""
+    mvhd = _mp4_box("mvhd", b"\x00" * 24)
+
+    def _build_moov(chunk_offset: int) -> bytes:
+        trak = b""
+        if include_stco:
+            stco = _mp4_box("stco", struct.pack(">III", 0, 1, chunk_offset))
+            trak = _mp4_box("trak", stco)
+        return _mp4_box("moov", mvhd + trak + moov_extra + udta)
+
+    moov0 = _build_moov(0)
+    mdat_payload_offset = len(ftyp) + len(moov0) + len(top_extra) + 8
+    moov = _build_moov(mdat_payload_offset)
+    mdat = _mp4_box("mdat", mdat_payload)
+    return ftyp + moov + top_extra + mdat, mdat_payload_offset
+
+
+class TestMP4MediaMeta(unittest.TestCase):
+    def test_core_reexports(self) -> None:
+        self.assertIs(core_is_mp4, is_mp4)
+        self.assertIs(core_inspect_mp4_metadata, inspect_mp4_metadata)
+        self.assertIs(core_strip_mp4_metadata, strip_mp4_metadata)
+
+    def test_is_mp4_and_invalid_inputs(self) -> None:
+        self.assertFalse(is_mp4(b""))
+        self.assertFalse(is_mp4(b"\xff\xd8\xff\xe0" + b"\x00" * 16))
+        self.assertFalse(is_mp4(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16))
+
+        info = inspect_mp4_metadata(b"\x89PNG\r\n\x1a\n1234")
+        self.assertFalse(info["is_mp4"])
+        self.assertFalse(info["valid"])
+        self.assertEqual(info["error"], "not an MP4/MOV stream")
+
+        for bad in (
+            _mp4_box("ftyp", b"isom\x00\x00\x02\x00") + b"\x00\x00\x00",         # truncated box header
+            _mp4_box("ftyp", b"isom\x00\x00\x02\x00") + struct.pack(">I4s", 4, b"moov"),  # size < 8
+            _mp4_box("ftyp", b"isom\x00\x00\x02\x00") + struct.pack(">I4s", 64, b"moov") + b"hi",  # past EOF
+            _mp4_box("ftyp", b"isom\x00\x00\x02\x00") + struct.pack(">I4sQ", 1, b"moov", 8),  # ext64 < 16
+        ):
+            with self.subTest(bad=bad):
+                res = inspect_mp4_metadata(bad)
+                self.assertTrue(res["is_mp4"])
+                self.assertFalse(res["valid"])
+                self.assertIsNotNone(res["error"])
+
+    def test_inspect_detects_udta_gps_encoder_and_meta_ilst(self) -> None:
+        hdlr = _mp4_box("hdlr", b"\x00" * 24)
+        ilst = _mp4_box(
+            "ilst",
+            _mp4_box("©enc", _mp4_data_box("FFmpeg 6.1"))
+            + _mp4_box("©mak", _mp4_data_box("Apple"))
+            + _mp4_box("©mod", _mp4_data_box("iPhone15,2"))
+            + _mp4_freeform("com.apple.iTunes", "encoder", "libx264"),
+        )
+        meta = _mp4_box("meta", b"\x00\x00\x00\x00" + hdlr + ilst)
+        udta_children = (
+            _mp4_qt_text("©xyz", "+37.7749-122.4194+010.000/")
+            + _mp4_qt_text("©too", "Lavf60.16.100")
+            + meta
+        )
+        mp4, _mdat_off = _make_synthetic_mp4(
+            udta_children=udta_children,
+            mdat_payload=b"REAL_VIDEO_BYTES_Lavf_\xa9xyz_DO_NOT_TOUCH",
+        )
+
+        self.assertTrue(is_mp4(mp4))
+        info = inspect_mp4_metadata(mp4)
+        self.assertTrue(info["is_mp4"])
+        self.assertTrue(info["valid"])
+        self.assertEqual(info["major_brand"], "isom")
+        self.assertEqual(info["compatible_brands"], ["isom", "iso2", "avc1", "mp41"])
+        self.assertEqual(info["top_level_boxes"], ["ftyp", "moov", "mdat"])
+        self.assertTrue(info["has_moov"])
+        self.assertTrue(info["has_udta"])
+        self.assertTrue(info["has_meta"])
+        self.assertTrue(info["has_gps"])
+        self.assertEqual(info["gps_tags"]["©xyz"], "+37.7749-122.4194+010.000/")
+        self.assertTrue(info["has_encoder_tag"])
+        self.assertIn("lavf", info["encoder_tags"])
+        self.assertIn("ffmpeg", info["encoder_tags"])
+        self.assertIn("libx264", info["encoder_tags"])
+        self.assertEqual(info["software"], "Lavf60.16.100")
+        self.assertEqual(info["make"], "Apple")
+        self.assertEqual(info["model"], "iPhone15,2")
+        self.assertEqual(info["tags"]["com.apple.iTunes:encoder"], "libx264")
+        self.assertGreaterEqual(len(info["metadata_boxes"]), 2)
+
+    def test_inspect_quicktime_keys_meta_without_fullbox_header(self) -> None:
+        keys = _mp4_keys_box([
+            "com.apple.quicktime.location.ISO6709",
+            "com.apple.quicktime.software",
+            "com.apple.quicktime.make",
+            "com.apple.quicktime.model",
+        ])
+        ilst = _mp4_box(
+            "ilst",
+            _mp4_box(struct.pack(">I", 1), _mp4_data_box("+40.7128-074.0060/"))
+            + _mp4_box(struct.pack(">I", 2), _mp4_data_box("HandBrake 1.8.0"))
+            + _mp4_box(struct.pack(">I", 3), _mp4_data_box("Apple"))
+            + _mp4_box(struct.pack(">I", 4), _mp4_data_box("iPhone16,1")),
+        )
+        # Headerless QuickTime meta box directly under moov
+        qt_meta = _mp4_box("meta", _mp4_box("hdlr", b"\x00" * 24) + keys + ilst)
+        mp4, _ = _make_synthetic_mp4(major_brand="qt  ", compatible=("qt  ",), moov_extra=qt_meta)
+
+        info = inspect_mp4_metadata(mp4)
+        self.assertTrue(info["valid"])
+        self.assertEqual(info["major_brand"], "qt  ")
+        self.assertFalse(info["has_udta"])
+        self.assertTrue(info["has_meta"])
+        self.assertTrue(info["has_gps"])
+        self.assertEqual(
+            info["gps_tags"]["com.apple.quicktime.location.ISO6709"],
+            "+40.7128-074.0060/",
+        )
+        self.assertTrue(info["has_encoder_tag"])
+        self.assertIn("handbrake", info["encoder_tags"])
+        self.assertEqual(info["software"], "HandBrake 1.8.0")
+        self.assertEqual(info["make"], "Apple")
+        self.assertEqual(info["model"], "iPhone16,1")
+
+    def test_strip_mp4_metadata_preserves_size_stco_and_mdat(self) -> None:
+        xmp_uuid = _mp4_box("uuid", _XMP_UUID + b"<x:xmpmeta>Lavf</x:xmpmeta>")
+        loci_payload = (
+            b"\x00\x00\x00\x00\x15\xc7"
+            + b"Paris\x00"
+            + b"\x00"
+            + struct.pack(">iii", int(2.3522 * 65536), int(48.8566 * 65536), int(35.0 * 65536))
+        )
+        udta_children = (
+            _mp4_qt_text("©xyz", "+48.8566+002.3522/")
+            + _mp4_qt_text("©too", "Lavf60.16.100")
+            + _mp4_box("loci", loci_payload)
+            + _mp4_box("meta", b"\x00\x00\x00\x00" + _mp4_box("ilst", _mp4_box("©enc", _mp4_data_box("FFmpeg"))))
+        )
+        video_bytes = b"\x00\x00\x00\x01H264_PAYLOAD_Lavf_+48.8566"
+        mp4, mdat_off = _make_synthetic_mp4(
+            udta_children=udta_children,
+            top_extra=xmp_uuid,
+            mdat_payload=video_bytes,
+            ext64_udta=True,
+        )
+
+        before = inspect_mp4_metadata(mp4)
+        self.assertTrue(before["has_udta"])
+        self.assertTrue(before["has_meta"])
+        self.assertTrue(before["has_gps"])
+        self.assertTrue(before["has_encoder_tag"])
+        self.assertTrue(before["has_xmp"])
+
+        cleaned = strip_mp4_metadata(mp4)
+        self.assertEqual(len(cleaned), len(mp4))
+        # mdat payload stays at the exact same offset and is untouched byte-for-byte
+        self.assertEqual(cleaned[mdat_off : mdat_off + len(video_bytes)], video_bytes)
+        # stco chunk offset still equals mdat_off
+        stco_pos = cleaned.index(b"stco")
+        stored_offset = struct.unpack_from(">I", cleaned, stco_pos + 12)[0]
+        self.assertEqual(stored_offset, mdat_off)
+        # Metadata strings are scrubbed outside mdat
+        self.assertNotIn(b"Lavf60.16.100", cleaned[:mdat_off])
+        self.assertNotIn(b"FFmpeg", cleaned[:mdat_off])
+        self.assertNotIn(b"Paris", cleaned[:mdat_off])
+        self.assertNotIn(b"x:xmpmeta", cleaned[:mdat_off])
+
+        after = inspect_mp4_metadata(cleaned)
+        self.assertTrue(after["valid"])
+        self.assertFalse(after["has_udta"])
+        self.assertFalse(after["has_meta"])
+        self.assertFalse(after["has_gps"])
+        self.assertFalse(after["has_encoder_tag"])
+        self.assertFalse(after["has_xmp"])
+        self.assertEqual(after["encoder_tags"], [])
+        self.assertIsNone(after["software"])
+        self.assertIn("free", after["top_level_boxes"])
+
+    def test_strip_mp4_metadata_selective_and_noop_and_strict(self) -> None:
+        meta = _mp4_box("meta", b"\x00\x00\x00\x00" + _mp4_box("ilst", _mp4_box("©too", _mp4_data_box("FFmpeg"))))
+        mp4, mdat_off = _make_synthetic_mp4(
+            udta_children=_mp4_qt_text("©xyz", "+35.6762+139.6503/") + meta,
+        )
+        # Keep udta (©xyz) while scrubbing nested meta (FFmpeg)
+        partial = strip_mp4_metadata(mp4, strip_udta=False, strip_meta=True)
+        self.assertEqual(len(partial), len(mp4))
+        pinfo = inspect_mp4_metadata(partial)
+        self.assertTrue(pinfo["valid"])
+        self.assertTrue(pinfo["has_udta"])
+        self.assertFalse(pinfo["has_meta"])
+        self.assertTrue(pinfo["has_gps"])
+        self.assertFalse(pinfo["has_encoder_tag"])
+        self.assertNotIn(b"FFmpeg", partial[:mdat_off])
+
+        clean_mp4, _ = _make_synthetic_mp4()
+        self.assertEqual(strip_mp4_metadata(clean_mp4), clean_mp4)
+        cinfo = inspect_mp4_metadata(clean_mp4)
+        self.assertTrue(cinfo["valid"])
+        self.assertFalse(cinfo["has_gps"])
+        self.assertFalse(cinfo["has_encoder_tag"])
+
+        png = b"\x89PNG\r\n\x1a\n1234"
+        self.assertEqual(strip_mp4_metadata(png), png)
+        with self.assertRaises(InvalidRequest):
+            strip_mp4_metadata(png, strict=True)
+
+        bad = _mp4_box("ftyp", b"isom\x00\x00\x02\x00") + struct.pack(">I4s", 64, b"moov")
+        self.assertEqual(strip_mp4_metadata(bad), bad)
+        with self.assertRaises(InvalidRequest):
+            strip_mp4_metadata(bad, strict=True)
 
 
 if __name__ == "__main__":

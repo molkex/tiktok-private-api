@@ -1,4 +1,4 @@
-"""Pure-Python JPEG EXIF / APP1 metadata inspection, stripping, and alignment.
+"""Pure-Python JPEG EXIF / APP1 and MP4 / MOV box metadata helpers.
 
 Zero required third-party dependencies:
 - ``inspect_jpeg_markers`` parses JPEG segment boundaries and reads basic TIFF/EXIF
@@ -11,6 +11,15 @@ Zero required third-party dependencies:
   from ``device`` and ``DateTimeOriginal`` — splicing it losslessly into the
   original JPEG segment stream. Without ``Pillow``, it cleanly falls back to
   pure-Python ``APP1``/EXIF stripping.
+- ``inspect_mp4_metadata`` parses ISO BMFF / QuickTime boxes (``ftyp``, ``moov``,
+  ``trak``, ``udta``, ``meta``, ``keys``, ``ilst``, ``mdat``) and reports GPS
+  atoms (``©xyz``, ``loci``, ISO 6709 keys), encoder/tool tags (``©too``,
+  ``©enc``, ``©swr``, ``Lavf``/``FFmpeg``/etc.), device make/model, and XMP
+  ``uuid`` boxes without touching ``mdat``.
+- ``strip_mp4_metadata`` losslessly scrubs ``udta`` / ``meta`` / XMP ``uuid``
+  boxes by overwriting them in-place with zero-filled ``free`` boxes of the
+  exact same byte length, preserving ``moov``/``mdat`` offsets (``stco``/``co64``)
+  and keeping the video/audio bitstream untouched without re-encoding.
 """
 from __future__ import annotations
 
@@ -584,11 +593,563 @@ def prepare_photo_bytes(
     )
 
 
+_XMP_UUID = bytes.fromhex("be7acfcb97a942e89c71999491e3afac")
+_MP4_GPS_ATOMS = frozenset({"©xyz", "loci"})
+_MP4_ENCODER_ATOMS = frozenset({"©too", "©enc", "©swr"})
+_MP4_MAKE_KEYS = frozenset({"©mak", "com.apple.quicktime.make"})
+_MP4_MODEL_KEYS = frozenset({"©mod", "com.apple.quicktime.model"})
+_MP4_SOFTWARE_KEYS = frozenset({
+    "©too",
+    "©enc",
+    "©swr",
+    "com.apple.quicktime.software",
+    "encoder",
+    "encoding_tool",
+    "writing_application",
+})
+_MP4_ENCODER_TOKENS: tuple[str, ...] = (
+    "lavf",
+    "lavc",
+    "libavformat",
+    "libavcodec",
+    "ffmpeg",
+    "ffprobe",
+    "handbrake",
+    "libx264",
+    "libx265",
+    "x264",
+    "x265",
+    "gpac",
+    "mp4box",
+    "bento4",
+    "gstreamer",
+    "vlc",
+    "obs",
+    "blender",
+    "premiere",
+    "davinci",
+    "capcut",
+)
+_MAX_MP4_DEPTH = 16
+
+
+def is_mp4(data: bytes | bytearray) -> bool:
+    """Return True if ``data`` begins with an MP4/MOV ISO BMFF header."""
+    buf = memoryview(data)
+    if len(buf) < 8:
+        return False
+    size = struct.unpack_from(">I", buf, 0)[0]
+    box_type = bytes(buf[4:8])
+    if box_type == b"ftyp":
+        return size in (0, 1) or size >= 8
+    return box_type == b"wide" and size == 8
+
+
+def _iter_mp4_boxes(
+    buf: bytes,
+    start: int,
+    end: int,
+) -> tuple[list[tuple[str, int, int, int, bool]], str | None]:
+    """Iterate direct child boxes inside ``buf[start:end]``.
+
+    Returns ``(boxes, error)`` where each tuple is
+    ``(box_type, box_start, box_end, payload_start, is_ext64)``.
+    """
+    boxes: list[tuple[str, int, int, int, bool]] = []
+    pos = start
+    while pos < end:
+        if pos + 8 > end:
+            return boxes, f"truncated MP4 box header at offset {pos}"
+        size32 = struct.unpack_from(">I", buf, pos)[0]
+        box_type = buf[pos + 4 : pos + 8].decode("latin-1")
+        is_ext64 = False
+        if size32 == 1:
+            if pos + 16 > end:
+                return boxes, f"truncated 64-bit size for box {box_type!r} at offset {pos}"
+            box_size = struct.unpack_from(">Q", buf, pos + 8)[0]
+            header_size = 16
+            is_ext64 = True
+            if box_size < 16:
+                return boxes, f"invalid 64-bit size {box_size} for box {box_type!r} at offset {pos}"
+            box_end = pos + box_size
+        elif size32 == 0:
+            header_size = 8
+            box_end = end
+        else:
+            header_size = 8
+            if size32 < 8:
+                return boxes, f"invalid size {size32} for box {box_type!r} at offset {pos}"
+            box_end = pos + size32
+        if box_end > end:
+            return boxes, f"box {box_type!r} extends past container boundary at offset {pos}"
+        boxes.append((box_type, pos, box_end, pos + header_size, is_ext64))
+        pos = box_end
+    return boxes, None
+
+
+def _is_xmp_uuid_box(buf: bytes, payload_start: int, box_end: int) -> bool:
+    return box_end - payload_start >= 16 and buf[payload_start : payload_start + 16] == _XMP_UUID
+
+
+def _resolve_meta_children_start(buf: bytes, payload_start: int, box_end: int) -> int:
+    """Return child offset for an ISO BMFF FullBox ``meta`` or headerless QT ``meta``."""
+    if box_end - payload_start >= 8:
+        boxes_full, err_full = _iter_mp4_boxes(buf, payload_start + 4, box_end)
+        if err_full is None and boxes_full:
+            return payload_start + 4
+        boxes_plain, err_plain = _iter_mp4_boxes(buf, payload_start, box_end)
+        if err_plain is None and boxes_plain:
+            return payload_start
+    return payload_start + 4 if box_end - payload_start >= 4 else box_end
+
+
+def _decode_mp4_text(raw: bytes, *, data_type: int | None = None) -> str:
+    if not raw:
+        return ""
+    if data_type == 2:
+        text = raw.decode("utf-16-be", errors="replace")
+    else:
+        text = raw.decode("utf-8", errors="replace")
+    return text.replace("\x00", "").strip()
+
+
+def _decode_udta_text_atom(payload: bytes) -> str:
+    if not payload:
+        return ""
+    # QuickTime udta text string: uint16 length + uint16 language + UTF-8/ASCII bytes.
+    if len(payload) >= 4:
+        str_len = struct.unpack_from(">H", payload, 0)[0]
+        if 0 < str_len <= len(payload) - 4:
+            return _decode_mp4_text(payload[4 : 4 + str_len])
+    return _decode_mp4_text(payload)
+
+
+def _decode_loci_box(payload: bytes) -> str:
+    # 3GPP loci FullBox: version/flags (4) + language (2) + null-terminated name + role (1) + coords...
+    if len(payload) < 7:
+        return _decode_mp4_text(payload)
+    body = payload[6:]
+    parts: list[str] = []
+    if b"\x00" in body:
+        name_raw, rest = body.split(b"\x00", 1)
+        name = _decode_mp4_text(name_raw)
+        if name:
+            parts.append(name)
+        if len(rest) >= 13:
+            lon, lat, alt = struct.unpack_from(">iii", rest, 1)
+            parts.append(f"{lat / 65536.0:.4f},{lon / 65536.0:.4f},{alt / 65536.0:.1f}")
+    return " ".join(parts) if parts else _decode_mp4_text(payload[4:])
+
+
+def _parse_mp4_keys(buf: bytes, payload_start: int, box_end: int) -> list[str]:
+    if box_end - payload_start < 8:
+        return []
+    entry_count = struct.unpack_from(">I", buf, payload_start + 4)[0]
+    keys: list[str] = []
+    pos = payload_start + 8
+    for _ in range(min(entry_count, 512)):
+        if pos + 8 > box_end:
+            break
+        key_size = struct.unpack_from(">I", buf, pos)[0]
+        if key_size < 8 or pos + key_size > box_end:
+            break
+        key_name = _decode_mp4_text(buf[pos + 8 : pos + key_size])
+        keys.append(key_name)
+        pos += key_size
+    return keys
+
+
+def _extract_ilst_item_value(buf: bytes, payload_start: int, box_end: int) -> str:
+    children, err = _iter_mp4_boxes(buf, payload_start, box_end)
+    if err is not None:
+        return ""
+    for ctype, _cstart, cend, cpay, _cext in children:
+        if ctype == "data" and cend - cpay >= 8:
+            data_type = struct.unpack_from(">I", buf, cpay)[0] & 0x00FFFFFF
+            return _decode_mp4_text(buf[cpay + 8 : cend], data_type=data_type)
+    return ""
+
+
+def _extract_freeform_item(buf: bytes, payload_start: int, box_end: int) -> tuple[str, str]:
+    children, err = _iter_mp4_boxes(buf, payload_start, box_end)
+    if err is not None:
+        return "", ""
+    mean = ""
+    name = ""
+    val = ""
+    for ctype, _cstart, cend, cpay, _cext in children:
+        if ctype == "mean" and cend - cpay >= 4:
+            mean = _decode_mp4_text(buf[cpay + 4 : cend])
+        elif ctype == "name" and cend - cpay >= 4:
+            name = _decode_mp4_text(buf[cpay + 4 : cend])
+        elif ctype == "data" and cend - cpay >= 8:
+            data_type = struct.unpack_from(">I", buf, cpay)[0] & 0x00FFFFFF
+            val = _decode_mp4_text(buf[cpay + 8 : cend], data_type=data_type)
+    key = f"{mean}:{name}" if mean and name else (name or mean or "----")
+    return key, val
+
+
+def _is_gps_key(key: str) -> bool:
+    low = key.lower()
+    return key in _MP4_GPS_ATOMS or "location" in low or "iso6709" in low or "gps" in low
+
+
+def _is_encoder_key(key: str) -> bool:
+    low = key.lower()
+    return (
+        key in _MP4_ENCODER_ATOMS
+        or "encoder" in low
+        or "encoding_tool" in low
+        or "writing_application" in low
+    )
+
+
+def _match_encoder_tokens(text: str) -> list[str]:
+    low = text.lower()
+    return [tok for tok in _MP4_ENCODER_TOKENS if tok in low]
+
+
+def _record_mp4_tag(result: dict[str, Any], key: str, value: str) -> None:
+    if not key or not value:
+        return
+    result["tags"].setdefault(key, value)
+    if _is_gps_key(key):
+        result["has_gps"] = True
+        result["gps_tags"].setdefault(key, value)
+    low = key.lower()
+    if _is_encoder_key(key):
+        result["has_encoder_tag"] = True
+    matched = _match_encoder_tokens(value)
+    if matched:
+        result["has_encoder_tag"] = True
+        for tok in matched:
+            if tok not in result["encoder_tags"]:
+                result["encoder_tags"].append(tok)
+    if result["software"] is None and (key in _MP4_SOFTWARE_KEYS or "software" in low or "encoder" in low):
+        result["software"] = value
+    if result["make"] is None and key in _MP4_MAKE_KEYS:
+        result["make"] = value
+    if result["model"] is None and key in _MP4_MODEL_KEYS:
+        result["model"] = value
+
+
+def _inspect_mp4_ilst(
+    buf: bytes,
+    payload_start: int,
+    box_end: int,
+    keys: list[str],
+    result: dict[str, Any],
+) -> None:
+    children, err = _iter_mp4_boxes(buf, payload_start, box_end)
+    if err is not None:
+        return
+    for ctype, _cstart, cend, cpay, _cext in children:
+        if ctype == "----":
+            key, val = _extract_freeform_item(buf, cpay, cend)
+            _record_mp4_tag(result, key, val)
+            continue
+        raw_type = ctype.encode("latin-1")
+        idx = struct.unpack(">I", raw_type)[0]
+        if 1 <= idx <= len(keys):
+            key = keys[idx - 1]
+        else:
+            key = ctype
+        val = _extract_ilst_item_value(buf, cpay, cend)
+        _record_mp4_tag(result, key, val)
+
+
+def _inspect_mp4_meta(
+    buf: bytes,
+    payload_start: int,
+    box_end: int,
+    result: dict[str, Any],
+) -> None:
+    child_start = _resolve_meta_children_start(buf, payload_start, box_end)
+    children, err = _iter_mp4_boxes(buf, child_start, box_end)
+    if err is not None:
+        return
+    keys: list[str] = []
+    for ctype, _cstart, cend, cpay, _cext in children:
+        if ctype == "keys":
+            keys = _parse_mp4_keys(buf, cpay, cend)
+        elif ctype == "ilst":
+            _inspect_mp4_ilst(buf, cpay, cend, keys, result)
+
+
+def _inspect_mp4_udta(
+    buf: bytes,
+    payload_start: int,
+    box_end: int,
+    path: str,
+    result: dict[str, Any],
+) -> None:
+    children, err = _iter_mp4_boxes(buf, payload_start, box_end)
+    if err is not None:
+        return
+    for ctype, cstart, cend, cpay, _cext in children:
+        if ctype == "meta":
+            result["has_meta"] = True
+            result["metadata_boxes"].append({
+                "type": "meta",
+                "path": f"{path}/meta",
+                "offset": cstart,
+                "size": cend - cstart,
+            })
+            _inspect_mp4_meta(buf, cpay, cend, result)
+        elif ctype == "loci":
+            result["has_gps"] = True
+            _record_mp4_tag(result, "loci", _decode_loci_box(buf[cpay:cend]))
+        elif ctype == "XMP_":
+            result["has_xmp"] = True
+            result["metadata_boxes"].append({
+                "type": "XMP_",
+                "path": f"{path}/XMP_",
+                "offset": cstart,
+                "size": cend - cstart,
+            })
+        elif ctype == "uuid" and _is_xmp_uuid_box(buf, cpay, cend):
+            result["has_xmp"] = True
+            result["metadata_boxes"].append({
+                "type": "uuid",
+                "path": f"{path}/uuid(xmp)",
+                "offset": cstart,
+                "size": cend - cstart,
+            })
+        elif ctype.startswith("©") or ctype in {"name", "auth", "titl", "dscp"}:
+            # Handle either nested `data` box or QuickTime text string.
+            val = _extract_ilst_item_value(buf, cpay, cend) or _decode_udta_text_atom(buf[cpay:cend])
+            _record_mp4_tag(result, ctype, val)
+
+
+def _walk_mp4_container(
+    buf: bytes,
+    start: int,
+    end: int,
+    prefix: str,
+    depth: int,
+    result: dict[str, Any],
+) -> None:
+    if depth > _MAX_MP4_DEPTH:
+        return
+    boxes, err = _iter_mp4_boxes(buf, start, end)
+    if err is not None:
+        if result["error"] is None:
+            result["error"] = err
+        return
+    for btype, bstart, bend, bpay, _bext in boxes:
+        path = f"{prefix}/{btype}" if prefix else btype
+        if btype == "moov":
+            result["has_moov"] = True
+            _walk_mp4_container(buf, bpay, bend, path, depth + 1, result)
+        elif btype == "trak":
+            _walk_mp4_container(buf, bpay, bend, path, depth + 1, result)
+        elif btype == "udta":
+            result["has_udta"] = True
+            result["metadata_boxes"].append({
+                "type": "udta",
+                "path": path,
+                "offset": bstart,
+                "size": bend - bstart,
+            })
+            _inspect_mp4_udta(buf, bpay, bend, path, result)
+        elif btype == "meta":
+            result["has_meta"] = True
+            result["metadata_boxes"].append({
+                "type": "meta",
+                "path": path,
+                "offset": bstart,
+                "size": bend - bstart,
+            })
+            _inspect_mp4_meta(buf, bpay, bend, result)
+        elif btype == "uuid" and _is_xmp_uuid_box(buf, bpay, bend):
+            result["has_xmp"] = True
+            result["metadata_boxes"].append({
+                "type": "uuid",
+                "path": f"{path}(xmp)",
+                "offset": bstart,
+                "size": bend - bstart,
+            })
+
+
+def inspect_mp4_metadata(data: bytes | bytearray) -> dict[str, Any]:
+    """Inspect MP4/MOV boxes, GPS atoms (``©xyz``/``loci``), and encoder tags.
+
+    Never copies or scans inside ``mdat`` payloads and requires no external
+    dependencies.
+    """
+    buf = bytes(data)
+    result: dict[str, Any] = {
+        "is_mp4": is_mp4(buf),
+        "valid": False,
+        "major_brand": None,
+        "compatible_brands": [],
+        "boxes": [],
+        "top_level_boxes": [],
+        "has_moov": False,
+        "has_udta": False,
+        "has_meta": False,
+        "has_xmp": False,
+        "has_gps": False,
+        "gps_tags": {},
+        "has_encoder_tag": False,
+        "encoder_tags": [],
+        "software": None,
+        "make": None,
+        "model": None,
+        "tags": {},
+        "metadata_boxes": [],
+        "error": None,
+    }
+    if not result["is_mp4"]:
+        result["error"] = "not an MP4/MOV stream"
+        return result
+
+    top_boxes, err = _iter_mp4_boxes(buf, 0, len(buf))
+    for btype, bstart, bend, bpay, _bext in top_boxes:
+        result["top_level_boxes"].append(btype)
+        result["boxes"].append({
+            "type": btype,
+            "offset": bstart,
+            "size": bend - bstart,
+            "header_size": bpay - bstart,
+        })
+        if btype == "ftyp" and bend - bpay >= 4:
+            result["major_brand"] = buf[bpay : bpay + 4].decode("latin-1")
+            if bend - bpay >= 8:
+                brands_raw = buf[bpay + 8 : bend]
+                result["compatible_brands"] = [
+                    brands_raw[i : i + 4].decode("latin-1")
+                    for i in range(0, len(brands_raw) - (len(brands_raw) % 4), 4)
+                ]
+
+    if err is not None:
+        result["error"] = err
+        return result
+
+    _walk_mp4_container(buf, 0, len(buf), "", 0, result)
+    result["valid"] = result["error"] is None
+    result["encoder_tags"].sort()
+    return result
+
+
+def _write_free_box(out: bytearray, start: int, end: int, *, prefer_ext64: bool = False) -> None:
+    length = end - start
+    if length < 8:
+        return
+    if (prefer_ext64 and length >= 16) or length > 0xFFFFFFFF:
+        out[start : start + 16] = struct.pack(">I4sQ", 1, b"free", length)
+        out[start + 16 : end] = b"\x00" * (length - 16)
+    else:
+        out[start : start + 8] = struct.pack(">I4s", length, b"free")
+        out[start + 8 : end] = b"\x00" * (length - 8)
+
+
+def _strip_mp4_container(
+    buf: bytes,
+    out: bytearray,
+    start: int,
+    end: int,
+    depth: int,
+    *,
+    strip_udta: bool,
+    strip_meta: bool,
+    strip_xmp: bool,
+) -> int:
+    if depth > _MAX_MP4_DEPTH:
+        return 0
+    boxes, err = _iter_mp4_boxes(buf, start, end)
+    if err is not None:
+        return 0
+    stripped = 0
+    for btype, bstart, bend, bpay, bext in boxes:
+        if btype in ("moov", "trak"):
+            stripped += _strip_mp4_container(
+                buf,
+                out,
+                bpay,
+                bend,
+                depth + 1,
+                strip_udta=strip_udta,
+                strip_meta=strip_meta,
+                strip_xmp=strip_xmp,
+            )
+        elif btype == "udta":
+            if strip_udta:
+                _write_free_box(out, bstart, bend, prefer_ext64=bext)
+                stripped += 1
+            else:
+                stripped += _strip_mp4_container(
+                    buf,
+                    out,
+                    bpay,
+                    bend,
+                    depth + 1,
+                    strip_udta=strip_udta,
+                    strip_meta=strip_meta,
+                    strip_xmp=strip_xmp,
+                )
+        elif btype == "meta":
+            if strip_meta:
+                _write_free_box(out, bstart, bend, prefer_ext64=bext)
+                stripped += 1
+        elif strip_xmp and (btype == "XMP_" or (btype == "uuid" and _is_xmp_uuid_box(buf, bpay, bend))):
+            _write_free_box(out, bstart, bend, prefer_ext64=bext)
+            stripped += 1
+    return stripped
+
+
+def strip_mp4_metadata(
+    data: bytes | bytearray,
+    *,
+    strip_udta: bool = True,
+    strip_meta: bool = True,
+    strip_xmp: bool = True,
+    strict: bool = False,
+) -> bytes:
+    """Losslessly scrub ``udta``, ``meta``, and XMP boxes from MP4/MOV bytes.
+
+    Each removed box is replaced in-place with a zero-filled ``free`` box of the
+    exact same byte length. This guarantees that ``moov``/``mdat`` offsets and
+    ``stco``/``co64`` chunk offset tables remain untouched and valid without
+    re-encoding the media stream.
+
+    Non-MP4 inputs and malformed box streams are returned unchanged unless
+    ``strict=True``, in which case ``InvalidRequest`` is raised.
+    """
+    buf = bytes(data)
+    if not is_mp4(buf):
+        if strict:
+            raise InvalidRequest("expected MP4/MOV bytes (missing ftyp header)")
+        return buf
+
+    _boxes, err = _iter_mp4_boxes(buf, 0, len(buf))
+    if err is not None:
+        if strict:
+            raise InvalidRequest(f"invalid MP4/MOV stream: {err}")
+        return buf
+
+    out = bytearray(buf)
+    stripped = _strip_mp4_container(
+        buf,
+        out,
+        0,
+        len(buf),
+        0,
+        strip_udta=strip_udta,
+        strip_meta=strip_meta,
+        strip_xmp=strip_xmp,
+    )
+    return bytes(out) if stripped > 0 else buf
+
+
 __all__ = [
     "align_jpeg_exif",
     "device_exif_identity",
     "inspect_jpeg_markers",
+    "inspect_mp4_metadata",
     "is_jpeg",
+    "is_mp4",
     "prepare_photo_bytes",
     "strip_jpeg_exif",
+    "strip_mp4_metadata",
 ]
