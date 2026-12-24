@@ -20,6 +20,7 @@ from ..api import (
     NoticeAPI,
     PassportAPI,
     SearchAPI,
+    ShopAPI,
     SocialAPI,
     UploadAPI,
     UserAPI,
@@ -93,6 +94,7 @@ class AndroidClient:
         self.video = VideoAPI(self.transport)
         self.upload = UploadAPI(self.transport)
         self.search = SearchAPI(self.transport)
+        self.shop = ShopAPI(self.transport)
         self.comment = CommentAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
         self.social = SocialAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
         self.oracle = oracle

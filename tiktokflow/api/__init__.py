@@ -33,6 +33,7 @@ from .registration import (
     register_email_account_48,
 )
 from .search import SearchAPI
+from .shop import AsyncShopAPI, ShopAPI
 from .social import SocialAPI
 from .upload import UploadAPI
 from .writes import WriteResult, sticky_write, sticky_write_async
@@ -50,6 +51,7 @@ __all__ = [
     "PostStatus",
     "VideoTransferError",
     "SearchAPI",
+    "ShopAPI",
     "CommentAPI",
     "SocialAPI",
     "MusicAPI",
@@ -64,6 +66,7 @@ __all__ = [
     "AsyncVideoAPI",
     "AsyncUploadAPI",
     "AsyncSearchAPI",
+    "AsyncShopAPI",
     "AsyncCommentAPI",
     "AsyncSocialAPI",
     "AsyncMusicAPI",
