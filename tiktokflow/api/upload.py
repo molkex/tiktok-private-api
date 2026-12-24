@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote, urlparse
 
 from ..core.media import validate_video_file
-from ..core.media_meta import prepare_photo_bytes
+from ..core.media_meta import prepare_photo_bytes, strip_mp4_metadata
 from ..errors import InvalidRequest, TikTokError
 from ..transport.base import MobileTransport
 
@@ -167,6 +167,7 @@ class UploadAPI:
         cover_ts_ms: int = 0,
         validate: bool = False,
         creation_source_overrides: dict[str, Any] | None = None,
+        strip_metadata: bool = False,
     ) -> dict[str, Any]:
         """Full flow: authkey -> VOD ApplyUploadInner -> POST bytes to TOS ->
         VOD CommitUploadInner -> POST /aweme/v1/create/aweme/.
@@ -179,7 +180,14 @@ class UploadAPI:
         Pass ``creation_source_overrides`` (keys: ``shoot_way``,
         ``content_source``, ``record_result``, ``extra_fields``) to apply
         explicit overrides via ``apply_creation_source_overrides(...)`` to the
-        ``create/aweme`` payload. ``None`` preserves existing defaults verbatim."""
+        ``create/aweme`` payload. ``None`` preserves existing defaults verbatim.
+
+        Pass ``strip_metadata=True`` to losslessly scrub ``udta``, ``meta``,
+        GPS, encoder, and XMP boxes via ``strip_mp4_metadata`` before upload
+        (replacing them in-place with zero-filled ``free`` boxes so
+        ``stco``/``co64`` offsets and ``mdat`` stay untouched; non-MP4 or
+        malformed streams pass through unchanged). ``False`` (default) uploads
+        file bytes unchanged."""
         if not os.path.isfile(path):
             raise InvalidRequest(f"no such file: {path}")
         if validate:
@@ -194,6 +202,8 @@ class UploadAPI:
 
         with open(path, "rb") as f:
             data = f.read()
+        if strip_metadata:
+            data = strip_mp4_metadata(data)
 
         vid, meta = self._vod_upload_file(
             data, auth2, service=VOD_SERVICE_VOD, file_type="video",

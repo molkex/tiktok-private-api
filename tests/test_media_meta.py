@@ -759,5 +759,148 @@ class TestMP4MediaMeta(unittest.TestCase):
             strip_mp4_metadata(bad, strict=True)
 
 
+class TestUploadVideoStripMetadataIntegration(unittest.IsolatedAsyncioTestCase):
+    def _build_dirty_mp4(self) -> tuple[bytes, int, bytes]:
+        xmp_uuid = _mp4_box("uuid", _XMP_UUID + b"<x:xmpmeta>Lavf</x:xmpmeta>")
+        meta = _mp4_box(
+            "meta",
+            b"\x00\x00\x00\x00" + _mp4_box("ilst", _mp4_box("©enc", _mp4_data_box("FFmpeg 6.1"))),
+        )
+        udta_children = (
+            _mp4_qt_text("©xyz", "+48.8566+002.3522/")
+            + _mp4_qt_text("©too", "Lavf60.16.100")
+            + meta
+        )
+        video_bytes = b"\x00\x00\x00\x01H264_PAYLOAD_Lavf_+48.8566"
+        mp4, mdat_off = _make_synthetic_mp4(
+            udta_children=udta_children,
+            top_extra=xmp_uuid,
+            mdat_payload=video_bytes,
+        )
+        return mp4, mdat_off, video_bytes
+
+    def test_sync_and_async_upload_video_signature_parity(self) -> None:
+        self.assertEqual(
+            inspect.signature(UploadAPI.upload_video),
+            inspect.signature(AsyncUploadAPI.upload_video),
+        )
+        sig = inspect.signature(UploadAPI.upload_video)
+        self.assertIs(sig.parameters["strip_metadata"].default, False)
+
+    def test_sync_upload_video_strip_metadata_flag(self) -> None:
+        mp4, mdat_off, video_bytes = self._build_dirty_mp4()
+        non_mp4 = b"NOT_AN_MP4_STREAM_PAYLOAD"
+        captured_bytes: list[bytes] = []
+
+        class _Transport:
+            def __init__(self) -> None:
+                self.device = IOSDevice(region="US", device_type="iPhone15,2")
+                self.base_url = "https://api16-normal-c-useast2a.tiktokv.com"
+
+            def get(self, path: str, **kw):
+                return {"video_config": {"authorization2": {"space_name": "vod-sp"}}}
+
+            def post(self, path: str, **kw):
+                return {"status_code": 0}
+
+        api = UploadAPI(_Transport())
+
+        def _fake_vod(data: bytes, *args, **kwargs):
+            captured_bytes.append(data)
+            return "vid-1", {"Width": 1080, "Height": 1920}
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "clip.mp4"
+            p.write_bytes(mp4)
+            other = Path(td) / "raw.bin"
+            other.write_bytes(non_mp4)
+            with patch.object(api, "_vod_upload_file", side_effect=_fake_vod):
+                api.upload_video(str(p), title="orig")
+                api.upload_video(str(p), title="clean", strip_metadata=True)
+                api.upload_video(str(other), title="non_mp4", strip_metadata=True)
+
+        self.assertEqual(len(captured_bytes), 3)
+        self.assertEqual(captured_bytes[0], mp4)  # 100% unchanged when strip_metadata=False
+
+        cleaned = captured_bytes[1]
+        self.assertEqual(len(cleaned), len(mp4))
+        self.assertEqual(cleaned[mdat_off : mdat_off + len(video_bytes)], video_bytes)
+        stco_pos = cleaned.index(b"stco")
+        self.assertEqual(struct.unpack_from(">I", cleaned, stco_pos + 12)[0], mdat_off)
+        self.assertNotIn(b"Lavf60.16.100", cleaned[:mdat_off])
+        self.assertNotIn(b"FFmpeg", cleaned[:mdat_off])
+        self.assertNotIn(b"x:xmpmeta", cleaned[:mdat_off])
+
+        info = inspect_mp4_metadata(cleaned)
+        self.assertTrue(info["valid"])
+        self.assertFalse(info["has_udta"])
+        self.assertFalse(info["has_meta"])
+        self.assertFalse(info["has_gps"])
+        self.assertFalse(info["has_encoder_tag"])
+        self.assertFalse(info["has_xmp"])
+
+        # Non-MP4 bytes pass through unchanged even when strip_metadata=True
+        self.assertEqual(captured_bytes[2], non_mp4)
+
+    async def test_async_upload_video_strip_metadata_flag(self) -> None:
+        mp4, mdat_off, video_bytes = self._build_dirty_mp4()
+        non_mp4 = b"NOT_AN_MP4_ASYNC_PAYLOAD"
+        captured_bytes: list[bytes] = []
+
+        class _Transport:
+            def __init__(self) -> None:
+                self.device = SimpleNamespace(
+                    device_id="12345",
+                    device_platform="android",
+                    device_brand="samsung",
+                    device_type="SM-S918B",
+                )
+                self.base_url = "https://api16-normal-c-useast2a.tiktokv.com"
+
+            async def get(self, path: str, **kw):
+                return {"video_config": {"authorization2": {"space_name": "vod-sp"}}}
+
+            async def post(self, path: str, **kw):
+                return {"status_code": 0}
+
+        api = AsyncUploadAPI(_Transport())
+
+        async def _fake_vod(data: bytes, *args, **kwargs):
+            captured_bytes.append(data)
+            return "vid-1", {"Width": 1080, "Height": 1920}
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "clip.mp4"
+            p.write_bytes(mp4)
+            other = Path(td) / "raw.bin"
+            other.write_bytes(non_mp4)
+            with patch.object(api, "_vod_upload_file", new=AsyncMock(side_effect=_fake_vod)):
+                await api.upload_video(str(p), title="orig")
+                await api.upload_video(str(p), title="clean", strip_metadata=True)
+                await api.upload_video(str(other), title="non_mp4", strip_metadata=True)
+
+        self.assertEqual(len(captured_bytes), 3)
+        self.assertEqual(captured_bytes[0], mp4)
+
+        cleaned = captured_bytes[1]
+        self.assertEqual(len(cleaned), len(mp4))
+        self.assertEqual(cleaned[mdat_off : mdat_off + len(video_bytes)], video_bytes)
+        stco_pos = cleaned.index(b"stco")
+        self.assertEqual(struct.unpack_from(">I", cleaned, stco_pos + 12)[0], mdat_off)
+        self.assertNotIn(b"Lavf60.16.100", cleaned[:mdat_off])
+        self.assertNotIn(b"FFmpeg", cleaned[:mdat_off])
+        self.assertNotIn(b"x:xmpmeta", cleaned[:mdat_off])
+
+        info = inspect_mp4_metadata(cleaned)
+        self.assertTrue(info["valid"])
+        self.assertFalse(info["has_udta"])
+        self.assertFalse(info["has_meta"])
+        self.assertFalse(info["has_gps"])
+        self.assertFalse(info["has_encoder_tag"])
+        self.assertFalse(info["has_xmp"])
+
+        self.assertEqual(captured_bytes[2], non_mp4)
+
+
 if __name__ == "__main__":
     unittest.main()

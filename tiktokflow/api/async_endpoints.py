@@ -27,7 +27,7 @@ from ..core.media import (
     parse_webvtt,
     validate_video_file,
 )
-from ..core.media_meta import prepare_photo_bytes
+from ..core.media_meta import prepare_photo_bytes, strip_mp4_metadata
 from ..errors import AuthError, InvalidRequest, ServerError, TikTokError
 from ..transport.async_base import AsyncMobileTransport
 from ..transport.base import _parse_aweme_envelope
@@ -886,8 +886,16 @@ class AsyncUploadAPI:
         cover_ts_ms: int = 0,
         validate: bool = False,
         creation_source_overrides: dict[str, Any] | None = None,
+        strip_metadata: bool = False,
     ) -> dict[str, Any]:
-        """Full async flow: authkey -> VOD ApplyUploadInner -> POST bytes -> CommitUploadInner -> create/aweme."""
+        """Full async flow: authkey -> VOD ApplyUploadInner -> POST bytes -> CommitUploadInner -> create/aweme.
+
+        Pass ``strip_metadata=True`` to losslessly scrub ``udta``, ``meta``,
+        GPS, encoder, and XMP boxes via ``strip_mp4_metadata`` before upload
+        (replacing them in-place with zero-filled ``free`` boxes so
+        ``stco``/``co64`` offsets and ``mdat`` stay untouched; non-MP4 or
+        malformed streams pass through unchanged). ``False`` (default) uploads
+        file bytes unchanged."""
         if not await asyncio.to_thread(os.path.isfile, path):
             raise InvalidRequest(f"no such file: {path}")
         if validate:
@@ -901,6 +909,8 @@ class AsyncUploadAPI:
             raise InvalidRequest(f"upload/authkey response missing video_config.authorization2: {creds}")
 
         data = await asyncio.to_thread(_read_file_bytes, path)
+        if strip_metadata:
+            data = await asyncio.to_thread(strip_mp4_metadata, data)
         vid, meta = await self._vod_upload_file(
             data, auth2, service=VOD_SERVICE_VOD, file_type="video",
             host=host, refresh_auth=self._authkey,
