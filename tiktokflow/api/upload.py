@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote, urlparse
 
 from ..core.media import validate_video_file
+from ..core.media_meta import prepare_photo_bytes
 from ..errors import InvalidRequest, TikTokError
 from ..transport.base import MobileTransport
 
@@ -225,6 +226,8 @@ class UploadAPI:
         disable_comment: bool = False,
         max_workers: int = 4,
         creation_source_overrides: dict[str, Any] | None = None,
+        align_exif: bool = False,
+        strip_gps: bool = True,
     ) -> dict[str, Any]:
         """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes ->
         ImageX CommitImageUpload per image, then POST /aweme/v1/create/aweme/.
@@ -235,7 +238,13 @@ class UploadAPI:
         Pass ``creation_source_overrides`` (keys: ``shoot_way``,
         ``content_source``, ``record_result``, ``extra_fields``) to apply
         explicit overrides via ``apply_creation_source_overrides(...)`` to the
-        ``create/aweme`` payload. ``None`` preserves existing defaults verbatim."""
+        ``create/aweme`` payload. ``None`` preserves existing defaults verbatim.
+
+        Pass ``align_exif=True`` to sanitize JPEG metadata before upload via
+        ``prepare_photo_bytes`` (strips ``APP1``/EXIF & GPS when
+        ``strip_gps=True``, and writes ``Make``/``Model``/``DateTimeOriginal``
+        from ``device`` when optional ``Pillow`` is installed). ``False``
+        (default) uploads file bytes unchanged."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
         for p in paths:
@@ -252,6 +261,13 @@ class UploadAPI:
         def _upload_one(p: str) -> dict[str, Any]:
             with open(p, "rb") as f:
                 data = f.read()
+            if align_exif:
+                data = prepare_photo_bytes(
+                    data,
+                    device=self._t.device,
+                    align_exif=True,
+                    strip_gps=strip_gps,
+                )
             ref, meta = self._vod_upload_file(
                 data, auth2, service=VOD_SERVICE_IMAGEX, file_type="image",
                 apply_action="ApplyImageUpload", commit_action="CommitImageUpload",

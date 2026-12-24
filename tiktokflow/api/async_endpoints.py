@@ -31,6 +31,7 @@ from ..core.media import (
 from ..errors import AuthError, InvalidRequest, ServerError, TikTokError
 from ..transport.async_base import AsyncMobileTransport
 from ..transport.base import _parse_aweme_envelope
+from ..core.media_meta import prepare_photo_bytes
 from .upload import (
     CREATE_AWEME,
     DEFAULT_PHOTO_CONTENT_SOURCE,
@@ -927,6 +928,8 @@ class AsyncUploadAPI:
         disable_comment: bool = False,
         max_workers: int = 4,
         creation_source_overrides: dict[str, Any] | None = None,
+        align_exif: bool = False,
+        strip_gps: bool = True,
     ) -> dict[str, Any]:
         """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes -> CommitImageUpload -> create/aweme."""
         if not paths:
@@ -948,6 +951,13 @@ class AsyncUploadAPI:
         async def _upload_one(p: str) -> dict[str, Any]:
             async with sem:
                 data = await asyncio.to_thread(_read_file_bytes, p)
+                if align_exif:
+                    data = prepare_photo_bytes(
+                        data,
+                        device=self._t.device,
+                        align_exif=True,
+                        strip_gps=strip_gps,
+                    )
                 ref, meta = await self._vod_upload_file(
                     data, auth2, service=VOD_SERVICE_IMAGEX, file_type="image",
                     apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
