@@ -124,6 +124,65 @@ GAPS (honest, not stubbed silently):
     is unverified; solve()/verify() below best-effort attach transport
     signing headers if available, but do not depend on them being required.
 
+Live iOS 48.0.0 capture update (H5 SDK 2.35.11 / bdturing 2.4.4, Spark WebView):
+  * What IS confirmed from live capture:
+    - GET  https://rc-verification-sg.tiktokv.com/captcha/get?<query>
+      Returns {"edata":"<base64>","data":{"verify_id":"Verify_<uuid>"}}.
+      Decrypted `edata` contains {code: 200, data: {challenges: [{id,
+      challenge_code: 99999, mode: "slide", question: {url1, url2,
+      backup_url1, backup_url2, tip_y, object1, object2, objects}}],
+      verify_id, version: 2, expire_time, start_time, cyfreso}}.
+    - POST https://rc-verification-sg.tiktokv.com/captcha/verify?<query>
+      Content-Type: application/json; encoding=utf-8
+      Wire body: {"edata": "<base64>"} (no x-argus/x-gorgon/x-ladon on BDT
+      host; header x-vc-bdturing-sdk-version: 2.4.4, x-tt-request-tag: n=0).
+    - Inner verify plaintext before `edata` encryption:
+      {
+        "modified_img_width": 288,
+        "id": "<challenge_id>",
+        "mode": "slide",
+        "reply": [{"x": <css_px>, "y": 0, "relative_time": <ms>}, ...],
+        "models": {},
+        "log_params": {},
+        "reply2": [],
+        "models2": {},
+        "drag_width": 288,
+        "version": 2,
+        "verify_id": "Verify_<uuid>",
+        "verify_requests": [
+          {
+            "id": "<challenge_id>",
+            "modified_img_width": 288,
+            "drag_width": 288,
+            "mode": "slide",
+            "reply": [...],
+            "models": {},
+            "reply2": [],
+            "models2": {},
+            "events": "{\"userMode\":0}"
+          }
+        ],
+        "events": "{\"userMode\":0}"
+      }
+      No `secode` and no `scaling` field exist in 48.0.0.
+    - Coordinate scaling: live images are 552x344 (piece 110x110), while
+      H5 renders at CSS width 288 (`modified_img_width` = `drag_width` = 288).
+      Solver offsets in native image pixels must be scaled by
+      `scale = drag_width / bg_width` (e.g. round(237 * 288 / 552) == 124).
+    - Verify response wire: {"edata": "<base64>"}, decrypting to:
+      * Success: {"code": 200, "data": null, "msg_code": "200",
+        "msg_sub_code": "success", "message": "..."} — server-side pass
+        keyed by verify_id; NO ticket / verify_ticket in body or headers.
+      * Failure: {"code": 500, "data": {"msg": "VerifyFailedErr"},
+        "msg_code": "500", "msg_sub_code": "verify_err", "message": "..."}.
+  * What STILL needs JS/H5 extraction (not yet in pure Python):
+    - Both request encryption and response decryption of `edata` are
+      executed by H5 JS VM module `56142` (`ht.v` bytecode IDs 49 encrypt /
+      50 decrypt). Raw base64-decoded bytes start with header byte 0x01 and
+      are high-entropy, but the exact cipher / key derivation / bytecode is
+      not yet extracted into Python. Pass `edata_encoder` / `edata_decoder`
+      callables (or pre-encrypted `edata`) when driving 48.x wire calls.
+
 Reuses the transport's existing signing (all requests go through
 `MobileTransport`, which signs everything via the remote signer) — no
 signature scheme is reimplemented here. Needs numpy + Pillow for the slide
@@ -133,11 +192,31 @@ captcha wall without a device.
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
 import random
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
+
+EdataEncoder = Callable[[dict[str, Any]], str]
+EdataDecoder = Callable[[str], dict[str, Any]]
+
+# 48.x live-captured slide dimensions & defaults (iOS 48.0.0 / H5 SDK 2.35.11).
+NATIVE_SLIDE_IMG_WIDTH = 552
+H5_SLIDE_CSS_WIDTH = 288
+H5_SLIDE_TRACK_BOUND = 224  # trackWidth(288) - buttonWidth(64)
+DEFAULT_48_CHALLENGE_CODE = 99999
+DEFAULT_48_H5_SDK_VERSION = "2.35.11"
+DEFAULT_48_BDTURING_SDK_VERSION = "2.4.4"
+DEFAULT_48_EVENTS = '{"userMode":0}'
+DEFAULT_48_BROWSER_UA = (
+    "5.0 (iPhone; CPU iPhone OS 15_8_8 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Mobile/15E148 musical_ly_48.0.0 JsSdk/2.0 "
+    "NetType/MOBILE Channel/App Store AppVersion/48.0.0 AppName/musical_ly "
+    "WKWebView/1 musical_ly/48.0.0"
+)
 
 # Response codes that trigger a blocking image captcha (DmtSec.needVerifyImage).
 IMAGE_CAPTCHA_CODES = {3058, 3059, 1104, 1105, 1107, 1108}
@@ -261,14 +340,100 @@ def _verify_host(region: str = "") -> str:
     return VERIFY_HOSTS["default"]
 
 
+def _backup_verify_host(host: str) -> str:
+    if host.startswith("rc-verification-"):
+        return host.replace("rc-verification-", "verify-", 1)
+    return host
+
+
+def _safe_int(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
 def _captcha_query_params(device: Any, *, challenge_code: int | None,
-                           detail: str, subtype: str = "") -> dict[str, str]:
+                           detail: str, subtype: str = "",
+                           mode: str = "", verify_id: str = "",
+                           use_48: bool = False) -> dict[str, str]:
     """Build the shared query params for captcha/get + captcha/verify.
-    Field names/order per xtekky/TikTok-Captcha-Solver solver.py+updated.py,
-    cross-checked with justscrapeme/tiktok-captcha-solver."""
+
+    Legacy mode (`use_48=False`) preserves the 2024 public field shape.
+    48.x mode (`use_48=True`) matches the live iOS 48.0.0 / H5 SDK 2.35.11
+    Spark WebView capture (`mobile_container=spark`, `h5_sdk_use_type=goofy`,
+    `challenge_code=99999`, `verify_id`, etc.)."""
     region = (getattr(device, "region", "") or "US").lower()
     host = _verify_host(region)
     is_ios = str(getattr(device, "device_platform", "") or "").lower() in ("iphone", "ios")
+    if use_48:
+        lang = getattr(device, "language", "en") or "en"
+        app_version = getattr(device, "app_version", "48.0.0") or "48.0.0"
+        channel = getattr(device, "channel", "App Store" if is_ios else "googleplay")
+        did = getattr(device, "device_id", "")
+        sdk_ver = (
+            getattr(device, "bdturing_sdk_version", DEFAULT_48_BDTURING_SDK_VERSION)
+            or DEFAULT_48_BDTURING_SDK_VERSION
+        )
+        eff_code = DEFAULT_48_CHALLENGE_CODE if challenge_code is None else challenge_code
+        eff_mode = mode or ("slide" if subtype else "unset")
+        params: dict[str, str] = {
+            "aid": str(getattr(device, "aid", "1233") or "1233"),
+            "app_name": getattr(device, "app_name", "musical_ly") or "musical_ly",
+            "app_version": app_version,
+            "appkey": "",
+            "back_up_host": f"https://{_backup_verify_host(host)}/",
+            "browser_language": lang,
+            "browser_name": "Mozilla",
+            "browser_platform": "iPhone" if is_ios else "Linux",
+            "browser_version": getattr(device, "browser_version", "") or DEFAULT_48_BROWSER_UA,
+            "bundle": "index.html",
+            "ch": channel,
+            "challenge_code": str(eff_code),
+            "channel": channel,
+            "cookie_enabled": "1",
+            "device_brand": getattr(device, "device_brand", "iPhone" if is_ios else ""),
+            "device_id": did,
+            "device_model": getattr(device, "device_type", ""),
+            "did": did,
+            "enable_image": "1",
+            "h5_sdk_use_type": "goofy",
+            "h5_sdk_version": DEFAULT_48_H5_SDK_VERSION,
+            "iid": getattr(device, "install_id", ""),
+            "imagex_domain": "",
+            "lang": lang,
+            "locale": getattr(device, "locale", lang) or lang,
+            "mobile_container": "spark",
+            "mode": eff_mode,
+            "orientation": "2",
+            "os_name": "iOS" if is_ios else "Android",
+            "os_type": "1" if is_ios else "0",
+            "os_version": getattr(device, "os_version", ""),
+            "platform": "app",
+            "region": region,
+            "resolution": getattr(device, "resolution_qs", getattr(device, "resolution", "")),
+            "screen_height": str(getattr(device, "screen_height", "736") or "736"),
+            "screen_width": str(getattr(device, "screen_width", "414") or "414"),
+            "sdk_version": sdk_ver,
+            "store_region": getattr(device, "store_region", "") or region,
+            "subtype": subtype,
+            "tmp": str(int(time.time() * 1000)),
+            "triggered_region": region,
+            "ui_source_mobile": getattr(device, "ui_source_mobile", ""),
+            "use_jsb_request": "1",
+            "use_native_report": "1",
+            "vc": app_version,
+            "verify_host": f"https://{host}/",
+            "webdriver": "false",
+        }
+        if verify_id:
+            params["verify_id"] = verify_id
+        if detail:
+            params["detail"] = detail
+        return params
+
     idc_name = "useastred" if region in _EU_VERIFY_REGIONS else "useast2a"
     server_sdk_env = json.dumps(
         {"idc": idc_name, "region": "I18N", "server_type": "passport"},
@@ -319,8 +484,31 @@ def _captcha_query_params(device: Any, *, challenge_code: int | None,
     }
 
 
-def _captcha_headers(device: Any, host: str) -> dict[str, str]:
+def _captcha_headers(device: Any, host: str, *,
+                     use_48: bool = False, method: str = "GET") -> dict[str, str]:
     is_ios = str(getattr(device, "device_platform", "") or "").lower() in ("iphone", "ios")
+    if use_48:
+        sdk_ver = (
+            getattr(device, "bdturing_sdk_version", DEFAULT_48_BDTURING_SDK_VERSION)
+            or DEFAULT_48_BDTURING_SDK_VERSION
+        )
+        headers = {
+            "accept": "application/json",
+            "accept-encoding": "gzip",
+            "connection": "keep-alive",
+            "host": host,
+            "sdk-version": "2",
+            "tt-request-time": str(int(time.time() * 1000)),
+            "user-agent": getattr(device, "user_agent", "") or "",
+            "x-tt-pba-encode": "0020",
+            "x-tt-request-tag": "n=0",
+            "x-ttnet-request-api-type": "request_api_type_binary",
+            "x-vc-bdturing-sdk-version": sdk_ver,
+        }
+        if method.upper() == "POST":
+            headers["content-type"] = "application/json; encoding=utf-8"
+        return headers
+
     return {
         "accept-encoding": "gzip",
         "x-tt-request-tag": "n=1;t=0",
@@ -333,43 +521,196 @@ def _captcha_headers(device: Any, host: str) -> dict[str, str]:
     }
 
 
+def encode_edata_payload(
+    payload: dict[str, Any],
+    *,
+    edata_encoder: EdataEncoder | None = None,
+    edata: str | None = None,
+) -> dict[str, str]:
+    """Wrap a 48.x verify plaintext dict into the wire ``{"edata": "<base64>"}``.
+
+    If ``edata`` is passed directly it is validated and wrapped; otherwise
+    ``edata_encoder(payload)`` is invoked. When neither is supplied, raises
+    ``NotImplementedError`` because the H5 VM module ``56142`` bytecode ID
+    ``49`` (``ht.v(49, ...)``) has not yet been extracted from the Spark H5
+    bundle into pure Python.
+    """
+    if edata is not None:
+        if not isinstance(edata, str) or not edata.strip():
+            raise ValueError("edata must be a non-empty base64 string")
+        return {"edata": edata.strip()}
+    if edata_encoder is None:
+        raise NotImplementedError(
+            "48.x bdturing wire encryption (`edata`) uses H5 JS VM module 56142 "
+            "bytecode ID 49 (`ht.v(49, ...)`), which is not yet extracted into "
+            "pure Python; pass `edata_encoder` or pre-encrypted `edata`."
+        )
+    encoded = edata_encoder(payload)
+    if not isinstance(encoded, str) or not encoded.strip():
+        raise ValueError("edata_encoder must return a non-empty base64 string")
+    return {"edata": encoded.strip()}
+
+
+def decode_edata_response(
+    response_json: dict[str, Any],
+    *,
+    edata_decoder: EdataDecoder | None = None,
+) -> dict[str, Any]:
+    """Unwrap a 48.x ``{"edata": "<base64>", ...}`` wire response.
+
+    If ``response_json`` has no ``"edata"`` field (already plaintext or legacy
+    shape), it is returned unchanged. Otherwise ``edata_decoder(edata)`` is
+    called and outer ``data.verify_id`` (if present on GET responses) is
+    preserved when absent from the decrypted ``data`` dict.
+    """
+    if not isinstance(response_json, dict):
+        raise TypeError("response_json must be a dict")
+    raw_edata = response_json.get("edata")
+    if not raw_edata:
+        return response_json
+    if not isinstance(raw_edata, str):
+        raise ValueError("response_json['edata'] must be a base64 string")
+    if edata_decoder is None:
+        raise NotImplementedError(
+            "48.x bdturing wire decryption (`edata`) uses H5 JS VM module 56142 "
+            "bytecode ID 50 (`ht.v(50, ...)`), which is not yet extracted into "
+            "pure Python; pass `edata_decoder`."
+        )
+    decoded = edata_decoder(raw_edata)
+    if not isinstance(decoded, dict):
+        raise ValueError("edata_decoder must return a dict")
+
+    outer_data = response_json.get("data")
+    outer_verify_id = (
+        outer_data.get("verify_id") if isinstance(outer_data, dict) else ""
+    )
+    if outer_verify_id and isinstance(decoded.get("data"), dict) and not decoded["data"].get("verify_id"):
+        merged = dict(decoded)
+        merged["data"] = {**decoded["data"], "verify_id": outer_verify_id}
+        return merged
+    return decoded
+
+
+def extract_verify_id(response_json: dict[str, Any]) -> str:
+    """Extract ``Verify_<uuid>`` from an outer or decrypted 48.x response."""
+    if not isinstance(response_json, dict):
+        return ""
+    if response_json.get("verify_id"):
+        return str(response_json["verify_id"])
+    data = response_json.get("data")
+    if isinstance(data, dict) and data.get("verify_id"):
+        return str(data["verify_id"])
+    return ""
+
+
+def parse_challenge_response(
+    challenge_response: dict[str, Any],
+    *,
+    edata_decoder: EdataDecoder | None = None,
+) -> dict[str, Any]:
+    """Normalize a 48.x or legacy ``GET /captcha/get`` response.
+
+    Supports both 48.x (`{"edata": ..., "data": {"verify_id": ...}}` with
+    ``data.challenges[0]`` and optional base64 WebP ``question.objects``) and
+    legacy (``data.id`` / ``data.question``) shapes.
+    """
+    decoded = decode_edata_response(challenge_response, edata_decoder=edata_decoder)
+    verify_id = extract_verify_id(decoded) or extract_verify_id(challenge_response)
+    data = decoded.get("data")
+    data_dict = data if isinstance(data, dict) else {}
+
+    challenges = data_dict.get("challenges")
+    if isinstance(challenges, list) and challenges and isinstance(challenges[0], dict):
+        challenge = challenges[0]
+    else:
+        challenge = data_dict
+
+    question = challenge.get("question")
+    question_dict = question if isinstance(question, dict) else {}
+
+    bg_bytes: bytes | None = None
+    piece_bytes: bytes | None = None
+    objects = question_dict.get("objects")
+    if isinstance(objects, dict):
+        obj1 = question_dict.get("object1", "")
+        obj2 = question_dict.get("object2", "")
+        if obj1 and isinstance(objects.get(obj1), str):
+            try:
+                bg_bytes = base64.b64decode(objects[obj1])
+            except Exception:
+                bg_bytes = None
+        if obj2 and isinstance(objects.get(obj2), str):
+            try:
+                piece_bytes = base64.b64decode(objects[obj2])
+            except Exception:
+                piece_bytes = None
+
+    return {
+        "verify_id": verify_id,
+        "captcha_id": str(challenge.get("id", "")),
+        "mode": str(challenge.get("mode") or question_dict.get("mode") or data_dict.get("subtype") or "slide"),
+        "challenge_code": challenge.get("challenge_code"),
+        "question": question_dict,
+        "tip_y": _safe_int(question_dict.get("tip_y")) or 0,
+        "expire_time": data_dict.get("expire_time"),
+        "start_time": data_dict.get("start_time"),
+        "version": data_dict.get("version"),
+        "bg_bytes": bg_bytes,
+        "piece_bytes": piece_bytes,
+        "raw": decoded,
+    }
+
+
 def fetch_challenge(transport: Any, *, challenge_code: int | None,
-                     detail: str, subtype: str = "") -> dict:
+                     detail: str, subtype: str = "",
+                     use_48: bool = False,
+                     edata_decoder: EdataDecoder | None = None) -> dict:
     """GET captcha/get. `detail` is the risk blob from the triggering
     response (decision_conf, or the /passport/ error's verify blob).
 
-    Best-effort: also asks the transport for extra signing headers via
-    _sign_and_guard (per task instructions — reuse existing signing,
-    don't reimplement), even though no source we found shows Gorgon/Argus
-    on this host. Failures to sign are swallowed since this is additive."""
+    In legacy mode (`use_48=False`), best-effort asks the transport for
+    signing headers via `_sign_and_guard`. In 48.x mode (`use_48=True`),
+    no Argus/Gorgon signing is sent on the BDT host, and if `edata_decoder`
+    is supplied, the `edata` response envelope is decrypted automatically."""
     device = transport.device
     region = (getattr(device, "region", "") or "US").lower()
     host = _verify_host(region)
-    params = _captcha_query_params(device, challenge_code=challenge_code,
-                                    detail=detail, subtype=subtype)
-    headers = _captcha_headers(device, host)
+    params = _captcha_query_params(
+        device,
+        challenge_code=challenge_code,
+        detail=detail,
+        subtype=subtype,
+        mode="unset" if use_48 else "",
+        use_48=use_48,
+    )
+    headers = _captcha_headers(device, host, use_48=use_48, method="GET")
 
     from urllib.parse import urlencode
     qs = urlencode(params)
     url = f"https://{host}/captcha/get?{qs}"
 
-    try:
-        sign_hdrs, _ts = transport._sign_and_guard(
-            query_string=qs, body=None, path="/captcha/get", method="GET",
-            use_full_sign=False,
-        )
-        headers.update(sign_hdrs)
-    except Exception:
-        pass  # not confirmed required on this host; proceed unsigned
+    if not use_48:
+        try:
+            sign_hdrs, _ts = transport._sign_and_guard(
+                query_string=qs, body=None, path="/captcha/get", method="GET",
+                use_full_sign=False,
+            )
+            headers.update(sign_hdrs)
+        except Exception:
+            pass  # not confirmed required on this host; proceed unsigned
 
     client = transport._get_client(None) if hasattr(transport, "_get_client") else None
     if client is not None:
         resp = client.request("GET", url, headers=headers)
-        return resp.json()
+        wire_json = resp.json()
+    else:
+        import httpx
+        resp = httpx.get(url, headers=headers, timeout=30.0)
+        wire_json = resp.json()
 
-    import httpx
-    resp = httpx.get(url, headers=headers, timeout=30.0)
-    return resp.json()
+    if use_48 and edata_decoder is not None and isinstance(wire_json, dict) and wire_json.get("edata"):
+        return decode_edata_response(wire_json, edata_decoder=edata_decoder)
+    return wire_json
 
 
 # ---------------------------------------------------------------------
@@ -460,8 +801,66 @@ def _solve_slide_numpy(bg_bytes: bytes, piece_bytes: bytes) -> int:
 
 
 # ---------------------------------------------------------------------
-# Human-like drag trajectory
+# Coordinate scaling & human-like drag trajectory
 # ---------------------------------------------------------------------
+
+def _image_width(img_bytes: bytes, *, default: int = NATIVE_SLIDE_IMG_WIDTH) -> int:
+    """Inspect encoded image width via Pillow, falling back to `default`."""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(img_bytes)) as img:
+            width = int(img.size[0])
+            return width if width > 0 else default
+    except Exception:
+        return default
+
+
+def scale_slide_offset(
+    offset: int | float,
+    *,
+    bg_width: int = NATIVE_SLIDE_IMG_WIDTH,
+    drag_width: int = H5_SLIDE_CSS_WIDTH,
+) -> int:
+    """Scale a native image X offset into H5 CSS drag coordinates.
+
+    Live 48.0.0 challenges serve a 552x344 background image (`bg_width=552`),
+    while the H5 slider renders at 288 CSS px (`drag_width=288`).
+    `scale = drag_width / bg_width` (e.g. round(237 * 288 / 552) == 124).
+    """
+    if bg_width <= 0 or drag_width <= 0:
+        raise ValueError("bg_width and drag_width must be positive integers")
+    scale = drag_width / bg_width
+    return round(offset * scale)
+
+
+def scale_reply_points(
+    reply: Sequence[dict[str, Any]],
+    *,
+    bg_width: int = NATIVE_SLIDE_IMG_WIDTH,
+    drag_width: int = H5_SLIDE_CSS_WIDTH,
+) -> list[dict[str, int]]:
+    """Scale a sequence of ``{x, y, relative_time}`` points from ``bg_width``
+    native pixels into ``drag_width`` CSS pixels without mutating the input.
+    """
+    if bg_width <= 0 or drag_width <= 0:
+        raise ValueError("bg_width and drag_width must be positive integers")
+    scale = drag_width / bg_width
+    scaled: list[dict[str, int]] = []
+    for pt in reply:
+        scaled.append({
+            "x": round(float(pt.get("x", 0)) * scale),
+            "y": int(pt.get("y", 0)),
+            "relative_time": int(pt.get("relative_time", 0)),
+        })
+    return scaled
+
+
+def _bezier_ease(t: float) -> float:
+    """Ease-out cubic Bezier approximation over t in [0, 1]."""
+    u = 1.0 - t
+    return (3.0 * u * t * t) + (t ** 3)
+
 
 def gen_trajectory(offset: int, tip_y: int = 0, *,
                     duration_ms: int | None = None) -> list[dict[str, int]]:
@@ -471,22 +870,11 @@ def gen_trajectory(offset: int, tip_y: int = 0, *,
     small Y jitter, and a jittered point count/duration so trajectories
     aren't identical run to run.
 
-    Shape matches the confirmed verify body: [{relative_time, x, y}, ...]
+    Shape matches the legacy verify body: [{relative_time, x, y}, ...]
     (see module docstring; xtekky solver.py/updated.py)."""
     if duration_ms is None:
         duration_ms = round(random.random() * (900 - 400) + 400)
     n_points = max(8, duration_ms // 16)  # ~60fps sampling
-
-    # Control points for an ease-out cubic Bezier: fast acceleration,
-    # long deceleration tail (t in [0,1] -> eased progress in [0,1]).
-    p1, _p2 = 0.25, 0.9  # bias progress curve toward "arrive early, creep in"
-
-    def _bezier_ease(t: float) -> float:
-        # Cubic Bezier with control x-coords p1,p2 approximated by De
-        # Casteljau on (0,0)-(p1,0)-(p2,1)-(1,1); good enough for a
-        # monotonic ease curve without a full Bezier-solve.
-        u = 1 - t
-        return (3 * u * u * t * 0) + (3 * u * t * t * 1) + (t ** 3 * 1) + (3 * u * u * t * p1 * 0)
 
     points: list[dict[str, int]] = []
     for i in range(n_points):
@@ -508,76 +896,347 @@ def gen_trajectory(offset: int, tip_y: int = 0, *,
     return points
 
 
+def gen_trajectory_48(
+    offset: int,
+    tip_y: int = 0,
+    *,
+    duration_ms: int | None = None,
+    step_ms: int = 35,
+) -> list[dict[str, int]]:
+    """Generate a 48.x H5-cadence ``reply`` trajectory (~35 ms per sample).
+
+    Matches the live iOS 48.0.0 capture (`[{"x": 1, "y": 0,
+    "relative_time": 35}, ..., {"x": 124, "y": 0, "relative_time": 644}]`):
+    strictly increasing ``relative_time`` starting at >0 ms, ``y=tip_y``
+    (0 for horizontal drag), and final ``x == offset``.
+    """
+    if duration_ms is None:
+        duration_ms = random.randint(560, 740)
+    n_points = max(8, round(duration_ms / max(step_ms, 1)))
+    points: list[dict[str, int]] = []
+    prev_t = 0
+    for i in range(n_points):
+        frac = (i + 1) / n_points
+        eased = _bezier_ease(frac)
+        x = round(offset * eased)
+        if offset > 0 and x < 1:
+            x = 1
+        rel_t = max(prev_t + 1, round(frac * duration_ms))
+        prev_t = rel_t
+        points.append({
+            "x": max(0, x),
+            "y": tip_y,
+            "relative_time": rel_t,
+        })
+    points[-1] = {"x": offset, "y": tip_y, "relative_time": max(prev_t, duration_ms)}
+    return points
+
+
 # ---------------------------------------------------------------------
-# Verify
+# Verify (legacy + 48.x)
 # ---------------------------------------------------------------------
+
+def build_verify_payload_48(
+    *,
+    captcha_id: str,
+    verify_id: str,
+    reply: Sequence[dict[str, Any]],
+    mode: str = "slide",
+    modified_img_width: int = H5_SLIDE_CSS_WIDTH,
+    drag_width: int | None = None,
+    bg_width: int | None = None,
+    models: dict[str, Any] | None = None,
+    log_params: dict[str, Any] | None = None,
+    reply2: Sequence[dict[str, Any]] | None = None,
+    models2: dict[str, Any] | None = None,
+    events: str | dict[str, Any] = DEFAULT_48_EVENTS,
+    version: int = 2,
+    extra_body: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the inner plaintext JSON object for 48.x ``POST /captcha/verify``.
+
+    Matches the live iOS 48.0.0 H5 ``captcha.submit`` payload before ``edata``
+    encryption (no ``secode`` or ``scaling`` fields). If ``bg_width`` is
+    provided and differs from ``drag_width``, ``reply`` points are scaled by
+    ``drag_width / bg_width``.
+    """
+    eff_drag_width = modified_img_width if drag_width is None else drag_width
+    if bg_width is not None and bg_width != eff_drag_width:
+        norm_reply = scale_reply_points(reply, bg_width=bg_width, drag_width=eff_drag_width)
+    else:
+        norm_reply = [
+            {
+                "x": int(pt.get("x", 0)),
+                "y": int(pt.get("y", 0)),
+                "relative_time": int(pt.get("relative_time", 0)),
+            }
+            for pt in reply
+        ]
+
+    events_str = (
+        events
+        if isinstance(events, str)
+        else json.dumps(events, separators=(",", ":"))
+    )
+    models_dict = dict(models or {})
+    log_params_dict = dict(log_params or {})
+    reply2_list = [dict(pt) for pt in (reply2 or [])]
+    models2_dict = dict(models2 or {})
+
+    payload: dict[str, Any] = {
+        "modified_img_width": modified_img_width,
+        "id": captcha_id,
+        "mode": mode,
+        "reply": norm_reply,
+        "models": models_dict,
+        "log_params": log_params_dict,
+        "reply2": reply2_list,
+        "models2": models2_dict,
+        "drag_width": eff_drag_width,
+        "version": version,
+        "verify_id": verify_id,
+        "verify_requests": [
+            {
+                "id": captcha_id,
+                "modified_img_width": modified_img_width,
+                "drag_width": eff_drag_width,
+                "mode": mode,
+                "reply": [dict(pt) for pt in norm_reply],
+                "models": dict(models_dict),
+                "reply2": [dict(pt) for pt in reply2_list],
+                "models2": dict(models2_dict),
+                "events": events_str,
+            }
+        ],
+        "events": events_str,
+    }
+    if extra_body:
+        payload.update(extra_body)
+    return payload
+
 
 def verify(transport: Any, *, captcha_id: str, mode: str,
            reply: Sequence[dict] | None = None,
            extra_body: dict | None = None,
            challenge_code: int | None = None,
            detail: str = "", subtype: str = "",
-           modified_img_width: int = 552) -> dict:
-    """POST captcha/verify. `mode="slide"` + `reply=gen_trajectory(...)` is
-    the only body shape confirmed against public sources; other modes are
-    best-effort (see GAPS in module docstring) via `extra_body`.
+           modified_img_width: int | None = None,
+           use_48: bool = False,
+           verify_id: str = "",
+           drag_width: int | None = None,
+           bg_width: int | None = None,
+           models: dict[str, Any] | None = None,
+           log_params: dict[str, Any] | None = None,
+           reply2: Sequence[dict[str, Any]] | None = None,
+           models2: dict[str, Any] | None = None,
+           events: str | dict[str, Any] = DEFAULT_48_EVENTS,
+           edata_encoder: EdataEncoder | None = None,
+           edata_decoder: EdataDecoder | None = None,
+           edata: str | None = None) -> dict:
+    """POST captcha/verify.
+
+    Legacy mode (`use_48=False`, default) sends the 2024 plaintext JSON
+    payload (`modified_img_width=552`) and best-effort attaches transport
+    signing headers.
+
+    48.x mode (`use_48=True`) builds the live-captured iOS 48.0.0 inner
+    payload (`modified_img_width=288`, `drag_width=288`, `version=2`,
+    `verify_id`, `verify_requests`, `events`), wraps it in
+    ``{"edata": "<base64>"}`` via `edata_encoder` (or pre-encrypted
+    `edata`), posts with `Content-Type: application/json; encoding=utf-8`
+    and NO Argus/Gorgon signing, and optionally decrypts the response
+    via `edata_decoder`.
     """
     device = transport.device
     region = (getattr(device, "region", "") or "US").lower()
     host = _verify_host(region)
-    params = _captcha_query_params(device, challenge_code=challenge_code,
-                                    detail=detail, subtype=subtype or mode)
-    headers = _captcha_headers(device, host)
+    params = _captcha_query_params(
+        device,
+        challenge_code=challenge_code,
+        detail=detail,
+        subtype=subtype or mode,
+        mode=mode if use_48 else "",
+        verify_id=verify_id if use_48 else "",
+        use_48=use_48,
+    )
+    headers = _captcha_headers(device, host, use_48=use_48, method="POST")
 
-    body: dict[str, Any] = {
-        "modified_img_width": modified_img_width,
-        "id": captcha_id,
-        "mode": mode,
-    }
-    if reply is not None:
-        body["reply"] = list(reply)
-    if extra_body:
-        body.update(extra_body)
+    if use_48:
+        eff_width = H5_SLIDE_CSS_WIDTH if modified_img_width is None else modified_img_width
+        inner = build_verify_payload_48(
+            captcha_id=captcha_id,
+            verify_id=verify_id,
+            reply=reply or (),
+            mode=mode,
+            modified_img_width=eff_width,
+            drag_width=drag_width,
+            bg_width=bg_width,
+            models=models,
+            log_params=log_params,
+            reply2=reply2,
+            models2=models2,
+            events=events,
+            extra_body=extra_body,
+        )
+        wire_body = encode_edata_payload(inner, edata_encoder=edata_encoder, edata=edata)
+        body_bytes = json.dumps(wire_body, separators=(",", ":")).encode()
+    else:
+        eff_width = NATIVE_SLIDE_IMG_WIDTH if modified_img_width is None else modified_img_width
+        body: dict[str, Any] = {
+            "modified_img_width": eff_width,
+            "id": captcha_id,
+            "mode": mode,
+        }
+        if reply is not None:
+            body["reply"] = list(reply)
+        if extra_body:
+            body.update(extra_body)
+        body_bytes = json.dumps(body).encode()
 
     from urllib.parse import urlencode
     qs = urlencode(params)
     url = f"https://{host}/captcha/verify?{qs}"
-    body_bytes = json.dumps(body).encode()
 
-    try:
-        sign_hdrs, _ts = transport._sign_and_guard(
-            query_string=qs, body=body_bytes, path="/captcha/verify",
-            method="POST", use_full_sign=False,
-        )
-        headers.update(sign_hdrs)
-    except Exception:
-        pass
+    if not use_48:
+        try:
+            sign_hdrs, _ts = transport._sign_and_guard(
+                query_string=qs, body=body_bytes, path="/captcha/verify",
+                method="POST", use_full_sign=False,
+            )
+            headers.update(sign_hdrs)
+        except Exception:
+            pass
 
     client = transport._get_client(None) if hasattr(transport, "_get_client") else None
     if client is not None:
         resp = client.request("POST", url, headers=headers, content=body_bytes)
-        return resp.json()
+        wire_resp = resp.json()
+    else:
+        import httpx
+        resp = httpx.post(url, headers=headers, content=body_bytes, timeout=30.0)
+        wire_resp = resp.json()
 
-    import httpx
-    resp = httpx.post(url, headers=headers, content=body_bytes, timeout=30.0)
-    return resp.json()
+    if use_48 and edata_decoder is not None and isinstance(wire_resp, dict) and wire_resp.get("edata"):
+        return decode_edata_response(wire_resp, edata_decoder=edata_decoder)
+    return wire_resp
+
+
+@dataclass
+class VerifyResult:
+    """Normalized result of parsing a ``POST /captcha/verify`` response."""
+
+    passed: bool
+    code: int | None = None
+    msg_code: str = ""
+    msg_sub_code: str = ""
+    message: str = ""
+    ticket: str = ""
+    server_side_pass: bool = False
+    error_msg: str = ""
+    raw: dict[str, Any] = field(default_factory=dict)
 
 
 def extract_ticket(verify_response: dict) -> str:
     """Best-effort extraction of whatever token the app would re-attach to
-    the replayed original request. UNCONFIRMED — no source found shows a
-    real successful captcha/verify response body (see GAPS). Tries the
-    field names used elsewhere in this codebase for the same concept
-    (verify_ticket) plus the obvious siblings, and falls back to the raw
-    'id' since some flows accept the captcha id itself as proof-of-solve."""
+    the replayed original request.
+
+    In 48.x iOS captures, ``POST /captcha/verify`` returns ``data: null``
+    with ``code: 200, msg_sub_code: "success"`` and NO wire ticket (pass
+    state is recorded server-side by ``verify_id``); in that case this
+    returns ``""`` and callers should check ``parse_verify_response()`` /
+    ``is_verify_success()``.
+    """
     if not isinstance(verify_response, dict):
         return ""
-    data = verify_response.get("data") or {}
+    data = verify_response.get("data")
+    data_dict = data if isinstance(data, dict) else {}
     for key in ("verify_ticket", "ticket", "verify_str", "pass_token"):
-        val = verify_response.get(key) or data.get(key)
+        val = verify_response.get(key) or data_dict.get(key)
         if val:
             return str(val)
-    return str(data.get("id", ""))
+    return str(data_dict.get("id", ""))
+
+
+def parse_verify_response(
+    verify_response: dict[str, Any],
+    *,
+    edata_decoder: EdataDecoder | None = None,
+) -> VerifyResult:
+    """Parse a 48.x or legacy ``POST /captcha/verify`` response.
+
+    Recognizes:
+      - 48.x server-side pass: ``code == 200`` and ``msg_sub_code == "success"``
+        (with ``data is None``, no wire ticket required -> ``passed=True,
+        server_side_pass=True``).
+      - 48.x failure: ``code >= 400`` or ``msg_sub_code == "verify_err"`` or
+        ``data.msg == "VerifyFailedErr"`` -> ``passed=False``.
+      - Legacy ticket pass: non-empty ``extract_ticket(resp)`` -> ``passed=True``.
+    """
+    if not isinstance(verify_response, dict):
+        return VerifyResult(passed=False)
+
+    resp = (
+        decode_edata_response(verify_response, edata_decoder=edata_decoder)
+        if verify_response.get("edata")
+        else verify_response
+    )
+
+    code = _safe_int(resp.get("code"))
+    msg_code = str(resp.get("msg_code") or "")
+    msg_sub_code = str(resp.get("msg_sub_code") or "")
+    message = str(resp.get("message") or "")
+    data = resp.get("data")
+    data_err = data.get("msg", "") if isinstance(data, dict) else ""
+
+    if (
+        msg_sub_code == "verify_err"
+        or data_err == "VerifyFailedErr"
+        or (code is not None and code >= 400)
+    ):
+        return VerifyResult(
+            passed=False,
+            code=code,
+            msg_code=msg_code,
+            msg_sub_code=msg_sub_code,
+            message=message,
+            error_msg=str(data_err or message),
+            raw=resp,
+        )
+
+    ticket = extract_ticket(resp)
+    if code == 200 and (
+        msg_sub_code == "success" or (msg_code == "200" and data is None)
+    ):
+        return VerifyResult(
+            passed=True,
+            code=200,
+            msg_code=msg_code,
+            msg_sub_code=msg_sub_code,
+            message=message,
+            ticket=ticket,
+            server_side_pass=not bool(ticket),
+            raw=resp,
+        )
+
+    return VerifyResult(
+        passed=bool(ticket),
+        code=code,
+        msg_code=msg_code,
+        msg_sub_code=msg_sub_code,
+        message=message,
+        ticket=ticket,
+        server_side_pass=False,
+        raw=resp,
+    )
+
+
+def is_verify_success(
+    verify_response: dict[str, Any],
+    *,
+    edata_decoder: EdataDecoder | None = None,
+) -> bool:
+    """Return True if ``verify_response`` represents a passed captcha check."""
+    return parse_verify_response(verify_response, edata_decoder=edata_decoder).passed
 
 
 # ---------------------------------------------------------------------
@@ -586,7 +1245,11 @@ def extract_ticket(verify_response: dict) -> str:
 
 def solve_and_replay(transport: Any, original_request: Callable[..., dict],
                       response_json: dict, url: str = "", *,
-                      image_fetcher: Callable[[str], bytes] | None = None) -> dict:
+                      image_fetcher: Callable[[str], bytes] | None = None,
+                      use_48: bool = False,
+                      edata_encoder: EdataEncoder | None = None,
+                      edata_decoder: EdataDecoder | None = None,
+                      drag_width: int = H5_SLIDE_CSS_WIDTH) -> dict:
     """Full loop matching the decompiled app's behavior: detect a challenge
     in `response_json` (the reply to `original_request`'s first call),
     solve it, verify it, then REPLAY `original_request()` (no args — the
@@ -615,13 +1278,16 @@ def solve_and_replay(transport: Any, original_request: Callable[..., dict],
 
     detail = descriptor.decision_conf or descriptor.secondary_decision_conf
     challenge = fetch_challenge(
-        transport, challenge_code=descriptor.challenge_code, detail=detail,
+        transport,
+        challenge_code=descriptor.challenge_code,
+        detail=detail,
+        use_48=use_48,
+        edata_decoder=edata_decoder,
     )
-    data = challenge.get("data") or {}
-    question = data.get("question") or {}
-    captcha_id = data.get("id", "")
-
-    subtype = question.get("mode") or data.get("subtype") or "slide"
+    parsed = parse_challenge_response(challenge, edata_decoder=edata_decoder)
+    captcha_id = parsed["captcha_id"]
+    question = parsed["question"]
+    subtype = parsed["mode"]
     if subtype != "slide":
         raise NotImplementedError(
             f"subtype {subtype!r} verify-body shape is unconfirmed "
@@ -634,19 +1300,43 @@ def solve_and_replay(transport: Any, original_request: Callable[..., dict],
         def image_fetcher(u: str) -> bytes:  # noqa: E306
             return httpx.get(u, timeout=30.0).content
 
-    bg_bytes = image_fetcher(question["url1"])
-    piece_bytes = image_fetcher(question["url2"])
+    bg_bytes = parsed["bg_bytes"] or image_fetcher(question["url1"])
+    piece_bytes = parsed["piece_bytes"] or image_fetcher(question["url2"])
     offset = solve_slide(bg_bytes, piece_bytes)
-    tip_y = int(question.get("tip_y", 0))
-    reply = gen_trajectory(offset, tip_y)
+    tip_y = parsed["tip_y"]
 
-    verify_resp = verify(
-        transport, captcha_id=captcha_id, mode="slide", reply=reply,
-        challenge_code=descriptor.challenge_code, detail=detail,
-    )
-    ticket = extract_ticket(verify_resp)
-    if not ticket:
-        raise RuntimeError(f"captcha verify did not return a usable ticket: {verify_resp!r}")
+    if use_48:
+        bg_width = _image_width(bg_bytes, default=NATIVE_SLIDE_IMG_WIDTH)
+        scaled_offset = scale_slide_offset(offset, bg_width=bg_width, drag_width=drag_width)
+        reply = gen_trajectory_48(scaled_offset, tip_y)
+        verify_resp = verify(
+            transport,
+            captcha_id=captcha_id,
+            mode="slide",
+            reply=reply,
+            challenge_code=descriptor.challenge_code,
+            detail=detail,
+            modified_img_width=drag_width,
+            use_48=True,
+            verify_id=parsed["verify_id"],
+            drag_width=drag_width,
+            edata_encoder=edata_encoder,
+            edata_decoder=edata_decoder,
+        )
+    else:
+        reply = gen_trajectory(offset, tip_y)
+        verify_resp = verify(
+            transport,
+            captcha_id=captcha_id,
+            mode="slide",
+            reply=reply,
+            challenge_code=descriptor.challenge_code,
+            detail=detail,
+        )
+
+    outcome = parse_verify_response(verify_resp, edata_decoder=edata_decoder)
+    if not outcome.passed:
+        raise RuntimeError(f"captcha verify did not pass: {verify_resp!r}")
 
     return original_request()
 
