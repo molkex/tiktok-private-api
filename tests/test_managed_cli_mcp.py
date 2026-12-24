@@ -712,6 +712,9 @@ class TestManagedMCP(unittest.TestCase):
                 "shop_product_reviews",
                 "shop_seller_info",
                 "live_decode_frame",
+                "direct_post_creator_info",
+                "direct_post_status",
+                "direct_post_publish",
             ],
         )
 

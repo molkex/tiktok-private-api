@@ -13,6 +13,8 @@ from .cli import (
     fetch_all_creator_posts,
     fetch_comments,
     fetch_creator_posts,
+    fetch_direct_post_creator_info,
+    fetch_direct_post_status,
     fetch_feed,
     fetch_full_profile,
     fetch_hashtag,
@@ -28,6 +30,7 @@ from .cli import (
     fetch_user,
     fetch_user_posts,
     fetch_video,
+    publish_direct_post_video,
 )
 from .errors import InvalidRequest, TikTokError
 
@@ -531,6 +534,103 @@ def live_decode_frame(
     }
 
 
+def direct_post_creator_info(
+    token_env: str = "TIKTOK_ACCESS_TOKEN",
+    access_token_file: str = "",
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Query the authorized creator's OAuth Direct Post info (privacy options, limits).
+
+    Uses the official Content Posting API (``creator_info/query``) independently
+    of mobile sessions, cookies, proxy or signing keys. The OAuth user token
+    (``video.publish`` scope) is read from ``token_env`` (default
+    ``TIKTOK_ACCESS_TOKEN``) or ``access_token_file``; its value is never
+    returned or logged. Returns the creator_info payload or an error payload.
+    """
+    try:
+        return fetch_direct_post_creator_info(
+            token_env=token_env,
+            access_token_file=access_token_file,
+            timeout=timeout,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def direct_post_status(
+    publish_id: str,
+    token_env: str = "TIKTOK_ACCESS_TOKEN",
+    access_token_file: str = "",
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Fetch status for an existing OAuth Direct Post publish_id (``status/fetch``).
+
+    Never resubmits the video. The OAuth user token is read from ``token_env``
+    (default ``TIKTOK_ACCESS_TOKEN``) or ``access_token_file``. Returns
+    ``{publish_id, status, published, public_post_ids, fail_reason}`` or an
+    error payload.
+    """
+    try:
+        return fetch_direct_post_status(
+            publish_id,
+            token_env=token_env,
+            access_token_file=access_token_file,
+            timeout=timeout,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def direct_post_publish(
+    video_path: str,
+    title: str,
+    privacy_level: str,
+    duration_sec: float,
+    consent: bool = False,
+    creator_username: str = "",
+    allow_comment: bool = False,
+    allow_duet: bool = False,
+    allow_stitch: bool = False,
+    brand_content_toggle: bool = False,
+    brand_organic_toggle: bool = False,
+    is_aigc: bool = False,
+    token_env: str = "TIKTOK_ACCESS_TOKEN",
+    access_token_file: str = "",
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Submit one creator-approved video via OAuth Direct Post (``video/init`` + upload).
+
+    Requires explicit ``consent=True``; the SDK refuses to publish without it.
+    The OAuth user token (``video.publish`` scope) is read from ``token_env``
+    (default ``TIKTOK_ACCESS_TOKEN``) or ``access_token_file`` and is never
+    logged. Submits once and does not replay on transfer failure: if the
+    transfer is unconfirmed, the error payload carries the existing
+    ``publish_id`` to poll with ``direct_post_status``. Returns
+    ``{publish_id, creator_username, privacy_level, duration_sec, title}`` or an
+    error payload.
+    """
+    try:
+        return publish_direct_post_video(
+            video_path,
+            title=title,
+            privacy_level=privacy_level,
+            duration_sec=duration_sec,
+            consent=consent,
+            creator_username=creator_username,
+            allow_comment=allow_comment,
+            allow_duet=allow_duet,
+            allow_stitch=allow_stitch,
+            brand_content_toggle=brand_content_toggle,
+            brand_organic_toggle=brand_organic_toggle,
+            is_aigc=is_aigc,
+            token_env=token_env,
+            access_token_file=access_token_file,
+            timeout=timeout,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
 def get_quota() -> dict[str, Any]:
     """Check the active TIKTOKFLOW_API_KEY plan, monthly limit, remaining quota, and reset timestamp."""
     try:
@@ -654,6 +754,9 @@ def build_mcp_server(*, name: str = "tiktokflow") -> Any:
         shop_product_reviews,
         shop_seller_info,
         live_decode_frame,
+        direct_post_creator_info,
+        direct_post_status,
+        direct_post_publish,
     ):
         server.tool()(fn)
     return server

@@ -52,6 +52,9 @@ EXPECTED_TOOLS = [
     "shop_product_reviews",
     "shop_seller_info",
     "live_decode_frame",
+    "direct_post_creator_info",
+    "direct_post_status",
+    "direct_post_publish",
 ]
 
 
@@ -157,7 +160,7 @@ def _mock_signer() -> MagicMock:
 
 
 class TestMCPRegistrationAndSchemas(unittest.TestCase):
-    def test_build_mcp_server_registers_all_23_tools_in_order(self) -> None:
+    def test_build_mcp_server_registers_all_26_tools_in_order(self) -> None:
         registered: list[Any] = []
 
         class _FakeFastMCP:

@@ -19,7 +19,15 @@ from .errors import (
     ServerError,
     TikTokError,
 )
+from .api.direct_post import DirectPostAPI, VideoPost, VideoTransferError
 from .transport.signer import RemoteSigner
+
+DIRECT_POST_PRIVACY_LEVELS = (
+    "PUBLIC_TO_EVERYONE",
+    "MUTUAL_FOLLOW_FRIENDS",
+    "FOLLOWER_OF_CREATOR",
+    "SELF_ONLY",
+)
 
 
 def _resolve_auth(api_key: str = "", signing_server: str = "") -> tuple[str, str]:
@@ -998,6 +1006,136 @@ def fetch_shop_seller_products(
     )
 
 
+def _resolve_direct_post_token(
+    *,
+    token_env: str = "TIKTOK_ACCESS_TOKEN",
+    access_token_file: str = "",
+) -> str:
+    """Read the OAuth user token from a file or env var without logging its value."""
+    if access_token_file:
+        try:
+            token = Path(access_token_file).expanduser().read_text(encoding="utf-8").strip()
+        except OSError:
+            raise AuthError(
+                "Could not read --access-token-file", http_status=401,
+            ) from None
+    else:
+        token = os.environ.get(token_env, "").strip()
+    if not token:
+        raise AuthError(
+            f"Missing OAuth access token: set {token_env} or pass --access-token-file",
+            http_status=401,
+        )
+    return token
+
+
+def _open_direct_post(
+    *,
+    token_env: str = "TIKTOK_ACCESS_TOKEN",
+    access_token_file: str = "",
+    timeout: float = 60.0,
+) -> DirectPostAPI:
+    token = _resolve_direct_post_token(
+        token_env=token_env, access_token_file=access_token_file,
+    )
+    if timeout <= 0:
+        raise InvalidRequest("--timeout must be > 0")
+    return DirectPostAPI(token, timeout=timeout)
+
+
+def fetch_direct_post_creator_info(
+    *,
+    token_env: str = "TIKTOK_ACCESS_TOKEN",
+    access_token_file: str = "",
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Fetch the authorized creator's Direct Post info (privacy options, limits)."""
+    with _open_direct_post(
+        token_env=token_env, access_token_file=access_token_file, timeout=timeout,
+    ) as api:
+        return api.creator_info()
+
+
+def fetch_direct_post_status(
+    publish_id: str,
+    *,
+    token_env: str = "TIKTOK_ACCESS_TOKEN",
+    access_token_file: str = "",
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Fetch the current status for an existing Direct Post publish_id."""
+    with _open_direct_post(
+        token_env=token_env, access_token_file=access_token_file, timeout=timeout,
+    ) as api:
+        status = api.get_status(publish_id)
+    return {
+        "publish_id": publish_id,
+        "status": status.status,
+        "published": status.published,
+        "public_post_ids": list(status.public_post_ids),
+        "fail_reason": status.fail_reason,
+    }
+
+
+def publish_direct_post_video(
+    video_path: str,
+    *,
+    title: str,
+    privacy_level: str,
+    duration_sec: float,
+    consent: bool = False,
+    creator_username: str = "",
+    allow_comment: bool = False,
+    allow_duet: bool = False,
+    allow_stitch: bool = False,
+    brand_content_toggle: bool = False,
+    brand_organic_toggle: bool = False,
+    is_aigc: bool = False,
+    token_env: str = "TIKTOK_ACCESS_TOKEN",
+    access_token_file: str = "",
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Submit one creator-approved video via OAuth Direct Post and return its publish_id."""
+    if consent is not True:
+        raise InvalidRequest("Explicit creator consent is required")
+    path = Path(video_path).expanduser()
+    with _open_direct_post(
+        token_env=token_env, access_token_file=access_token_file, timeout=timeout,
+    ) as api:
+        username = creator_username.strip() if isinstance(creator_username, str) else ""
+        if not username:
+            creator = api.creator_info()
+            if not isinstance(creator, dict):
+                raise ServerError("creator_info returned no data")
+            username = str(creator.get("creator_username") or "").strip()
+            if not username:
+                raise InvalidRequest("creator_info did not include creator_username; pass --creator")
+        post = VideoPost(
+            creator_username=username,
+            title=title,
+            privacy_level=privacy_level,
+            duration_sec=duration_sec,
+            consent=consent,
+            allow_comment=allow_comment,
+            allow_duet=allow_duet,
+            allow_stitch=allow_stitch,
+            brand_content_toggle=brand_content_toggle,
+            brand_organic_toggle=brand_organic_toggle,
+            is_aigc=is_aigc,
+        )
+        try:
+            publish_id = api.publish_video(path, post=post)
+        except OSError:
+            raise InvalidRequest(f"Could not read video file: {path}") from None
+    return {
+        "publish_id": publish_id,
+        "creator_username": post.creator_username,
+        "privacy_level": post.privacy_level,
+        "duration_sec": post.duration_sec,
+        "title": post.title,
+    }
+
+
 def fetch_quota(
     *,
     api_key: str = "",
@@ -1776,6 +1914,89 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_doctor = sub.add_parser("doctor", parents=[common_sub], help="Diagnose API key, quota, proxy, and live reads")
     p_doctor.add_argument("--skip-live", action="store_true", help="Check API key/quota only without live TikTok requests")
+
+    def _add_direct_post_flags(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--token-env",
+            default="TIKTOK_ACCESS_TOKEN",
+            metavar="VAR",
+            help="Environment variable holding the OAuth user token (default: TIKTOK_ACCESS_TOKEN)",
+        )
+        p.add_argument(
+            "--access-token-file",
+            default="",
+            metavar="PATH",
+            help="Read the OAuth user token from a file (takes precedence over the env var)",
+        )
+        p.add_argument(
+            "--timeout",
+            type=float,
+            default=60.0,
+            metavar="SECONDS",
+            help="HTTP timeout per Direct Post call (default: 60)",
+        )
+
+    p_dp_info = sub.add_parser(
+        "direct-post-creator-info",
+        help="Query authorized creator info for OAuth Direct Post (creator_info/query)",
+    )
+    _add_direct_post_flags(p_dp_info)
+
+    p_dp_status = sub.add_parser(
+        "direct-post-status",
+        help="Fetch status for an OAuth Direct Post publish_id (status/fetch)",
+    )
+    p_dp_status.add_argument("publish_id", help="publish_id returned by direct-post-publish")
+    _add_direct_post_flags(p_dp_status)
+
+    p_dp_publish = sub.add_parser(
+        "direct-post-publish",
+        help="Publish one video via OAuth Direct Post (requires video.publish token and --consent)",
+    )
+    p_dp_publish.add_argument("video_path", help="Local MP4/MOV/WebM file to publish")
+    p_dp_publish.add_argument("--title", required=True, help="Post caption/title")
+    p_dp_publish.add_argument(
+        "--privacy",
+        required=True,
+        choices=DIRECT_POST_PRIVACY_LEVELS,
+        help="Creator-chosen privacy level",
+    )
+    p_dp_publish.add_argument(
+        "--duration-sec",
+        type=float,
+        required=True,
+        metavar="SECONDS",
+        help="Measured video duration in seconds (0 < d <= 600)",
+    )
+    p_dp_publish.add_argument(
+        "--consent",
+        action="store_true",
+        help="Confirm the creator consented to this post with these settings (required)",
+    )
+    p_dp_publish.add_argument(
+        "--creator",
+        default="",
+        help="Creator username to post for (default: authorized creator from creator_info)",
+    )
+    p_dp_publish.add_argument("--allow-comment", action="store_true", help="Allow comments")
+    p_dp_publish.add_argument("--allow-duet", action="store_true", help="Allow duets")
+    p_dp_publish.add_argument("--allow-stitch", action="store_true", help="Allow stitches")
+    p_dp_publish.add_argument(
+        "--brand-content-toggle",
+        action="store_true",
+        help="Branded-content toggle (not allowed with SELF_ONLY privacy)",
+    )
+    p_dp_publish.add_argument(
+        "--brand-organic-toggle",
+        action="store_true",
+        help="Organic branded-content toggle",
+    )
+    p_dp_publish.add_argument(
+        "--is-aigc",
+        action="store_true",
+        help="Label the post as AI-generated content",
+    )
+    _add_direct_post_flags(p_dp_publish)
     return parser
 
 
@@ -1801,6 +2022,8 @@ def _error_payload(exc: Exception) -> dict[str, Any]:
             payload["code"] = exc.code
         if isinstance(exc, ServerError) and exc.retry_after is not None:
             payload["retry_after"] = exc.retry_after
+        if isinstance(exc, VideoTransferError):
+            payload["publish_id"] = exc.publish_id
         if isinstance(exc, ManagedReadUnavailableError):
             payload["endpoint"] = exc.endpoint
             payload["charged"] = exc.charged
@@ -2041,6 +2264,37 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.source,
                 is_hex=args.is_hex,
                 room_id=args.room_id,
+            )
+        elif args.command == "direct-post-creator-info":
+            result = fetch_direct_post_creator_info(
+                token_env=args.token_env,
+                access_token_file=args.access_token_file,
+                timeout=args.timeout,
+            )
+        elif args.command == "direct-post-status":
+            result = fetch_direct_post_status(
+                args.publish_id,
+                token_env=args.token_env,
+                access_token_file=args.access_token_file,
+                timeout=args.timeout,
+            )
+        elif args.command == "direct-post-publish":
+            result = publish_direct_post_video(
+                args.video_path,
+                title=args.title,
+                privacy_level=args.privacy,
+                duration_sec=args.duration_sec,
+                consent=args.consent,
+                creator_username=args.creator,
+                allow_comment=args.allow_comment,
+                allow_duet=args.allow_duet,
+                allow_stitch=args.allow_stitch,
+                brand_content_toggle=args.brand_content_toggle,
+                brand_organic_toggle=args.brand_organic_toggle,
+                is_aigc=args.is_aigc,
+                token_env=args.token_env,
+                access_token_file=args.access_token_file,
+                timeout=args.timeout,
             )
         elif args.command == "quota":
             result = fetch_quota(

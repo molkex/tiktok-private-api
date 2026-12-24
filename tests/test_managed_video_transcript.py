@@ -758,7 +758,7 @@ class TestManagedVideoTranscriptMCP(unittest.TestCase):
         self.assertEqual(subs, EMPTY_TRANSCRIPT)
         self.assertEqual(dict(seen2[0].url.params), {"aweme_id": AWEME})
 
-    def test_build_mcp_server_registers_23_tools_in_order(self):
+    def test_build_mcp_server_registers_26_tools_in_order(self):
         registered = []
 
         class _FakeFastMCP:
@@ -781,7 +781,7 @@ class TestManagedVideoTranscriptMCP(unittest.TestCase):
         with patch.dict(sys.modules, {"mcp": pkg, "mcp.server": server_mod, "mcp.server.fastmcp": fastmcp}):
             srv = build_mcp_server()
         self.assertEqual(srv.name, "tiktokflow")
-        self.assertEqual(len(registered), 23)
+        self.assertEqual(len(registered), 26)
         self.assertEqual(
             registered[14:16], ["managed_video_detail", "managed_transcript"],
         )
@@ -811,6 +811,9 @@ class TestManagedVideoTranscriptMCP(unittest.TestCase):
                 "shop_product_reviews",
                 "shop_seller_info",
                 "live_decode_frame",
+                "direct_post_creator_info",
+                "direct_post_status",
+                "direct_post_publish",
             ],
         )
 
