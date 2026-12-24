@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..transport.base import MobileTransport
+from .live_ws import AsyncLiveStreamClient, LiveEvent  # noqa: F401
 
 _DEFAULT_WEBCAST_HOST = "https://webcast16-normal-c-useast2a.tiktokv.com"
 
@@ -203,6 +204,3 @@ class LiveAPI:
             "offset": offset,
             "count": count,
         })
-
-
-from .live_ws import AsyncLiveStreamClient, LiveEvent  # noqa: F401
