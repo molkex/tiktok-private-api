@@ -203,3 +203,6 @@ class LiveAPI:
             "offset": offset,
             "count": count,
         })
+
+
+from .live_ws import AsyncLiveStreamClient, LiveEvent  # noqa: F401
