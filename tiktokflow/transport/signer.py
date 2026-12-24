@@ -815,12 +815,17 @@ class RemoteSigner:
             "token": token,
             "ts_sign": ts_sign,
         }
+        norm_guard_priv_d = (
+            bytes(guard_priv_d).hex()
+            if isinstance(guard_priv_d, (bytes, bytearray))
+            else str(guard_priv_d or "").strip()
+        )
         if device_platform:
             payload["device_platform"] = device_platform
         if os_version:
             payload["os_version"] = os_version
-        if guard_priv_d:
-            payload["guard_priv_d"] = guard_priv_d
+        if norm_guard_priv_d:
+            payload["guard_priv_d"] = norm_guard_priv_d
         if mssdk:
             payload["mssdk"] = mssdk
         if record:
@@ -1426,12 +1431,17 @@ class AsyncRemoteSigner:
             "token": token,
             "ts_sign": ts_sign,
         }
+        norm_guard_priv_d = (
+            bytes(guard_priv_d).hex()
+            if isinstance(guard_priv_d, (bytes, bytearray))
+            else str(guard_priv_d or "").strip()
+        )
         if device_platform:
             payload["device_platform"] = device_platform
         if os_version:
             payload["os_version"] = os_version
-        if guard_priv_d:
-            payload["guard_priv_d"] = guard_priv_d
+        if norm_guard_priv_d:
+            payload["guard_priv_d"] = norm_guard_priv_d
         if mssdk:
             payload["mssdk"] = mssdk
         if record:

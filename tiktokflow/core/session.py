@@ -2,11 +2,102 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .region import live_utc_offset_seconds, resolve_region
+
+
+_GUARD_FIELD_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "token",
+        (
+            "token",
+            "x_tt_token",
+            "x-tt-token",
+            "X-Tt-Token",
+            "kTTAccountTokenGuardXTTToken",
+            "kTTAccountTokenGuardTicket",
+            "guard_ticket",
+        ),
+    ),
+    (
+        "ts_sign",
+        (
+            "ts_sign",
+            "kTTAccountTokenGuardTsSign",
+            "kTTAccountTokenGuardTSSign",
+            "guard_ts_sign",
+        ),
+    ),
+    (
+        "device_token",
+        (
+            "device_token",
+            "kTTAccountTokenGuardDeviceToken",
+            "kTTDeviceGuardDeviceToken",
+        ),
+    ),
+    (
+        "dtoken_sign",
+        (
+            "dtoken_sign",
+            "kTTAccountTokenGuardDTokenSign",
+            "kTTAccountTokenGuardDtokenSign",
+            "kTTAccountTokenGuardDTSign",
+            "kTTDeviceGuardDTokenSign",
+            "kTTDeviceGuardDtokenSign",
+        ),
+    ),
+    (
+        "guard_priv_d",
+        (
+            "guard_priv_d",
+            "kTTAccountTokenGuardPrivD",
+            "bdtg_priv_d",
+            "ree_priv_d",
+            "ecdsa_private_key",
+            "priv_d",
+        ),
+    ),
+)
+_GUARD_NESTED_CONTAINERS = ("extra_info", "guard", "account", "defaults")
+
+
+def _normalize_guard_value(value: Any, *, allow_bytes_hex: bool = False) -> str:
+    if value is None:
+        return ""
+    if allow_bytes_hex and isinstance(value, (bytes, bytearray)):
+        return bytes(value).hex()
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
+def extract_guard_fields(data: Mapping[str, Any]) -> dict[str, str]:
+    """Extract normalized guard/token fields from canonical or iOS export dicts."""
+    sources: list[Mapping[str, Any]] = [data]
+    for container_key in _GUARD_NESTED_CONTAINERS:
+        nested = data.get(container_key)
+        if isinstance(nested, Mapping):
+            sources.append(nested)
+
+    out: dict[str, str] = {}
+    for canonical, aliases in _GUARD_FIELD_ALIASES:
+        is_priv = canonical == "guard_priv_d"
+        found = ""
+        for src in sources:
+            for key in aliases:
+                val = _normalize_guard_value(src.get(key), allow_bytes_hex=is_priv)
+                if val:
+                    found = val
+                    break
+            if found:
+                break
+        out[canonical] = found
+    return out
 
 
 def _parse_cookie_header(cookie_string: str) -> dict[str, str]:
@@ -175,10 +266,11 @@ class SessionBundle:
             or cookies.get("install_id")
             or ""
         )
-        device_id = str(data.get("device_id") or "")
+        device_id = str(data.get("device_id") or data.get("safemode_cache_device_id") or "")
         platform = str(data.get("platform") or data.get("device_platform") or "")
         if platform == "iphone":
             platform = "ios"
+        guard_fields = extract_guard_fields(data)
 
         return cls(
             device_id=device_id,
@@ -187,11 +279,11 @@ class SessionBundle:
             raw_cookie_header=raw_header,
             region=store_cc,
             store_idc=store_idc,
-            token=str(data.get("token") or data.get("x_tt_token") or ""),
-            ts_sign=str(data.get("ts_sign") or ""),
-            device_token=str(data.get("device_token") or ""),
-            dtoken_sign=str(data.get("dtoken_sign") or ""),
-            guard_priv_d=str(data.get("guard_priv_d") or ""),
+            token=guard_fields["token"],
+            ts_sign=guard_fields["ts_sign"],
+            device_token=guard_fields["device_token"],
+            dtoken_sign=guard_fields["dtoken_sign"],
+            guard_priv_d=guard_fields["guard_priv_d"],
             platform=platform,
             tz_name=str(data.get("tz_name") or data.get("timezone_name") or ""),
             locale=str(data.get("locale") or ""),
@@ -254,14 +346,38 @@ class SessionBundle:
                 or ""
             )
             bundle = cls.from_cookies(cookie_str, device_id=did, install_id=iid)
-            bundle.token = secrets.get("TIKTOK_IOS_GUARD_TICKET") or secrets.get("TIKTOK_IOS_X_TT_TOKEN") or secrets.get("TIKTOK_X_TT_TOKEN") or ""
-            bundle.ts_sign = secrets.get("TIKTOK_IOS_GUARD_TS_SIGN") or secrets.get("TIKTOK_IOS_TS_SIGN") or secrets.get("TIKTOK_TS_SIGN") or ""
-            bundle.device_token = secrets.get("TIKTOK_IOS_DEVICE_TOKEN") or secrets.get("TIKTOK_DEVICE_TOKEN") or ""
-            bundle.dtoken_sign = secrets.get("TIKTOK_IOS_DTOKEN_SIGN") or secrets.get("TIKTOK_DTOKEN_SIGN") or ""
+            bundle.token = (
+                secrets.get("TIKTOK_IOS_GUARD_XTT_TOKEN")
+                or secrets.get("TIKTOK_IOS_GUARD_TICKET")
+                or secrets.get("kTTAccountTokenGuardXTTToken")
+                or secrets.get("kTTAccountTokenGuardTicket")
+                or secrets.get("TIKTOK_IOS_X_TT_TOKEN")
+                or secrets.get("TIKTOK_X_TT_TOKEN")
+                or ""
+            )
+            bundle.ts_sign = (
+                secrets.get("TIKTOK_IOS_GUARD_TS_SIGN")
+                or secrets.get("kTTAccountTokenGuardTsSign")
+                or secrets.get("kTTAccountTokenGuardTSSign")
+                or secrets.get("TIKTOK_IOS_TS_SIGN")
+                or secrets.get("TIKTOK_TS_SIGN")
+                or ""
+            )
+            bundle.device_token = (
+                secrets.get("TIKTOK_IOS_DEVICE_TOKEN")
+                or secrets.get("TIKTOK_DEVICE_TOKEN")
+                or ""
+            )
+            bundle.dtoken_sign = (
+                secrets.get("TIKTOK_IOS_DTOKEN_SIGN")
+                or secrets.get("TIKTOK_DTOKEN_SIGN")
+                or ""
+            )
             bundle.guard_priv_d = (
                 secrets.get("TIKTOK_IOS_BDTG_PRIV_D")
                 or secrets.get("TIKTOK_IOS_REE_PRIV_D")
                 or secrets.get("TIKTOK_IOS_GUARD_PRIV_D")
+                or secrets.get("kTTAccountTokenGuardPrivD")
                 or ""
             )
             return bundle
@@ -378,7 +494,7 @@ class SessionBundle:
         if self.dtoken_sign and hasattr(device, "dtoken_sign"):
             device.dtoken_sign = self.dtoken_sign
         if self.guard_priv_d and hasattr(device, "guard_priv_d"):
-            device.guard_priv_d = self.guard_priv_d
+            device.guard_priv_d = _normalize_guard_value(self.guard_priv_d, allow_bytes_hex=True)
         return device
 
     def to_device(
