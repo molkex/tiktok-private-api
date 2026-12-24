@@ -5,7 +5,14 @@ import warnings
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from ..errors import AuthError, InvalidRequest, QuotaExceededError, RateLimitError, ServerError
+from ..errors import (
+    AuthError,
+    InvalidRequest,
+    ManagedReadUnavailableError,
+    QuotaExceededError,
+    RateLimitError,
+    ServerError,
+)
 
 DEFAULT_UPGRADE_URL = "https://t.me/tiktok_private_api_bot?start=upgrade"
 
@@ -156,6 +163,11 @@ def _safe_retry_after(headers: dict[str, str]) -> float | None:
         return None
 
 
+def parse_retry_after(headers: Any) -> float | None:
+    """Parse numeric ``Retry-After`` header seconds safely (returns ``None`` if absent/invalid)."""
+    return _safe_retry_after(_read_lower_headers(headers))
+
+
 def record_quota_from_response(signer: Any, resp: Any) -> QuotaStatus | None:
     """Update ``signer.last_quota`` from response headers and warn once at <=20% remaining."""
     q = parse_quota_headers(getattr(resp, "headers", None))
@@ -220,7 +232,24 @@ def raise_for_signer_error(resp: Any, *, prefix: str = "signing server") -> None
     if status in (401, 403):
         raise AuthError(f"{prefix}: invalid or revoked API key", http_status=status)
     if isinstance(status, int) and status >= 500:
-        raise ServerError(f"{prefix} error: {status}", http_status=status)
+        body = _safe_json_dict(resp)
+        err_code = _safe_str(body.get("error") or body.get("code") or "") or None
+        detail = _safe_str(body.get("detail") or body.get("message") or "")
+        retry_after = _safe_retry_after(hdrs)
+        msg = f"{prefix} error: {status}"
+        if detail:
+            msg = f"{msg}: {detail}"
+        elif err_code:
+            msg = f"{msg}: {err_code}"
+        if status == 503 and err_code == "managed_read_unavailable":
+            raise ManagedReadUnavailableError(
+                msg,
+                code=err_code,
+                retry_after=retry_after,
+                charged=False,
+                http_status=503,
+            )
+        raise ServerError(msg, code=err_code, retry_after=retry_after, http_status=status)
     if isinstance(status, int) and status < 400:
         return
     if getattr(resp, "_request", None) is not None:

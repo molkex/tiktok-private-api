@@ -9,7 +9,14 @@ import time
 from typing import Any, Sequence
 
 from . import DEFAULT_SIGNING_SERVER, SIGNING_SERVER_ENV, TikTokAPI
-from .errors import AuthError, InvalidRequest, QuotaExceededError, TikTokError
+from .errors import (
+    AuthError,
+    InvalidRequest,
+    ManagedReadUnavailableError,
+    QuotaExceededError,
+    ServerError,
+    TikTokError,
+)
 from .transport.signer import RemoteSigner
 
 
@@ -1282,8 +1289,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _error_payload(exc: Exception) -> dict[str, Any]:
+    # Preserve the existing CLI/MCP wire label "ServerError" for managed-read 503s.
+    error_name = "ServerError" if isinstance(exc, ManagedReadUnavailableError) else type(exc).__name__
     payload: dict[str, Any] = {
-        "error": type(exc).__name__,
+        "error": error_name,
         "message": str(exc),
     }
     if isinstance(exc, QuotaExceededError):
@@ -1294,8 +1303,16 @@ def _error_payload(exc: Exception) -> dict[str, Any]:
             "reset_at": exc.reset_at,
             "upgrade_url": exc.upgrade_url,
         })
-    elif isinstance(exc, TikTokError) and exc.http_status is not None:
-        payload["http_status"] = exc.http_status
+    elif isinstance(exc, TikTokError):
+        if exc.http_status is not None:
+            payload["http_status"] = exc.http_status
+        if exc.code:
+            payload["code"] = exc.code
+        if isinstance(exc, ServerError) and exc.retry_after is not None:
+            payload["retry_after"] = exc.retry_after
+        if isinstance(exc, ManagedReadUnavailableError):
+            payload["endpoint"] = exc.endpoint
+            payload["charged"] = exc.charged
     return payload
 
 
