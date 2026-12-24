@@ -96,6 +96,7 @@ class AndroidClient:
         self.comment = CommentAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
         self.social = SocialAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
         self.oracle = oracle
+        self.oracle_account = oracle_account
         self.music = MusicAPI(self.transport)
         self.notice = NoticeAPI(self.transport)
         self.passport = PassportAPI(self.transport)

@@ -1413,6 +1413,7 @@ class AsyncCommentAPI(_AsyncOracleMixin):
             "/aweme/v1/comment/publish/",
             params=params,
             data={"text": text, "aweme_id": aweme_id},
+            write=True,
             full_sign=True,
         )
 
@@ -1422,21 +1423,21 @@ class AsyncCommentAPI(_AsyncOracleMixin):
         see comment.py:delete for the full rationale."""
         return await self._t.post("/aweme/v1/comment/delete/", params={
             "aweme_id": aweme_id, "comment_id": comment_id,
-        }, data={"aweme_id": aweme_id, "cid": comment_id}, full_sign=True)
+        }, data={"aweme_id": aweme_id, "cid": comment_id}, write=True, full_sign=True)
 
     async def digg(self, aweme_id: str, comment_id: str, *, digg_type: int = 1) -> dict[str, Any]:
         return await self._t.post("/aweme/v1/comment/digg/", params={
             "aweme_id": aweme_id, "comment_id": comment_id, "digg_type": digg_type,
         }, data={
             "aweme_id": aweme_id, "comment_id": comment_id, "digg_type": digg_type,
-        }, full_sign=True)
+        }, write=True, full_sign=True)
 
     async def pin(self, aweme_id: str, comment_id: str, *, op: int = 1) -> dict[str, Any]:
         return await self._t.post("/tiktok/comment/pin/v1", params={
             "item_id": aweme_id, "comment_id": comment_id, "op": op,
         }, data={
             "item_id": aweme_id, "comment_id": comment_id, "op": str(op),
-        }, full_sign=True)
+        }, write=True, full_sign=True)
 
     async def unpin(self, aweme_id: str, comment_id: str) -> dict[str, Any]:
         return await self.pin(aweme_id, comment_id, op=2)
@@ -1465,6 +1466,7 @@ class AsyncSocialAPI(_AsyncOracleMixin):
         channel_id: int = 3,
         from_page: int = 19,
         from_pre: int = 0,
+        raw: bool = False,
         via_oracle: bool | None = None,
         account_uid: str = "",
         username: str = "",
@@ -1505,7 +1507,9 @@ class AsyncSocialAPI(_AsyncOracleMixin):
             "/aweme/v1/commit/follow/user/",
             data=body,
             headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
+            write=True,
             full_sign=True,
+            raw=raw,
         )
 
     async def unfollow(
@@ -1513,6 +1517,7 @@ class AsyncSocialAPI(_AsyncOracleMixin):
         user_id: str,
         *,
         sec_user_id: str = "",
+        raw: bool = False,
         via_oracle: bool | None = None,
         account_uid: str = "",
         username: str = "",
@@ -1525,6 +1530,7 @@ class AsyncSocialAPI(_AsyncOracleMixin):
             user_id,
             action=0,
             sec_user_id=sec_user_id,
+            raw=raw,
             via_oracle=via_oracle,
             account_uid=account_uid,
             username=username,
@@ -1537,6 +1543,8 @@ class AsyncSocialAPI(_AsyncOracleMixin):
         aweme_id: str,
         *,
         action: int = 1,
+        enter_from: str = "homepage_hot",
+        channel_id: int = 0,
         via_oracle: bool | None = None,
         account_uid: str = "",
         oracle_wait: bool = True,
@@ -1552,8 +1560,12 @@ class AsyncSocialAPI(_AsyncOracleMixin):
                 timeout=oracle_timeout,
             )
         return await self._t.post("/aweme/v1/commit/item/digg/", params={
-            "aweme_id": aweme_id, "type": action,
-        }, full_sign=True)
+            "aweme_id": aweme_id,
+            "enter_from": enter_from,
+            "friends_upvote": "false",
+            "type": action,
+            "channel_id": channel_id,
+        }, content=b"body=null", write=True, full_sign=True)
 
     async def unlike(
         self,
@@ -1581,7 +1593,7 @@ class AsyncSocialAPI(_AsyncOracleMixin):
     async def block(self, user_id: str, *, action: int = 1) -> dict[str, Any]:
         return await self._t.post("/aweme/v1/user/block/", params={
             "user_id": user_id, "type": action,
-        }, full_sign=True)
+        }, write=True, full_sign=True)
 
     async def unblock(self, user_id: str) -> dict[str, Any]:
         return await self.block(user_id, action=0)
@@ -1589,7 +1601,7 @@ class AsyncSocialAPI(_AsyncOracleMixin):
     async def remove_follower(self, user_id: str) -> dict[str, Any]:
         return await self._t.post("/aweme/v1/remove/follower/", params={
             "user_id": user_id,
-        }, full_sign=True)
+        }, write=True, full_sign=True)
 
     async def friend_list(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
         return await self._t.get("/aweme/v1/social/friend/", params={
@@ -1612,13 +1624,13 @@ class AsyncSocialAPI(_AsyncOracleMixin):
         return await self._t.post("/tiktok/v1/upvote/publish/", params={
             "item_id": aweme_id,
             "repost_type": repost_type,
-        }, full_sign=True)
+        }, write=True, full_sign=True)
 
     async def unrepost(self, aweme_id: str) -> dict[str, Any]:
         """/tiktok/v1/upvote/delete/ — remove a previously created repost."""
         return await self._t.post("/tiktok/v1/upvote/delete/", params={
             "item_id": aweme_id,
-        }, full_sign=True)
+        }, write=True, full_sign=True)
 
 
 # ── Music ────────────────────────────────────────────────────────────
@@ -2415,13 +2427,11 @@ class AsyncDMAPI:
         }, full_sign=True, proto_mode="generic")
 
     async def create_group_conversation(self, to_user_ids: list[str], *, name: str = "") -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "to_user_ids": ",".join(to_user_ids),
-            "conversation_type": "2",
-        }
-        if name:
-            data["conversation_name"] = name
-        return await self._t.post("/v2/conversation/create/", data=data, full_sign=True, proto_mode="generic")
+        return await self._t.post("/v2/conversation/create/", data={
+            "to_user_ids": json.dumps(list(to_user_ids)),
+            "conversation_type": 2,
+            "conversation_name": name,
+        }, full_sign=True, proto_mode="generic")
 
     async def delete_conversation(self, conversation_id: str) -> dict[str, Any]:
         return await self._t.post("/v1/conversation/delete/", data={
@@ -2464,15 +2474,70 @@ class AsyncDMAPI:
         conversation_id: str,
         text: str,
         *,
+        conversation_type: int = 1,
+        conversation_short_id: int = 0,
         to_user_id: str = "",
         message_type: int = 1,
+        ticket: str = "",
+        client_message_id: str = "",
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "conversation_id": conversation_id, "content": text, "content_type": message_type,
+        """/v1/message/send — send a text message using the confirmed protobuf envelope.
+
+        Matches :meth:`DMAPI.send`: wraps ``SendMessageRequestBody`` inside
+        ``Request{1: cmd, 8: RequestBody{1: ...}}`` and unwraps the reply via
+        :func:`_decode_send_response`. ``to_user_id`` is accepted for backward
+        compatibility and unused on the wire (``conversation_id`` is required).
+        """
+        from ..core.crypto import ProtoBuf
+        from .dm import (
+            _CMD_SEND_MESSAGE,
+            _REQUESTBODY_FIELD_SEND_MESSAGE,
+            _decode_send_response,
+            _new_client_message_id,
+        )
+
+        _ = to_user_id
+        if not ticket:
+            try:
+                detail = await self.conversation_detail(conversation_id)
+                draw = detail.get("_raw", {}) if isinstance(detail, dict) else {}
+                ticket = draw.get("4") or ""
+                if not conversation_short_id:
+                    sid = draw.get("2")
+                    if isinstance(sid, int):
+                        conversation_short_id = sid
+            except Exception:
+                pass
+
+        if not client_message_id:
+            client_message_id = _new_client_message_id()
+
+        send_fields: dict[int, Any] = {
+            1: conversation_id,
+            2: conversation_type,
+            4: text,
+            6: message_type,
+            8: client_message_id,
         }
-        if to_user_id:
-            payload["to_user_id"] = to_user_id
-        return await self._t.post("/v1/message/send/", data=payload, full_sign=True, proto_mode="generic")
+        if conversation_short_id:
+            send_fields[3] = conversation_short_id
+        if ticket:
+            send_fields[7] = ticket
+
+        send_message_body = ProtoBuf(send_fields).to_buf()
+        request_body = ProtoBuf({_REQUESTBODY_FIELD_SEND_MESSAGE: send_message_body}).to_buf()
+        request = ProtoBuf({1: _CMD_SEND_MESSAGE, 8: request_body}).to_buf()
+
+        result = await self._t.post(
+            "/v1/message/send/",
+            content=request,
+            write=True,
+            full_sign=True,
+            proto_mode="generic",
+        )
+        decoded = _decode_send_response(result if isinstance(result, dict) else {})
+        decoded["ok"] = decoded.get("status_code") == 0
+        return decoded
 
     async def send_media(
         self,

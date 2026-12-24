@@ -18,9 +18,10 @@ import httpx
 
 from ..errors import (AuthError, InvalidRequest, RateLimitError, ServerError,
                       TikTokError)
-from ..core.constants import API_BASE
+from ..core.constants import API_BASE, YCRU_BASE
 from ..core.ratelimit import RateLimiter
-from .base import _map_http, _parse_aweme_envelope, _parse_retry_after
+from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
+from .base import _map_http, _merge_headers, _parse_aweme_envelope, _parse_retry_after
 
 DEFAULT_TIMEOUT = 30.0
 MAX_RETRIES = 3
@@ -58,6 +59,15 @@ class AsyncMobileTransport:
             )
         self.device = device
         self._remote_signer = signer
+        self._custom_base_url = bool(
+            base_url
+            and base_url.rstrip("/") != API_BASE.rstrip("/")
+            and base_url.rstrip("/") != YCRU_BASE.rstrip("/")
+            and base_url.rstrip("/") not in IDC_BASE_URLS.values()
+        )
+        if base_url == API_BASE:
+            default_url = YCRU_BASE if getattr(device, "is_authenticated", False) else API_BASE
+            base_url = resolve_idc_base_url(getattr(device, "store_idc", ""), default=default_url)
         self.base_url = base_url.rstrip("/")
         self.max_retries = max_retries
         self.full_sign = full_sign
@@ -231,6 +241,7 @@ class AsyncMobileTransport:
         full_sign: bool | None = None,
         skip_app_id: bool = False,
         bare: bool = False,
+        write: bool = False,
         proto_mode: str = "feed",
         sign_mode: str | None = None,
         argus_proto: dict[str, Any] | None = None,
@@ -259,15 +270,14 @@ class AsyncMobileTransport:
                 merged_params.update({k: str(v) for k, v in params.items()})
             query_string = urlencode(merged_params) if merged_params else ""
             full_url = f"{url}?{query_string}" if query_string else url
-            hdrs: dict[str, str] = {
+            base_hdrs: dict[str, str] = {
                 "User-Agent": self.device.user_agent,
                 "Accept-Encoding": "gzip, deflate",
             }
             cookie = self.device.cookie_string()
             if cookie:
-                hdrs["Cookie"] = cookie
-            if headers:
-                hdrs.update(headers)
+                base_hdrs["Cookie"] = cookie
+            hdrs = _merge_headers(base_hdrs, headers)
         else:
             merged_params = dict(self.device.common_params())
             if skip_app_id:
@@ -294,12 +304,14 @@ class AsyncMobileTransport:
                 skip_app_id=skip_app_id,
             )
 
-            hdrs = dict(self.device.headers(method=method))
+            base_hdrs = dict(self.device.headers(method=method))
             if skip_app_id:
-                hdrs.pop("x-ss-dp", None)
-            hdrs.update(sign_headers)
-            if headers:
-                hdrs.update(headers)
+                base_hdrs.pop("x-ss-dp", None)
+            hdrs = _merge_headers(base_hdrs, sign_headers, headers)
+            if body_bytes is None and json is None:
+                for k in list(hdrs.keys()):
+                    if k.lower() == "x-ss-stub":
+                        hdrs.pop(k, None)
 
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
@@ -349,8 +361,8 @@ class AsyncMobileTransport:
     async def get(self, path: str, *, full_sign: bool | None = None, **kw) -> Any:
         return await self.request("GET", path, full_sign=full_sign, **kw)
 
-    async def post(self, path: str, *, full_sign: bool | None = True, **kw) -> Any:
-        return await self.request("POST", path, full_sign=full_sign, **kw)
+    async def post(self, path: str, *, full_sign: bool | None = True, write: bool = False, **kw) -> Any:
+        return await self.request("POST", path, full_sign=full_sign, write=write, **kw)
 
     async def _sleep(self, attempt: int, retry_after: float | None) -> None:
         if retry_after is not None:

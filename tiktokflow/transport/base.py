@@ -540,6 +540,10 @@ class MobileTransport:
                 if skip_app_id:
                     base_hdrs.pop("x-ss-dp", None)
                 hdrs = _merge_headers(base_hdrs, sign_headers, headers)
+                if body_bytes is None and json is None:
+                    for k in list(hdrs.keys()):
+                        if k.lower() == "x-ss-stub":
+                            hdrs.pop(k, None)
 
             try:
                 resp = self._cffi_read(method, full_url, hdrs, body_bytes, json)
