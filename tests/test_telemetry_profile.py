@@ -176,6 +176,11 @@ class TestTelemetryProfile(unittest.TestCase):
         dom = DomainSelection.for_idc("alisg")
         self.assertEqual(dom.mssdk, "https://mssdk16-normal-alisg.tiktokv.com")
 
+        dom_eu = DomainSelection.for_idc("eu-ttp")
+        self.assertEqual(dom_eu.mssdk, "https://mssdk16-normal-no1a.tiktokv.eu")
+        ios_de_eu = IOSDevice(region="DE", store_idc="eu-ttp")
+        self.assertEqual(ios_de_eu.domain_selection.mssdk, "https://mssdk16-normal-no1a.tiktokv.eu")
+
         dev_and_46 = Device(app_version="46.7.3", store_idc="maliva")
         self.assertEqual(dev_and_46.version_code, "460703")
         self.assertEqual(dev_and_46.manifest_version_code, "2024607030")

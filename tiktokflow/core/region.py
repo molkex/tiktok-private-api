@@ -59,7 +59,7 @@ IDC_DOMAIN_SELECTION: dict[str, dict[str, str]] = {
     "eu-ttp": {
         "normal": "https://api16-normal-c-useast2a.tiktokv.com",
         "applog": "https://log16-normal-useast1a.tiktokv.com",
-        "mssdk": "https://mssdk16-normal-useast1a.tiktokv.com",
+        "mssdk": "https://mssdk16-normal-no1a.tiktokv.eu",
         "webcast": "https://webcast16-normal-c-useast1a.tiktokv.com",
     },
     "ycru": {
