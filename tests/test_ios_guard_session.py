@@ -1,0 +1,233 @@
+"""Unit tests for iOS account export guard key mapping and SignRequest forwarding."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import httpx
+
+import tiktokflow
+from tiktokflow.core.session import SessionBundle
+from tiktokflow.ios import AsyncIOSClient, IOSClient, IOSDevice
+from tiktokflow.transport.signer import RemoteSigner
+
+
+class TestIOSGuardExportMapping(unittest.TestCase):
+    def test_session_bundle_maps_ktt_account_token_guard_keys(self) -> None:
+        raw_priv = bytes.fromhex("11" * 32)
+        export = {
+            "platform": "ios",
+            "device_id": "7683480882107516436",
+            "install_id": "7683482012775565076",
+            "region": "DE",
+            "app_version": "48.2.0",
+            "kTTAccountTokenGuardXTTToken": "xtt-guard-tok",
+            "kTTAccountTokenGuardTsSign": "ts.1.guard-sig",
+            "guard_priv_d": raw_priv,
+            "cookies": {"sessionid": "sess-de-1", "store-idc": "maliva"},
+        }
+
+        bundle = SessionBundle.from_dict(export)
+        self.assertEqual(bundle.token, "xtt-guard-tok")
+        self.assertEqual(bundle.ts_sign, "ts.1.guard-sig")
+        self.assertEqual(bundle.guard_priv_d, "11" * 32)
+        self.assertEqual(bundle.device_token, "")
+        self.assertEqual(bundle.dtoken_sign, "")
+
+        dev = bundle.to_device("ios", build="48.2.0", region="DE")
+        self.assertEqual(dev.token, "xtt-guard-tok")
+        self.assertEqual(dev.ts_sign, "ts.1.guard-sig")
+        self.assertEqual(dev.guard_priv_d, "11" * 32)
+        self.assertEqual(dev.app_version, "48.2.0")
+        self.assertEqual(dev.region, "DE")
+        self.assertEqual(dev.headers()["x-tt-token"], "xtt-guard-tok")
+
+    def test_session_bundle_maps_nested_and_legacy_ios_guard_keys(self) -> None:
+        export = {
+            "device_id": "7001",
+            "install_id": "7002",
+            "cookies": "sessionid=sid1",
+            "extra_info": {
+                "kTTAccountTokenGuardTicket": "ticket-legacy",
+                "kTTAccountTokenGuardTSSign": "ts.1.legacy",
+                "kTTAccountTokenGuardPrivD": "22" * 32,
+            },
+        }
+        bundle = SessionBundle.from_dict(export)
+        self.assertEqual(bundle.token, "ticket-legacy")
+        self.assertEqual(bundle.ts_sign, "ts.1.legacy")
+        self.assertEqual(bundle.guard_priv_d, "22" * 32)
+
+    def test_ios_device_from_dict_maps_ktt_account_token_guard_keys(self) -> None:
+        dev = IOSDevice.from_dict({
+            "device_id": "7001",
+            "install_id": "7002",
+            "region": "DE",
+            "kTTAccountTokenGuardXTTToken": "xtt-tok-2",
+            "kTTAccountTokenGuardTsSign": "ts.1.sig-2",
+            "guard_priv_d": "33" * 32,
+        })
+        self.assertEqual(dev.token, "xtt-tok-2")
+        self.assertEqual(dev.ts_sign, "ts.1.sig-2")
+        self.assertEqual(dev.guard_priv_d, "33" * 32)
+
+    def test_save_and_load_session_env_preserves_guard_priv_d_and_dtoken_sign(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env_path = os.path.join(td, ".secrets.env")
+            Path(env_path).write_text(
+                "TIKTOK_IOS_GUARD_TICKET='stale-ticket'\n"
+                "TIKTOK_IOS_GUARD_TS_SIGN='stale-ts'\n"
+                "TIKTOK_IOS_GUARD_PRIV_D='stale-priv'\n",
+                encoding="utf-8",
+            )
+            dev = IOSDevice(
+                device_id="7683480882107516436",
+                install_id="7683482012775565076",
+                region="DE",
+                session_id="sid-1",
+                token="fresh-xtt",
+                ts_sign="ts.1.fresh",
+                device_token="dtok-1",
+                dtoken_sign="ts.1.dsig-1",
+                guard_priv_d="44" * 32,
+            )
+            dev.save_session_env(env_path)
+
+            loaded = IOSDevice(region="DE")
+            loaded.load_session_env(env_path)
+            self.assertEqual(loaded.token, "fresh-xtt")
+            self.assertEqual(loaded.ts_sign, "ts.1.fresh")
+            self.assertEqual(loaded.device_token, "dtok-1")
+            self.assertEqual(loaded.dtoken_sign, "ts.1.dsig-1")
+            self.assertEqual(loaded.guard_priv_d, "44" * 32)
+
+            bundle = SessionBundle.from_file(env_path)
+            self.assertEqual(bundle.token, "fresh-xtt")
+            self.assertEqual(bundle.ts_sign, "ts.1.fresh")
+            self.assertEqual(bundle.dtoken_sign, "ts.1.dsig-1")
+            self.assertEqual(bundle.guard_priv_d, "44" * 32)
+
+    def test_remote_signer_normalizes_bytes_guard_priv_d_and_forwards_ktt_export(self) -> None:
+        captured: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={
+                    "headers": {
+                        "X-Argus": "a",
+                        "X-Gorgon": "g",
+                        "X-Ladon": "l",
+                        "X-Khronos": "1700000000",
+                    },
+                    "ts": 1700000000,
+                    "guard_omitted": ["device_guard:device_token+dtoken_sign_missing"],
+                },
+            )
+
+        signer = RemoteSigner("https://sign.example.com", "sk_test")
+        signer._client = httpx.Client(transport=httpx.MockTransport(handler))
+        signer.sign(
+            query_string="aid=1233",
+            path="/aweme/v1/create/aweme/",
+            method="POST",
+            device_platform="iphone",
+            token="xtt-tok",
+            ts_sign="ts.1.sig",
+            guard_priv_d=bytes.fromhex("55" * 32),  # type: ignore[arg-type]
+        )
+        self.assertEqual(captured[0]["guard_priv_d"], "55" * 32)
+
+        export = {
+            "platform": "ios",
+            "device_id": "7683480882107516436",
+            "install_id": "7683482012775565076",
+            "region": "DE",
+            "app_version": "48.2.0",
+            "kTTAccountTokenGuardXTTToken": "xtt-de",
+            "kTTAccountTokenGuardTsSign": "ts.1.de",
+            "guard_priv_d": "66" * 32,
+            "cookies": {"sessionid": "sid-de"},
+        }
+        client = IOSClient.from_session(export, signer=signer, region="DE", build="48.2.0")
+        cffi_resp = MagicMock(status_code=200, content=b'{"status_code":0}', headers={})
+        cffi_sess = MagicMock()
+        cffi_sess.post.return_value = cffi_resp
+        with patch.object(client.transport, "_get_cffi_session", return_value=cffi_sess):
+            resp = client.transport.post("/aweme/v1/create/aweme/", data={"text": "hi"}, write=True)
+        self.assertEqual(resp["status_code"], 0)
+        sign_req = captured[-1]
+        self.assertEqual(sign_req["device_platform"], "iphone")
+        self.assertEqual(sign_req["app_version"], "48.2.0")
+        self.assertEqual(sign_req["token"], "xtt-de")
+        self.assertEqual(sign_req["ts_sign"], "ts.1.de")
+        self.assertEqual(sign_req["guard_priv_d"], "66" * 32)
+        self.assertEqual(sign_req["device_token"], "")
+        self.assertEqual(sign_req["dtoken_sign"], "")
+
+
+class TestAsyncIOSGuardExportMapping(unittest.IsolatedAsyncioTestCase):
+    async def test_async_ios_client_from_session_forwards_ktt_guard_fields(self) -> None:
+        signer = MagicMock()
+        signer.sign.return_value = ({"X-Argus": "a"}, 1700000000)
+        export = {
+            "platform": "ios",
+            "device_id": "7683480882107516436",
+            "install_id": "7683482012775565076",
+            "region": "DE",
+            "app_version": "48.2.0",
+            "kTTAccountTokenGuardXTTToken": "xtt-async",
+            "kTTAccountTokenGuardTsSign": "ts.1.async",
+            "guard_priv_d": "77" * 32,
+            "cookies": {"sessionid": "sid-async"},
+        }
+        client = AsyncIOSClient.from_session(export, signer=signer, region="DE", build="48.2.0")
+        self.assertEqual(client.device.token, "xtt-async")
+        self.assertEqual(client.device.ts_sign, "ts.1.async")
+        self.assertEqual(client.device.guard_priv_d, "77" * 32)
+        await client.transport._sign_and_guard(
+            query_string="aid=1233",
+            body=b"text=hi",
+            path="/aweme/v1/create/aweme/",
+            method="POST",
+        )
+        kw = signer.sign.call_args.kwargs
+        self.assertEqual(kw["token"], "xtt-async")
+        self.assertEqual(kw["ts_sign"], "ts.1.async")
+        self.assertEqual(kw["guard_priv_d"], "77" * 32)
+        self.assertEqual(kw["device_platform"], "iphone")
+
+    def test_tiktok_api_factory_preserves_ktt_export_on_ios_48_2_0(self) -> None:
+        export = {
+            "platform": "ios",
+            "device_id": "7683480882107516436",
+            "install_id": "7683482012775565076",
+            "kTTAccountTokenGuardXTTToken": "xtt-factory",
+            "kTTAccountTokenGuardTsSign": "ts.1.factory",
+            "guard_priv_d": "88" * 32,
+            "cookies": {"sessionid": "sid-factory"},
+        }
+        client = tiktokflow.TikTokAPI(
+            api_key="sk_test",
+            platform="ios",
+            region="DE",
+            build="48.2.0",
+            session=export,
+        )
+        try:
+            self.assertEqual(client.device.token, "xtt-factory")
+            self.assertEqual(client.device.ts_sign, "ts.1.factory")
+            self.assertEqual(client.device.guard_priv_d, "88" * 32)
+            self.assertEqual(client.device.region, "DE")
+            self.assertEqual(client.device.app_version, "48.2.0")
+        finally:
+            client.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

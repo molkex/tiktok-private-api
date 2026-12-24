@@ -30,7 +30,7 @@ from ..core.constants import (
     YCRU_HOST,
 )
 from ..core.region import resolve_region
-from ..core.session import merge_raw_cookies
+from ..core.session import extract_guard_fields, merge_raw_cookies
 from ..core.telemetry import (
     DomainSelection,
     HardwareProfile,
@@ -489,6 +489,10 @@ class IOSDevice:
     @classmethod
     def from_dict(cls, data: dict) -> "IOSDevice":
         kwargs = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        guard_fields = extract_guard_fields(data)
+        for field_name, value in guard_fields.items():
+            if value and (field_name not in kwargs or not kwargs[field_name] or isinstance(kwargs[field_name], (bytes, bytearray))):
+                kwargs[field_name] = value
         if isinstance(kwargs.get("hardware_info"), dict):
             kwargs["hardware_info"] = HardwareProfile.from_dict(kwargs["hardware_info"])
         if isinstance(kwargs.get("system_info"), dict):
@@ -592,10 +596,21 @@ class IOSDevice:
         # TIKTOK_IOS_GUARD_TICKET / _TS_SIGN = ticket-guard credentials extracted
         # from the iPhone (NSUserDefaults kTTAccountTokenGuard*). Signed with the
         # attested key (TIKTOK_IOS_GUARD_PRIV_D) they make writes get result:0.
-        token = secrets.get("TIKTOK_IOS_GUARD_TICKET") or pick_tok("TIKTOK_IOS_X_TT_TOKEN", "TIKTOK_X_TT_TOKEN")
+        token = (
+            secrets.get("TIKTOK_IOS_GUARD_XTT_TOKEN")
+            or secrets.get("TIKTOK_IOS_GUARD_TICKET")
+            or secrets.get("kTTAccountTokenGuardXTTToken")
+            or secrets.get("kTTAccountTokenGuardTicket")
+            or pick_tok("TIKTOK_IOS_X_TT_TOKEN", "TIKTOK_X_TT_TOKEN")
+        )
         if token:
             self.token = token
-        ts_sign = secrets.get("TIKTOK_IOS_GUARD_TS_SIGN") or pick_tok("TIKTOK_IOS_TS_SIGN", "TIKTOK_TS_SIGN")
+        ts_sign = (
+            secrets.get("TIKTOK_IOS_GUARD_TS_SIGN")
+            or secrets.get("kTTAccountTokenGuardTsSign")
+            or secrets.get("kTTAccountTokenGuardTSSign")
+            or pick_tok("TIKTOK_IOS_TS_SIGN", "TIKTOK_TS_SIGN")
+        )
         if ts_sign:
             self.ts_sign = ts_sign
         device_token = pick_tok("TIKTOK_IOS_DEVICE_TOKEN", "TIKTOK_DEVICE_TOKEN")
@@ -608,6 +623,7 @@ class IOSDevice:
             secrets.get("TIKTOK_IOS_BDTG_PRIV_D")
             or secrets.get("TIKTOK_IOS_REE_PRIV_D")
             or secrets.get("TIKTOK_IOS_GUARD_PRIV_D")
+            or secrets.get("kTTAccountTokenGuardPrivD")
             or ""
         )
         if guard_priv_d:
@@ -686,13 +702,29 @@ class IOSDevice:
             updates["TIKTOK_IOS_TS_SIGN"] = self.ts_sign
         if self.device_token:
             updates["TIKTOK_IOS_DEVICE_TOKEN"] = self.device_token
+        if self.dtoken_sign:
+            updates["TIKTOK_IOS_DTOKEN_SIGN"] = self.dtoken_sign
+        if self.guard_priv_d:
+            updates["TIKTOK_IOS_BDTG_PRIV_D"] = self.guard_priv_d
+
+        # Keep higher-priority iOS guard aliases in sync when already present so
+        # load_session_env() never reads stale values over newly saved ones.
+        sync_aliases = (
+            ("TIKTOK_IOS_GUARD_TICKET", self.token),
+            ("TIKTOK_IOS_GUARD_TS_SIGN", self.ts_sign),
+            ("TIKTOK_IOS_REE_PRIV_D", self.guard_priv_d),
+            ("TIKTOK_IOS_GUARD_PRIV_D", self.guard_priv_d),
+        )
+        for alias_key, alias_val in sync_aliases:
+            if alias_val and re.search(rf"^{re.escape(alias_key)}=", content, re.MULTILINE):
+                updates[alias_key] = alias_val
 
         for key, value in updates.items():
             if not value:
                 continue
             pattern = re.compile(rf"^{re.escape(key)}=.*$", re.MULTILINE)
             if pattern.search(content):
-                content = pattern.sub(f"{key}={value}", content)
+                content = pattern.sub(lambda _m, line=f"{key}={value}": line, content)
             else:
                 content = content.rstrip("\n") + f"\n{key}={value}\n"
 
