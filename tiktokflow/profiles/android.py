@@ -4,9 +4,17 @@ from __future__ import annotations
 import random
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from ..core.constants import (
+    TIKTOK_AID,
+    TIKTOK_APP_NAME,
+    TIKTOK_LITE_APP_ID,
+    TIKTOK_LITE_APP_NAME,
+    TIKTOK_LITE_PACKAGE,
+    normalize_license_id,
+)
 from ..core.telemetry import (
     HardwareProfile,
     MSSDKState,
@@ -32,8 +40,14 @@ class AndroidBuild:
     passport_sdk_version: str = ""
     h5_sdk_version: str = ""
     release_build: str = ""
+    aid: str = TIKTOK_AID
+    app_name: str = TIKTOK_APP_NAME
+    package_name: str = "com.zhiliaoapp.musically"
+    app_variant: str = "standard"
+    license_id: int | None = None
 
 
+ANDROID_APP_VARIANTS = ("standard", "lite")
 ANDROID_APP_VERSION = "48.0.4"
 
 ANDROID_BUILDS: dict[str, AndroidBuild] = {
@@ -567,8 +581,95 @@ def build_android_telemetry(
     return hw, sys_prof, net, mssdk, record
 
 
-def get_android_build(version: str | None = None) -> AndroidBuild:
-    """Return the versioned AndroidBuild profile (defaults to 48.0.4)."""
+def build_android_lite_profile(
+    *,
+    app_version: str,
+    version_code: str,
+    manifest_version_code: str,
+    channel: str = "googleplay",
+    oec_cs_sdk_version: str = "",
+    bdturing_sdk_version: str = "",
+    license_id: int | str | None = None,
+    impersonate: str = "chrome_android",
+    cronet_version: str = "",
+    ttnet_version: str = "",
+    quic_version: str = "",
+    mssdk_version: str = "",
+    passport_sdk_version: str = "",
+    h5_sdk_version: str = "",
+    release_build: str = "",
+) -> AndroidBuild:
+    """Build an opt-in :class:`AndroidBuild` scaffold for TikTok Lite (``aid=1340``).
+
+    No unverified Lite build numbers or ``license_id`` are bundled. Callers must
+    supply verified ``app_version`` / ``version_code`` / ``manifest_version_code``
+    values. ``license_id`` defaults to ``None`` unless explicitly provided;
+    note that signing ``aid=1340`` requests on ``/v1/sign`` requires an
+    explicit verified ``license_id`` from the caller rather than relying on
+    standard ``aid=1233`` defaults.
+    """
+    eff_version = str(app_version or "").strip()
+    eff_version_code = str(version_code or "").strip()
+    eff_manifest_code = str(manifest_version_code or "").strip()
+    if not eff_version or not eff_version_code or not eff_manifest_code:
+        raise ValueError(
+            "build_android_lite_profile requires non-empty app_version, "
+            "version_code, and manifest_version_code"
+        )
+    eff_license_id: int | None = None
+    if license_id is not None and license_id != "":
+        eff_license_id = normalize_license_id(license_id)
+    return AndroidBuild(
+        app_version=eff_version,
+        version_code=eff_version_code,
+        manifest_version_code=eff_manifest_code,
+        channel=channel,
+        oec_cs_sdk_version=oec_cs_sdk_version,
+        bdturing_sdk_version=bdturing_sdk_version,
+        impersonate=impersonate,
+        cronet_version=cronet_version,
+        ttnet_version=ttnet_version,
+        quic_version=quic_version,
+        mssdk_version=mssdk_version,
+        passport_sdk_version=passport_sdk_version,
+        h5_sdk_version=h5_sdk_version,
+        release_build=release_build,
+        aid=TIKTOK_LITE_APP_ID,
+        app_name=TIKTOK_LITE_APP_NAME,
+        package_name=TIKTOK_LITE_PACKAGE,
+        app_variant="lite",
+        license_id=eff_license_id,
+    )
+
+
+def get_android_build(
+    version: str | None = None,
+    *,
+    app_variant: str = "standard",
+    license_id: int | str | None = None,
+) -> AndroidBuild:
+    """Return the versioned :class:`AndroidBuild` profile (defaults to 48.0.4).
+
+    Set ``app_variant="lite"`` only via :func:`build_android_lite_profile`,
+    which requires explicit verified Lite build codes and leaves
+    ``license_id=None`` unless supplied (``aid=1340`` requires an explicit
+    verified ``license_id`` on ``/v1/sign``).
+    """
+    variant = str(app_variant or "standard").strip().lower()
+    if variant == "lite":
+        raise ValueError(
+            "No bundled verified TikTok Lite (aid=1340) build profile is included; "
+            "use build_android_lite_profile(app_version=..., version_code=..., "
+            "manifest_version_code=..., license_id=...) and supply an explicit verified "
+            "license_id for /v1/sign."
+        )
+    if variant != "standard":
+        raise ValueError(
+            f"Unknown Android app_variant {app_variant!r}; available: {ANDROID_APP_VARIANTS}"
+        )
     if not version or version in ANDROID_BUILDS:
-        return ANDROID_BUILDS[version or ANDROID_APP_VERSION]
+        build = ANDROID_BUILDS[version or ANDROID_APP_VERSION]
+        if license_id is not None and license_id != "":
+            return replace(build, license_id=normalize_license_id(license_id))
+        return build
     raise ValueError(f"Unknown Android build {version!r}; available: {sorted(ANDROID_BUILDS)}")

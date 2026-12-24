@@ -21,7 +21,13 @@ from ..errors import (AuthError, InvalidRequest, RateLimitError, ServerError,
 from ..core.constants import API_BASE, YCRU_BASE
 from ..core.ratelimit import RateLimiter
 from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
-from .base import _map_http, _merge_headers, _parse_aweme_envelope, _parse_retry_after
+from .base import (
+    _device_signing_id_kwargs,
+    _map_http,
+    _merge_headers,
+    _parse_aweme_envelope,
+    _parse_retry_after,
+)
 
 DEFAULT_TIMEOUT = 30.0
 MAX_RETRIES = 3
@@ -213,6 +219,7 @@ class AsyncMobileTransport:
                 sign_count=sign_count,
                 mode=mode,
                 argus_proto=argus_proto,
+                **_device_signing_id_kwargs(self.device),
             )
 
         if inspect.iscoroutinefunction(self._remote_signer.sign):

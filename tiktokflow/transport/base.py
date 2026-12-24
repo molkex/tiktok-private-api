@@ -25,7 +25,13 @@ import httpx
 
 from ..errors import (AuthError, InvalidRequest, RateLimitError, ServerError,
                       TikTokError)
-from ..core.constants import API_BASE, YCRU_BASE
+from ..core.constants import (
+    API_BASE,
+    TIKTOK_AID,
+    YCRU_BASE,
+    normalize_aid,
+    normalize_license_id,
+)
 from ..core.ratelimit import RateLimiter
 from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
 
@@ -74,6 +80,25 @@ def _merge_headers(base: Mapping[str, str], *overlays: Mapping[str, str] | None)
             merged[k] = v
             lower_to_key[kl] = k
     return merged
+
+
+def _device_signing_id_kwargs(device: Any) -> dict[str, Any]:
+    """Return optional ``aid`` / ``license_id`` kwargs when set on ``device``.
+
+    Omits ``aid`` when unset or equal to the default ``"1233"`` and omits
+    ``license_id`` when unset, preserving exact backwards compatibility for
+    existing signers and default payloads.
+    """
+    out: dict[str, Any] = {}
+    raw_aid = getattr(device, "aid", None)
+    if raw_aid is not None and raw_aid != "":
+        norm_aid = normalize_aid(raw_aid)
+        if norm_aid != TIKTOK_AID:
+            out["aid"] = norm_aid
+    raw_license_id = getattr(device, "license_id", None)
+    if raw_license_id is not None and raw_license_id != "":
+        out["license_id"] = normalize_license_id(raw_license_id)
+    return out
 
 
 class MobileTransport:
@@ -285,6 +310,7 @@ class MobileTransport:
             sign_count=sign_count,
             mode=mode,
             argus_proto=argus_proto,
+            **_device_signing_id_kwargs(self.device),
         )
         if rec is not None and hasattr(rec, "bump_sign"):
             rec.bump_sign()

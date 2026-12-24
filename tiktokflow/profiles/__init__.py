@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from .android import (
+    ANDROID_APP_VARIANTS,
     ANDROID_APP_VERSION,
     ANDROID_BUILDS,
     ANDROID_HARDWARE_SPECS,
     AndroidBuild,
+    build_android_lite_profile,
     build_android_telemetry,
     get_android_build,
 )
@@ -35,6 +37,7 @@ from .web import (
 )
 
 __all__ = [
+    "ANDROID_APP_VARIANTS",
     "ANDROID_APP_VERSION",
     "ANDROID_BUILDS",
     "ANDROID_HARDWARE_SPECS",
@@ -54,6 +57,7 @@ __all__ = [
     "WebMSSDKState",
     "WebNavigatorInfo",
     "WebProfile",
+    "build_android_lite_profile",
     "build_android_telemetry",
     "build_ios_telemetry",
     "build_web_device",

@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator, Iterator
 
 import httpx
 
+from ..core.constants import normalize_aid, normalize_license_id
 from ..core.quota import (
     DEFAULT_UPGRADE_URL,
     QuotaStatus,
@@ -729,6 +730,23 @@ def _creator_posts_step(
     return True, next_cursor, True
 
 
+def _apply_optional_signing_ids(
+    payload: dict[str, Any],
+    *,
+    aid: str | int | None,
+    license_id: int | str | None,
+) -> None:
+    """Validate and attach optional ``aid`` / ``license_id`` to ``/v1/sign`` payload.
+
+    Keys are added only when explicitly provided (not ``None`` / ``""``),
+    preserving backwards compatibility with default ``aid="1233"`` payloads.
+    """
+    if aid is not None and aid != "":
+        payload["aid"] = normalize_aid(aid)
+    if license_id is not None and license_id != "":
+        payload["license_id"] = normalize_license_id(license_id)
+
+
 class RemoteSigner:
     def __init__(
         self,
@@ -789,10 +807,15 @@ class RemoteSigner:
         sign_count: int = 0,
         mode: str = "default",
         argus_proto: dict | None = None,
+        aid: str | int | None = None,
+        license_id: int | str | None = None,
     ) -> tuple[dict[str, str], int]:
         """Request signed headers from the signing server.
 
-        Returns (headers_dict, timestamp_used).
+        Returns (headers_dict, timestamp_used). Optional ``aid`` and
+        ``license_id`` are validated and forwarded only when explicitly
+        provided; callers targeting TikTok Lite (``aid="1340"``) should pass
+        an explicit verified ``license_id``.
         """
         payload = {
             "query_string": query_string,
@@ -838,6 +861,7 @@ class RemoteSigner:
             payload["hw_model"] = hw_model
         if sign_count > 0:
             payload["sign_count"] = sign_count
+        _apply_optional_signing_ids(payload, aid=aid, license_id=license_id)
         resp = self._client.post(f"{self._url}/v1/sign", json=payload)
         self._record_quota(resp)
         _handle_error(resp)
@@ -1409,6 +1433,8 @@ class AsyncRemoteSigner:
         sign_count: int = 0,
         mode: str = "default",
         argus_proto: dict | None = None,
+        aid: str | int | None = None,
+        license_id: int | str | None = None,
     ) -> tuple[dict[str, str], int]:
         payload = {
             "query_string": query_string,
@@ -1454,6 +1480,7 @@ class AsyncRemoteSigner:
             payload["hw_model"] = hw_model
         if sign_count > 0:
             payload["sign_count"] = sign_count
+        _apply_optional_signing_ids(payload, aid=aid, license_id=license_id)
         resp = await self._client.post(f"{self._url}/v1/sign", json=payload)
         self._record_quota(resp)
         _handle_error(resp)
