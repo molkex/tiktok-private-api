@@ -6,6 +6,9 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ### Added
 - `ManagedReadUnavailableError` (`ServerError` subclass with `endpoint`, `retry_after`, `charged=False`) exported from `tiktokflow` and raised on HTTP `503` / `managed_read_unavailable` responses from managed-read endpoints (not billed).
+- Handle resolution (`@handle`/username via managed `user_profile`), `max_items`, and cursor-cycle protection on `RemoteSigner.iter_creator_posts` / `AsyncRemoteSigner.iter_creator_posts`.
+- `all_creator_posts(...)` and `full_profile_with_posts(...)` pagination helpers on `RemoteSigner` and `AsyncRemoteSigner`.
+- `tiktokflow full-profile` CLI subcommand and `tiktokflow creator-posts --all` / `--max-items` flags (`fetch_full_profile`, `fetch_all_creator_posts`), preserving 100% backwards compatibility with existing `creator-posts` behavior.
 - `WebUnavailableError` (`ServerError` subclass with `url`, `reason`, `retry_after`) exported from `tiktokflow` for TikTok web `Site Maintenance` HTML and empty HTTP `200` responses.
 - `raise_on_block: bool = False` option and mutable property on `WebClient` and `AsyncWebClient` (plus `last_block_reason` diagnostics) to opt into raising `WebUnavailableError` on web blocks; `download_video` raises `WebUnavailableError` when blocked with no URL.
 - Creation-source helpers and defaults in `tiktokflow.api.upload` (re-exported by `tiktokflow.api.async_endpoints` and `tiktokflow.android.upload`): `DEFAULT_PHOTO_SHOOT_WAY`, `DEFAULT_PHOTO_CONTENT_SOURCE`, `DEFAULT_PHOTO_RECORD_RESULT`, `build_tracking_events(...)`, and `apply_creation_source_overrides(...)`, plus audit notes in `docs/upload_camera_audit.md`.

@@ -110,7 +110,23 @@ subs = signer.transcript("7300000000000000001", lang="eng-US")  # {aweme_id, lan
 
 for comment in signer.iter_comments("7300000000000000001", max_pages=3, limit=50):
     print(comment["cid"], comment["text"])
+
+# Managed creator pagination: accepts a sec_user_id (MS4wLjAB...) or @handle/username
+for post in signer.iter_creator_posts("@nasa", max_pages=5, count=20, max_items=60):
+    print(post["aweme_id"], post.get("desc", ""))
+
+posts = signer.all_creator_posts("@nasa", max_pages=10, count=20, max_items=100)
+bundle = signer.full_profile_with_posts("@nasa", max_pages=5, count=20, max_items=100)
+# bundle -> {user, sec_user_id, posts, post_count, pages_fetched, has_more, next_cursor, cost}
 ```
+
+`iter_creator_posts`, `all_creator_posts`, and `full_profile_with_posts` accept
+either a `sec_user_id` (`MS4wLjAB...`) or a `@handle`/username (resolved via
+managed `user_profile` for 1 quota unit before the first page call), guard
+against cursor cycles, and support `max_pages` (default `10` on
+`iter_creator_posts`, `50` on `all_creator_posts`/`full_profile_with_posts`;
+`None` = no page cap), `count` (1–50), and `max_items` (`full_profile_with_posts`
+also takes `raw_profile=True` and makes a single `user_profile` call).
 
 `user_profile` accepts `username` and/or `sec_user_id` (whitespace and a leading
 `@` are stripped). `comments` takes `aweme_id`, `cursor=0`, `count=20` (1–50).
@@ -131,6 +147,8 @@ CLI and MCP expose all five managed endpoints (all plans incl. Free; JSON output
 tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317
 
 tiktokflow creator-posts @handle --count 20          # 2 units/page; --max-pages N aggregates
+tiktokflow creator-posts @nasa --all --max-items 40  # iter via all_creator_posts (1 + 2/page)
+tiktokflow full-profile @nasa --count 20 --max-pages 3  # profile + paginated posts (1 + 2/page)
 tiktokflow managed-profile @nasa                    # 1 unit -> {user, cost}
 tiktokflow managed-profile --sec-user-id MS4w...    # positional sec_user_id also accepted
 tiktokflow managed-comments 7665075736742530317     # 2 units -> {aweme_id, comments, cursor, has_more, cost, pages}
@@ -141,7 +159,13 @@ tiktokflow managed-transcript 7665075736742530317 --lang eng-US  # 1 unit -> Web
 
 `managed-profile` accepts a `@handle`/username or a `sec_user_id` (`MS4w...`)
 positionally and/or via `--sec-user-id` (a username and a `sec_user_id` may be
-combined). `managed-comments` defaults to one page (`--cursor 0 --count 20 --limit 20
+combined). `creator-posts --all` switches to `RemoteSigner.all_creator_posts`
+(default `--max-pages 50`, optional `--max-items`, resolving `@handle` via
+managed `user_profile` and returning `{identifier, aweme_list, post_count}`).
+`full-profile` calls `RemoteSigner.full_profile_with_posts` (default
+`--max-pages 50`, `--max-pages 0` for profile only, optional `--max-items` and
+`--raw-profile`) and prints `{user, sec_user_id, posts, post_count,
+pages_fetched, has_more, next_cursor, cost}`. `managed-comments` defaults to one page (`--cursor 0 --count 20 --limit 20
 --max-pages 1`); with `--max-pages > 1` it aggregates pages via `iter_comments`
 until `--limit` comments or `--max-pages` pages are reached (raise `--limit` above
 `--count` to read more than one page; `--count` is 1-50). Each fetched page costs

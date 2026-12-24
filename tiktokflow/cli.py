@@ -291,6 +291,112 @@ def fetch_creator_posts(
         }
 
 
+def _validate_managed_pagination_args(
+    *,
+    max_pages: int | None,
+    max_items: int | None = None,
+    min_max_pages: int = 0,
+) -> None:
+    if max_pages is not None:
+        if isinstance(max_pages, bool) or not isinstance(max_pages, int):
+            raise InvalidRequest(f"--max-pages must be an integer >= {min_max_pages}")
+        if max_pages < min_max_pages:
+            raise InvalidRequest(f"--max-pages must be >= {min_max_pages}")
+    if max_items is not None:
+        if isinstance(max_items, bool) or not isinstance(max_items, int):
+            raise InvalidRequest("--max-items must be an integer >= 0")
+        if max_items < 0:
+            raise InvalidRequest("--max-items must be >= 0")
+
+
+def fetch_all_creator_posts(
+    sec_user_id: str,
+    *,
+    max_cursor: int = 0,
+    count: int = 20,
+    max_pages: int | None = 50,
+    max_items: int | None = None,
+    api_key: str = "",
+    signing_server: str = "",
+) -> dict[str, Any]:
+    """Fetch creator posts across pages via ``RemoteSigner.all_creator_posts``.
+
+    Accepts a ``sec_user_id`` (``MS4wLjAB...``) or a TikTok ``@handle``/username
+    (resolved via managed ``GET /v1/data/user_profile`` before fetching posts:
+    1 quota unit for handle resolution + 2 quota units per fetched page).
+    Returns ``{identifier, aweme_list, post_count}``.
+    """
+    key, server = _resolve_auth(api_key, signing_server)
+    if not key:
+        raise AuthError(
+            "Missing API key: pass --api-key or set TIKTOKFLOW_API_KEY "
+            "(get a free key via @tiktok_private_api_bot).",
+            http_status=401,
+        )
+    ident = sec_user_id.strip() if isinstance(sec_user_id, str) else ""
+    if not ident:
+        raise InvalidRequest("Provide a sec_user_id or @handle")
+    _validate_managed_pagination_args(
+        max_pages=max_pages, max_items=max_items, min_max_pages=0,
+    )
+    with RemoteSigner(server, key) as signer:
+        posts = signer.all_creator_posts(
+            ident,
+            max_pages=max_pages,
+            count=count,
+            max_items=max_items,
+            max_cursor=max_cursor,
+        )
+    return {
+        "identifier": ident,
+        "aweme_list": posts,
+        "post_count": len(posts),
+    }
+
+
+def fetch_full_profile(
+    identifier: str,
+    *,
+    max_pages: int | None = 50,
+    count: int = 20,
+    max_items: int | None = None,
+    max_cursor: int = 0,
+    raw_profile: bool = False,
+    api_key: str = "",
+    signing_server: str = "",
+) -> dict[str, Any]:
+    """Fetch a creator's profile and paginated posts via ``RemoteSigner.full_profile_with_posts``.
+
+    Available on all plans including Free; costs 1 quota unit for the profile
+    call plus 2 quota units per fetched posts page. Accepts a ``@handle``,
+    username, or ``sec_user_id`` (``MS4wLjAB...``) and returns
+    ``{user, sec_user_id, posts, post_count, pages_fetched, has_more,
+    next_cursor, cost}``.
+    """
+    key, server = _resolve_auth(api_key, signing_server)
+    if not key:
+        raise AuthError(
+            "Missing API key: pass --api-key or set TIKTOKFLOW_API_KEY "
+            "(get a free key via @tiktok_private_api_bot).",
+            http_status=401,
+        )
+    ident = identifier.strip() if isinstance(identifier, str) else ""
+    if not ident:
+        raise InvalidRequest("Provide a TikTok @handle, username, or sec_user_id")
+    _validate_managed_pagination_args(
+        max_pages=max_pages, max_items=max_items, min_max_pages=0,
+    )
+    with RemoteSigner(server, key) as signer:
+        return signer.full_profile_with_posts(
+            ident,
+            max_pages=max_pages,
+            count=count,
+            max_items=max_items,
+            max_cursor=max_cursor,
+            raw_profile=raw_profile,
+        )
+
+
 def _managed_int_or(value: Any, default: int) -> int:
     if isinstance(value, bool):
         return default
@@ -1178,10 +1284,69 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Fetch a creator's posts via managed read (all plans incl. Free; 2 quota units/page)",
     )
     p_cposts.add_argument("sec_user_id", help="Creator sec_user_id (MS4wLjABAAAA...) or @handle")
-    p_cposts.add_argument("--max-pages", type=int, default=1, help="Maximum pages to fetch (default: 1)")
+    p_cposts.add_argument(
+        "--all",
+        dest="fetch_all",
+        action="store_true",
+        help=(
+            "Paginate via RemoteSigner.all_creator_posts (resolves @handle via managed "
+            "user_profile: 1 unit + 2 units/page; default --max-pages 50)"
+        ),
+    )
+    p_cposts.add_argument(
+        "--max-pages",
+        type=int,
+        default=None,
+        help="Maximum pages to fetch (default: 1, or 50 with --all; 0 allowed with --all)",
+    )
+    p_cposts.add_argument(
+        "--max-items",
+        type=int,
+        default=None,
+        help="Maximum total posts to return (requires --all)",
+    )
     p_cposts.add_argument("--count", type=int, default=20, help="Posts per page (1-50, default: 20)")
     p_cposts.add_argument(
         "--cursor", "--max-cursor", dest="cursor", type=int, default=0, help="Pagination max_cursor",
+    )
+
+    p_fprofile = sub.add_parser(
+        "full-profile",
+        parents=[common_sub],
+        help=(
+            "Fetch a creator's profile and paginated posts via managed read "
+            "(all plans incl. Free and paid; 1 unit + 2 units/page)"
+        ),
+        description=(
+            "Fetch a TikTok creator profile together with paginated posts via "
+            "RemoteSigner.full_profile_with_posts (all plans incl. Free and paid; "
+            "1 quota unit for user_profile + 2 quota units per creator_posts page)."
+        ),
+    )
+    p_fprofile.add_argument(
+        "identifier",
+        help="Creator @handle, username, or sec_user_id (MS4wLjABAAAA...)",
+    )
+    p_fprofile.add_argument(
+        "--max-pages",
+        type=int,
+        default=50,
+        help="Maximum post pages to fetch (default: 50; 0 = profile only)",
+    )
+    p_fprofile.add_argument(
+        "--max-items",
+        type=int,
+        default=None,
+        help="Maximum total posts to return",
+    )
+    p_fprofile.add_argument("--count", type=int, default=20, help="Posts per page (1-50, default: 20)")
+    p_fprofile.add_argument(
+        "--cursor", "--max-cursor", dest="cursor", type=int, default=0, help="Starting pagination max_cursor",
+    )
+    p_fprofile.add_argument(
+        "--raw-profile",
+        action="store_true",
+        help="Keep raw unnormalized user_profile payload",
     )
 
     p_mprofile = sub.add_parser(
@@ -1376,11 +1541,35 @@ def main(argv: Sequence[str] | None = None) -> int:
                 region=args.region,
             )
         elif args.command == "creator-posts":
-            result = fetch_creator_posts(
-                args.sec_user_id,
-                max_cursor=args.cursor,
-                count=args.count,
+            if args.fetch_all:
+                result = fetch_all_creator_posts(
+                    args.sec_user_id,
+                    max_cursor=args.cursor,
+                    count=args.count,
+                    max_pages=50 if args.max_pages is None else args.max_pages,
+                    max_items=args.max_items,
+                    api_key=args.api_key,
+                    signing_server=args.signing_server,
+                )
+            else:
+                if args.max_items is not None:
+                    raise InvalidRequest("--max-items requires --all")
+                result = fetch_creator_posts(
+                    args.sec_user_id,
+                    max_cursor=args.cursor,
+                    count=args.count,
+                    max_pages=1 if args.max_pages is None else args.max_pages,
+                    api_key=args.api_key,
+                    signing_server=args.signing_server,
+                )
+        elif args.command == "full-profile":
+            result = fetch_full_profile(
+                args.identifier,
                 max_pages=args.max_pages,
+                count=args.count,
+                max_items=args.max_items,
+                max_cursor=args.cursor,
+                raw_profile=args.raw_profile,
                 api_key=args.api_key,
                 signing_server=args.signing_server,
             )
