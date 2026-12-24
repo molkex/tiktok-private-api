@@ -587,5 +587,274 @@ class TestEdataCodec48(unittest.TestCase):
         self.assertEqual(sent_envelope[33:45], get_nonce)
 
 
+class TestPassportBdturing48(unittest.TestCase):
+    def setUp(self):
+        bdturing.reset_edata_48_state()
+
+    def tearDown(self):
+        bdturing.reset_edata_48_state()
+
+    def _inline_slide_challenge(self, *, offset_x: int = 237):
+        import numpy as np
+        from PIL import Image
+
+        rng = np.random.default_rng(123)
+        bg = rng.integers(0, 255, (344, 552, 3), dtype=np.uint8)
+        piece = rng.integers(0, 255, (110, 110, 3), dtype=np.uint8)
+        bg[44:154, offset_x:offset_x + 110] = piece
+        bg_buf, piece_buf = io.BytesIO(), io.BytesIO()
+        Image.fromarray(bg).save(bg_buf, format="PNG")
+        Image.fromarray(piece).save(piece_buf, format="PNG")
+        return bg_buf.getvalue(), piece_buf.getvalue()
+
+    def test_default_solver_uses_48_edata_scaling_and_accepts_data_null(self):
+        from tiktokflow.api import passport as passport_mod
+
+        bg_bytes, piece_bytes = self._inline_slide_challenge()
+        inner_get = {
+            "code": 200,
+            "data": {
+                "challenges": [
+                    {
+                        "challenge_code": 99999,
+                        "id": "chal_passport_48",
+                        "mode": "slide",
+                        "question": {
+                            "url1": "https://img/bg.webp",
+                            "url2": "https://img/piece.webp",
+                            "tip_y": 44,
+                            "object1": "o1",
+                            "object2": "o2",
+                            "objects": {
+                                "o1": base64.b64encode(bg_bytes).decode(),
+                                "o2": base64.b64encode(piece_bytes).decode(),
+                            },
+                        },
+                    }
+                ],
+                "version": 2,
+            },
+        }
+        outer_get = {
+            "edata": bdturing.encode_edata_48(
+                inner_get, key=bytes([21] * 32), nonce=bytes([22] * 12),
+            ),
+            "data": {"verify_id": "Verify_passport-48"},
+        }
+        verify_inner = {
+            "code": 200,
+            "data": None,
+            "message": "ok",
+            "msg_code": "200",
+            "msg_sub_code": "success",
+        }
+        verify_wire = {
+            "edata": bdturing.encode_edata_48(
+                verify_inner, key=bytes([23] * 32), nonce=bytes([24] * 12),
+            )
+        }
+        tr = _FakeTransport(_make_ios48_device(), [outer_get, verify_wire])
+
+        ticket = passport_mod._solve_bdturing_ticket(
+            tr, detail="blob", challenge_code=1105,
+        )
+        self.assertEqual(ticket, "")
+        self.assertEqual(tr.sign_calls, 0)
+        self.assertEqual(len(tr.client.requests), 2)
+
+        get_req, verify_req = tr.client.requests
+        get_qs = parse_qs(urlparse(get_req["url"]).query, keep_blank_values=True)
+        self.assertEqual(get_qs["h5_sdk_version"], ["2.35.11"])
+        self.assertEqual(get_qs["h5_sdk_use_type"], ["goofy"])
+        self.assertEqual(get_qs["mobile_container"], ["spark"])
+
+        parsed_verify_url = urlparse(verify_req["url"])
+        self.assertEqual(parsed_verify_url.path, "/captcha/verify")
+        verify_qs = parse_qs(parsed_verify_url.query, keep_blank_values=True)
+        self.assertEqual(verify_qs["verify_id"], ["Verify_passport-48"])
+        self.assertEqual(verify_qs["mode"], ["slide"])
+        self.assertNotIn("x-argus", verify_req["headers"])
+
+        sent = json.loads(verify_req["content"].decode("utf-8"))
+        inner = bdturing.decode_edata_48(sent["edata"])
+        self.assertEqual(inner["modified_img_width"], 288)
+        self.assertEqual(inner["drag_width"], 288)
+        self.assertEqual(inner["verify_id"], "Verify_passport-48")
+        self.assertEqual(inner["mode"], "slide")
+        self.assertLessEqual(abs(inner["reply"][-1]["x"] - 124), 4)
+        self.assertGreaterEqual(inner["reply"][0]["relative_time"], 1)
+
+    def test_solver_48_failure_and_empty_ticket_raise(self):
+        from tiktokflow.api import passport as passport_mod
+
+        challenge = {
+            "data": {
+                "id": "cid_fail",
+                "question": {"url1": "u1", "url2": "u2", "tip_y": 0},
+            }
+        }
+        bg_bytes, piece_bytes = self._inline_slide_challenge()
+        fake_http = [
+            SimpleNamespace(content=bg_bytes),
+            SimpleNamespace(content=piece_bytes),
+        ]
+        tr = _FakeTransport(_make_ios48_device(), [])
+        verify_fail = {
+            "code": 500,
+            "data": {"msg": "VerifyFailedErr"},
+            "msg_code": "500",
+            "msg_sub_code": "verify_err",
+        }
+
+        with (
+            mock.patch.object(bdturing, "fetch_challenge", return_value=challenge),
+            mock.patch.object(bdturing, "verify", return_value=verify_fail),
+            mock.patch("httpx.get", side_effect=fake_http),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            passport_mod._solve_bdturing_ticket(
+                tr, detail="blob", challenge_code=1105,
+            )
+        self.assertIn("VerifyFailedErr", str(ctx.exception))
+
+        fake_http = [
+            SimpleNamespace(content=bg_bytes),
+            SimpleNamespace(content=piece_bytes),
+        ]
+        with (
+            mock.patch.object(bdturing, "fetch_challenge", return_value=challenge),
+            mock.patch.object(bdturing, "verify", return_value={"data": {}}),
+            mock.patch("httpx.get", side_effect=fake_http),
+            self.assertRaises(RuntimeError),
+        ):
+            passport_mod._solve_bdturing_ticket(
+                tr, detail="blob", challenge_code=1105,
+            )
+
+    def test_solver_48_accepts_minimal_code_200_data_null(self):
+        from tiktokflow.api import passport as passport_mod
+
+        challenge = {
+            "data": {
+                "id": "cid_bare_pass",
+                "question": {"url1": "u1", "url2": "u2", "tip_y": 0},
+            }
+        }
+        bg_bytes, piece_bytes = self._inline_slide_challenge()
+        fake_http = [
+            SimpleNamespace(content=bg_bytes),
+            SimpleNamespace(content=piece_bytes),
+        ]
+        tr = _FakeTransport(_make_ios48_device(), [])
+        with (
+            mock.patch.object(bdturing, "fetch_challenge", return_value=challenge),
+            mock.patch.object(
+                bdturing, "verify", return_value={"code": 200, "data": None},
+            ),
+            mock.patch("httpx.get", side_effect=fake_http),
+        ):
+            ticket = passport_mod._solve_bdturing_ticket(
+                tr, detail="blob", challenge_code=1105,
+            )
+        self.assertEqual(ticket, "")
+
+    def test_legacy_mode_still_requires_and_returns_ticket(self):
+        from tiktokflow.api import passport as passport_mod
+
+        challenge = {
+            "data": {
+                "id": "cid_legacy",
+                "question": {"url1": "u1", "url2": "u2", "tip_y": 0},
+            }
+        }
+        bg_bytes, piece_bytes = self._inline_slide_challenge()
+        fake_http = [
+            SimpleNamespace(content=bg_bytes),
+            SimpleNamespace(content=piece_bytes),
+        ]
+        tr = _FakeTransport(_make_ios48_device(), [])
+
+        with (
+            mock.patch.object(bdturing, "fetch_challenge", return_value=challenge) as fetch_mock,
+            mock.patch.object(
+                bdturing, "verify", return_value={"data": {"ticket": "LEGACY_T"}},
+            ) as verify_mock,
+            mock.patch("httpx.get", side_effect=fake_http),
+        ):
+            ticket = passport_mod._solve_bdturing_ticket(
+                tr, detail="blob", challenge_code=1105, use_48=False,
+            )
+        self.assertEqual(ticket, "LEGACY_T")
+        fetch_mock.assert_called_once_with(tr, challenge_code=1105, detail="blob")
+        self.assertNotIn("use_48", verify_mock.call_args.kwargs)
+
+        fake_http = [
+            SimpleNamespace(content=bg_bytes),
+            SimpleNamespace(content=piece_bytes),
+        ]
+        with (
+            mock.patch.object(bdturing, "fetch_challenge", return_value=challenge),
+            mock.patch.object(bdturing, "verify", return_value={"data": {}}),
+            mock.patch("httpx.get", side_effect=fake_http),
+            self.assertRaises(RuntimeError),
+        ):
+            passport_mod._solve_bdturing_ticket(
+                tr, detail="blob", challenge_code=1105, use_48=False,
+            )
+
+    def test_captcha_retry_accepts_48_server_side_pass_without_ticket(self):
+        from tiktokflow.api import passport as passport_mod
+
+        blocked = {
+            "message": "error",
+            "data": {"verify_center_decision_conf": "blob_48"},
+        }
+        seen_calls: list[str | None] = []
+
+        def fake_call(captcha):
+            seen_calls.append(captcha)
+            if len(seen_calls) == 1:
+                return blocked
+            return {"status_code": 0, "message": "success"}
+
+        tr = _FakeTransport(_make_ios48_device(), [])
+        with mock.patch.object(
+            passport_mod, "_solve_bdturing_ticket", return_value="",
+        ) as solve_mock, mock.patch("time.sleep"):
+            out = passport_mod._captcha_retry(
+                tr, fake_call, label="send_email_code(register)",
+            )
+        self.assertEqual(out["status_code"], 0)
+        self.assertEqual(seen_calls, [None, None])
+        solve_mock.assert_called_once_with(
+            tr, detail="blob_48", challenge_code=1105, use_48=True,
+        )
+
+    def test_captcha_retry_forwards_explicit_legacy_mode(self):
+        from tiktokflow.api import passport as passport_mod
+
+        blocked = {"error_code": 1105, "message": "error"}
+        seen_calls: list[str | None] = []
+
+        def fake_call(captcha):
+            seen_calls.append(captcha)
+            if captcha is None:
+                return blocked
+            return {"status_code": 0}
+
+        tr = _FakeTransport(_make_ios48_device(), [])
+        with mock.patch.object(
+            passport_mod, "_solve_bdturing_ticket", return_value="LEGACY_TICKET",
+        ) as solve_mock, mock.patch("time.sleep"):
+            out = passport_mod._captcha_retry(
+                tr, fake_call, label="legacy", use_48=False,
+            )
+        self.assertEqual(out, {"status_code": 0})
+        self.assertEqual(seen_calls, [None, "LEGACY_TICKET"])
+        solve_mock.assert_called_once_with(
+            tr, detail="", challenge_code=1105, use_48=False,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
