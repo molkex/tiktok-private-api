@@ -543,6 +543,45 @@ def _unexpected_managed_read_response(
     )
 
 
+_SEC_USER_ID_PREFIX = "MS4wLjAB"
+
+
+def _is_sec_user_id(value: str) -> bool:
+    return value.startswith(_SEC_USER_ID_PREFIX)
+
+
+def _normalize_creator_identifier(identifier: Any, endpoint: str) -> tuple[str, bool]:
+    """Normalize a ``sec_user_id`` or ``username``/``@handle``.
+
+    Returns ``(value, is_sec_user_id)``. When ``is_sec_user_id`` is False,
+    leading ``@`` characters and surrounding whitespace are stripped so the
+    value can be passed straight to ``user_profile(username=...)``.
+    """
+    if not isinstance(identifier, str):
+        raise InvalidRequest(f"{endpoint}: sec_user_id or username is required")
+    raw = identifier.strip()
+    if not raw:
+        raise InvalidRequest(f"{endpoint}: sec_user_id or username is required")
+    if _is_sec_user_id(raw):
+        return raw, True
+    handle = raw
+    while handle.startswith("@"):
+        handle = handle[1:].strip()
+    if not handle:
+        raise InvalidRequest(f"{endpoint}: sec_user_id or username is required")
+    return handle, False
+
+
+def _extract_sec_uid_from_profile(profile: Any) -> str:
+    if not isinstance(profile, dict):
+        return ""
+    user = profile.get("user")
+    if not isinstance(user, dict):
+        return ""
+    raw = user.get("sec_uid")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def _creator_posts_page_items(
     page: Any, current_cursor: int
 ) -> tuple[list[dict[str, Any]], int | None, bool]:
@@ -557,12 +596,69 @@ def _creator_posts_page_items(
     if raw_cursor is None:
         raw_cursor = page.get("cursor")
     try:
-        next_cursor = int(raw_cursor) if raw_cursor is not None else None
+        next_cursor = (
+            int(raw_cursor)
+            if raw_cursor is not None and not isinstance(raw_cursor, bool)
+            else None
+        )
     except (TypeError, ValueError):
         next_cursor = None
     if next_cursor is None or next_cursor == current_cursor:
         has_more = False
     return items, next_cursor, has_more
+
+
+def _validate_creator_posts_pagination(
+    identifier: Any,
+    max_pages: Any,
+    count: Any,
+    max_items: Any,
+    max_cursor: Any,
+    *,
+    endpoint: str,
+    limit_name: str = "max_items",
+) -> tuple[str, bool, int, int, int | None, int | None]:
+    """Validate pagination arguments for creator-posts helpers."""
+    value, is_sec = _normalize_creator_identifier(identifier, endpoint)
+    if isinstance(max_cursor, bool):
+        raise InvalidRequest(f"{endpoint}: max_cursor must be an integer >= 0")
+    try:
+        cursor = int(max_cursor)
+    except (TypeError, ValueError):
+        raise InvalidRequest(f"{endpoint}: max_cursor must be an integer >= 0") from None
+    if cursor < 0:
+        raise InvalidRequest(f"{endpoint}: max_cursor must be >= 0")
+    if isinstance(count, bool):
+        raise InvalidRequest(f"{endpoint}: count must be an integer between 1 and 50")
+    try:
+        page_size = int(count)
+    except (TypeError, ValueError):
+        raise InvalidRequest(f"{endpoint}: count must be an integer between 1 and 50") from None
+    if not 1 <= page_size <= 50:
+        raise InvalidRequest(f"{endpoint}: count must be an integer between 1 and 50")
+    if max_pages is None:
+        pages: int | None = None
+    else:
+        if isinstance(max_pages, bool):
+            raise InvalidRequest(f"{endpoint}: max_pages must be an integer >= 0")
+        try:
+            pages = int(max_pages)
+        except (TypeError, ValueError):
+            raise InvalidRequest(f"{endpoint}: max_pages must be an integer >= 0") from None
+        if pages < 0:
+            raise InvalidRequest(f"{endpoint}: max_pages must be >= 0")
+    if max_items is None:
+        limit_items: int | None = None
+    else:
+        if isinstance(max_items, bool):
+            raise InvalidRequest(f"{endpoint}: {limit_name} must be an integer >= 0")
+        try:
+            limit_items = int(max_items)
+        except (TypeError, ValueError):
+            raise InvalidRequest(f"{endpoint}: {limit_name} must be an integer >= 0") from None
+        if limit_items < 0:
+            raise InvalidRequest(f"{endpoint}: {limit_name} must be >= 0")
+    return value, is_sec, cursor, page_size, pages, limit_items
 
 
 def _iter_creator_posts_args(
@@ -571,38 +667,61 @@ def _iter_creator_posts_args(
     count: Any,
     limit: Any,
     max_cursor: Any,
-) -> tuple[str, int, int, int | None, int | None]:
+    max_items: Any = None,
+) -> tuple[str, bool, int, int, int | None, int | None]:
     """Validate ``iter_creator_posts`` arguments and return normalized values."""
-    params = _creator_posts_params(sec_user_id, max_cursor, count)
-    if max_pages is None:
-        pages: int | None = None
-    else:
-        if isinstance(max_pages, bool):
-            raise InvalidRequest("iter_creator_posts: max_pages must be an integer >= 0")
-        try:
-            pages = int(max_pages)
-        except (TypeError, ValueError):
-            raise InvalidRequest("iter_creator_posts: max_pages must be an integer >= 0") from None
-        if pages < 0:
-            raise InvalidRequest("iter_creator_posts: max_pages must be >= 0")
-    if limit is None:
-        max_items: int | None = None
-    else:
-        if isinstance(limit, bool):
-            raise InvalidRequest("iter_creator_posts: limit must be an integer >= 0")
-        try:
-            max_items = int(limit)
-        except (TypeError, ValueError):
-            raise InvalidRequest("iter_creator_posts: limit must be an integer >= 0") from None
-        if max_items < 0:
-            raise InvalidRequest("iter_creator_posts: limit must be >= 0")
-    return (
-        params["sec_user_id"],
-        int(params["max_cursor"]),
-        int(params["count"]),
-        pages,
-        max_items,
+    if limit is not None and max_items is not None:
+        raise InvalidRequest("iter_creator_posts: pass either limit or max_items, not both")
+    effective_limit = limit if limit is not None else max_items
+    limit_name = "limit" if limit is not None else "max_items"
+    return _validate_creator_posts_pagination(
+        sec_user_id,
+        max_pages,
+        count,
+        effective_limit,
+        max_cursor,
+        endpoint="iter_creator_posts",
+        limit_name=limit_name,
     )
+
+
+def _creator_posts_step(
+    page: Any,
+    *,
+    cursor: int,
+    seen_cursors: set[int],
+    posts: list[dict[str, Any]],
+    max_items: int | None,
+) -> tuple[bool, int, bool]:
+    """Consume one page into ``posts``.
+
+    Returns ``(should_continue, next_cursor, has_more)``.
+    """
+    items, next_cursor, has_more = _creator_posts_page_items(page, cursor)
+    if not items:
+        return False, cursor, False
+    if max_items is not None:
+        remaining = max_items - len(posts)
+        if remaining <= 0:
+            return False, cursor, True
+        if len(items) > remaining:
+            posts.extend(items[:remaining])
+            return False, cursor, True
+        posts.extend(items)
+        if len(posts) >= max_items:
+            can_continue = (
+                has_more and next_cursor is not None and next_cursor not in seen_cursors
+            )
+            final_cursor = next_cursor if (next_cursor is not None and not has_more) else (
+                next_cursor if can_continue else cursor
+            )
+            return False, final_cursor, can_continue
+    else:
+        posts.extend(items)
+    if not has_more or next_cursor is None or next_cursor in seen_cursors:
+        final_cursor = next_cursor if (next_cursor is not None and not has_more) else cursor
+        return False, final_cursor, False
+    return True, next_cursor, True
 
 
 class RemoteSigner:
@@ -1014,6 +1133,19 @@ class RemoteSigner:
                 return
             current = next_cursor
 
+    def _resolve_creator_sec_user_id(
+        self, value: str, is_sec: bool, *, endpoint: str
+    ) -> str:
+        if is_sec:
+            return value
+        profile = self.user_profile(username=value)
+        sec = _extract_sec_uid_from_profile(profile)
+        if not sec:
+            raise InvalidRequest(
+                f"{endpoint}: could not resolve username {value!r} to a sec_user_id"
+            )
+        return sec
+
     def iter_creator_posts(
         self,
         sec_user_id: str,
@@ -1021,41 +1153,52 @@ class RemoteSigner:
         *,
         count: int = 20,
         limit: int | None = None,
+        max_items: int | None = None,
         max_cursor: int = 0,
     ) -> Iterator[dict[str, Any]]:
         """Yield individual posts across pages of :meth:`creator_posts`.
 
-        Follows ``max_cursor`` while ``has_more`` is truthy, stopping at
-        ``max_pages`` (``None`` = no page cap), ``limit`` items, an empty page,
-        or when the cursor stops advancing. Each fetched page costs 2 quota units.
+        Accepts either a ``sec_user_id`` (``MS4wLjAB...``) or a TikTok
+        ``username``/``@handle`` (resolved via :meth:`user_profile` before the
+        first page request). Follows ``max_cursor`` while ``has_more`` is
+        truthy, stopping at ``max_pages`` (``None`` = no page cap), ``limit`` /
+        ``max_items``, an empty page, or when the cursor repeats/cycles.
+        Each fetched page costs 2 quota units (plus 1 unit if resolving a
+        handle).
         """
-        sec, start_cursor, page_size, pages, max_items = _iter_creator_posts_args(
-            sec_user_id, max_pages, count, limit, max_cursor,
+        value, is_sec, start_cursor, page_size, pages, eff_limit = _iter_creator_posts_args(
+            sec_user_id, max_pages, count, limit, max_cursor, max_items=max_items,
         )
         return self._iter_creator_posts(
-            sec,
+            value,
+            is_sec=is_sec,
             max_cursor=start_cursor,
             count=page_size,
             max_pages=pages,
-            limit=max_items,
+            limit=eff_limit,
         )
 
     def _iter_creator_posts(
         self,
-        sec_user_id: str,
+        identifier: str,
         *,
+        is_sec: bool,
         max_cursor: int,
         count: int,
         max_pages: int | None,
         limit: int | None,
     ) -> Iterator[dict[str, Any]]:
-        if limit is not None and limit <= 0:
+        if (limit is not None and limit <= 0) or (max_pages is not None and max_pages <= 0):
             return
+        sec_uid = self._resolve_creator_sec_user_id(
+            identifier, is_sec, endpoint="iter_creator_posts",
+        )
         cursor = max_cursor
+        seen_cursors: set[int] = {cursor}
         yielded = 0
         page_idx = 0
         while max_pages is None or page_idx < max_pages:
-            page = self.creator_posts(sec_user_id, max_cursor=cursor, count=count)
+            page = self.creator_posts(sec_uid, max_cursor=cursor, count=count)
             items, next_cursor, has_more = _creator_posts_page_items(page, cursor)
             page_idx += 1
             if not items:
@@ -1065,9 +1208,124 @@ class RemoteSigner:
                 yielded += 1
                 if limit is not None and yielded >= limit:
                     return
-            if not has_more or next_cursor is None or next_cursor == cursor:
+            if not has_more or next_cursor is None or next_cursor in seen_cursors:
                 return
+            seen_cursors.add(next_cursor)
             cursor = next_cursor
+
+    def all_creator_posts(
+        self,
+        sec_user_id: str,
+        *,
+        max_pages: int | None = 50,
+        count: int = 20,
+        max_items: int | None = None,
+        max_cursor: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Fetch all posts for a creator as a list.
+
+        Accepts a ``sec_user_id`` (``MS4wLjAB...``) or ``username``/``@handle``
+        and automatically paginates until exhaustion, an empty page, a
+        repeated/cyclic cursor, ``max_pages`` (default ``50``), or
+        ``max_items``.
+        """
+        value, is_sec, start_cursor, page_size, pages, eff_limit = (
+            _validate_creator_posts_pagination(
+                sec_user_id,
+                max_pages,
+                count,
+                max_items,
+                max_cursor,
+                endpoint="all_creator_posts",
+            )
+        )
+        return list(
+            self._iter_creator_posts(
+                value,
+                is_sec=is_sec,
+                max_cursor=start_cursor,
+                count=page_size,
+                max_pages=pages,
+                limit=eff_limit,
+            )
+        )
+
+    def full_profile_with_posts(
+        self,
+        identifier: str,
+        *,
+        max_pages: int | None = 50,
+        count: int = 20,
+        max_items: int | None = None,
+        max_cursor: int = 0,
+        raw_profile: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch a creator's profile and all paginated posts in one call.
+
+        Accepts a ``sec_user_id`` (``MS4wLjAB...``) or ``username``/``@handle``.
+        Calls :meth:`user_profile` once (no double charge for handle
+        resolution), then paginates :meth:`creator_posts` until exhaustion, an
+        empty page, a repeated/cyclic cursor, ``max_pages`` (default ``50``),
+        or ``max_items``. Returns ``{user, sec_user_id, posts, post_count,
+        pages_fetched, has_more, next_cursor, cost}``.
+        """
+        value, is_sec, start_cursor, page_size, pages, eff_limit = (
+            _validate_creator_posts_pagination(
+                identifier,
+                max_pages,
+                count,
+                max_items,
+                max_cursor,
+                endpoint="full_profile_with_posts",
+            )
+        )
+        if is_sec:
+            profile = self.user_profile(sec_user_id=value, raw=raw_profile)
+        else:
+            profile = self.user_profile(username=value, raw=raw_profile)
+        extracted_sec = _extract_sec_uid_from_profile(profile)
+        sec_uid = extracted_sec or (value if is_sec else "")
+        if not sec_uid:
+            raise InvalidRequest(
+                f"full_profile_with_posts: could not resolve username {value!r} to a sec_user_id"
+            )
+        user = profile.get("user") if isinstance(profile, dict) else {}
+        if not isinstance(user, dict):
+            user = {}
+        total_cost = _int_field(profile.get("cost"), _USER_PROFILE_COST) if isinstance(profile, dict) else _USER_PROFILE_COST
+        posts: list[dict[str, Any]] = []
+        pages_fetched = 0
+        cursor = start_cursor
+        final_cursor = start_cursor
+        final_has_more = False
+        seen_cursors: set[int] = {cursor}
+        if (eff_limit is None or eff_limit > 0) and (pages is None or pages > 0):
+            while pages is None or pages_fetched < pages:
+                page = self.creator_posts(sec_uid, max_cursor=cursor, count=page_size)
+                pages_fetched += 1
+                if isinstance(page, dict):
+                    total_cost += _int_field(page.get("cost"), 2)
+                keep_going, final_cursor, final_has_more = _creator_posts_step(
+                    page,
+                    cursor=cursor,
+                    seen_cursors=seen_cursors,
+                    posts=posts,
+                    max_items=eff_limit,
+                )
+                if not keep_going:
+                    break
+                seen_cursors.add(final_cursor)
+                cursor = final_cursor
+        return {
+            "user": user,
+            "sec_user_id": sec_uid,
+            "posts": posts,
+            "post_count": len(posts),
+            "pages_fetched": pages_fetched,
+            "has_more": final_has_more,
+            "next_cursor": final_cursor,
+            "cost": total_cost,
+        }
 
     def close(self) -> None:
         self._client.close()
@@ -1405,6 +1663,19 @@ class AsyncRemoteSigner:
                 return
             current = next_cursor
 
+    async def _resolve_creator_sec_user_id(
+        self, value: str, is_sec: bool, *, endpoint: str
+    ) -> str:
+        if is_sec:
+            return value
+        profile = await self.user_profile(username=value)
+        sec = _extract_sec_uid_from_profile(profile)
+        if not sec:
+            raise InvalidRequest(
+                f"{endpoint}: could not resolve username {value!r} to a sec_user_id"
+            )
+        return sec
+
     def iter_creator_posts(
         self,
         sec_user_id: str,
@@ -1412,36 +1683,43 @@ class AsyncRemoteSigner:
         *,
         count: int = 20,
         limit: int | None = None,
+        max_items: int | None = None,
         max_cursor: int = 0,
     ) -> AsyncIterator[dict[str, Any]]:
         """Async counterpart of :meth:`RemoteSigner.iter_creator_posts`."""
-        sec, start_cursor, page_size, pages, max_items = _iter_creator_posts_args(
-            sec_user_id, max_pages, count, limit, max_cursor,
+        value, is_sec, start_cursor, page_size, pages, eff_limit = _iter_creator_posts_args(
+            sec_user_id, max_pages, count, limit, max_cursor, max_items=max_items,
         )
         return self._iter_creator_posts(
-            sec,
+            value,
+            is_sec=is_sec,
             max_cursor=start_cursor,
             count=page_size,
             max_pages=pages,
-            limit=max_items,
+            limit=eff_limit,
         )
 
     async def _iter_creator_posts(
         self,
-        sec_user_id: str,
+        identifier: str,
         *,
+        is_sec: bool,
         max_cursor: int,
         count: int,
         max_pages: int | None,
         limit: int | None,
     ) -> AsyncIterator[dict[str, Any]]:
-        if limit is not None and limit <= 0:
+        if (limit is not None and limit <= 0) or (max_pages is not None and max_pages <= 0):
             return
+        sec_uid = await self._resolve_creator_sec_user_id(
+            identifier, is_sec, endpoint="iter_creator_posts",
+        )
         cursor = max_cursor
+        seen_cursors: set[int] = {cursor}
         yielded = 0
         page_idx = 0
         while max_pages is None or page_idx < max_pages:
-            page = await self.creator_posts(sec_user_id, max_cursor=cursor, count=count)
+            page = await self.creator_posts(sec_uid, max_cursor=cursor, count=count)
             items, next_cursor, has_more = _creator_posts_page_items(page, cursor)
             page_idx += 1
             if not items:
@@ -1451,9 +1729,111 @@ class AsyncRemoteSigner:
                 yielded += 1
                 if limit is not None and yielded >= limit:
                     return
-            if not has_more or next_cursor is None or next_cursor == cursor:
+            if not has_more or next_cursor is None or next_cursor in seen_cursors:
                 return
+            seen_cursors.add(next_cursor)
             cursor = next_cursor
+
+    async def all_creator_posts(
+        self,
+        sec_user_id: str,
+        *,
+        max_pages: int | None = 50,
+        count: int = 20,
+        max_items: int | None = None,
+        max_cursor: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Async counterpart of :meth:`RemoteSigner.all_creator_posts`."""
+        value, is_sec, start_cursor, page_size, pages, eff_limit = (
+            _validate_creator_posts_pagination(
+                sec_user_id,
+                max_pages,
+                count,
+                max_items,
+                max_cursor,
+                endpoint="all_creator_posts",
+            )
+        )
+        return [
+            item
+            async for item in self._iter_creator_posts(
+                value,
+                is_sec=is_sec,
+                max_cursor=start_cursor,
+                count=page_size,
+                max_pages=pages,
+                limit=eff_limit,
+            )
+        ]
+
+    async def full_profile_with_posts(
+        self,
+        identifier: str,
+        *,
+        max_pages: int | None = 50,
+        count: int = 20,
+        max_items: int | None = None,
+        max_cursor: int = 0,
+        raw_profile: bool = False,
+    ) -> dict[str, Any]:
+        """Async counterpart of :meth:`RemoteSigner.full_profile_with_posts`."""
+        value, is_sec, start_cursor, page_size, pages, eff_limit = (
+            _validate_creator_posts_pagination(
+                identifier,
+                max_pages,
+                count,
+                max_items,
+                max_cursor,
+                endpoint="full_profile_with_posts",
+            )
+        )
+        if is_sec:
+            profile = await self.user_profile(sec_user_id=value, raw=raw_profile)
+        else:
+            profile = await self.user_profile(username=value, raw=raw_profile)
+        extracted_sec = _extract_sec_uid_from_profile(profile)
+        sec_uid = extracted_sec or (value if is_sec else "")
+        if not sec_uid:
+            raise InvalidRequest(
+                f"full_profile_with_posts: could not resolve username {value!r} to a sec_user_id"
+            )
+        user = profile.get("user") if isinstance(profile, dict) else {}
+        if not isinstance(user, dict):
+            user = {}
+        total_cost = _int_field(profile.get("cost"), _USER_PROFILE_COST) if isinstance(profile, dict) else _USER_PROFILE_COST
+        posts: list[dict[str, Any]] = []
+        pages_fetched = 0
+        cursor = start_cursor
+        final_cursor = start_cursor
+        final_has_more = False
+        seen_cursors: set[int] = {cursor}
+        if (eff_limit is None or eff_limit > 0) and (pages is None or pages > 0):
+            while pages is None or pages_fetched < pages:
+                page = await self.creator_posts(sec_uid, max_cursor=cursor, count=page_size)
+                pages_fetched += 1
+                if isinstance(page, dict):
+                    total_cost += _int_field(page.get("cost"), 2)
+                keep_going, final_cursor, final_has_more = _creator_posts_step(
+                    page,
+                    cursor=cursor,
+                    seen_cursors=seen_cursors,
+                    posts=posts,
+                    max_items=eff_limit,
+                )
+                if not keep_going:
+                    break
+                seen_cursors.add(final_cursor)
+                cursor = final_cursor
+        return {
+            "user": user,
+            "sec_user_id": sec_uid,
+            "posts": posts,
+            "post_count": len(posts),
+            "pages_fetched": pages_fetched,
+            "has_more": final_has_more,
+            "next_cursor": final_cursor,
+            "cost": total_cost,
+        }
 
     async def aclose(self) -> None:
         await self._client.aclose()
