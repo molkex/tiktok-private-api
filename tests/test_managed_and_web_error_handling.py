@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import tomllib
 import unittest
 import warnings
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -12,7 +14,9 @@ from tiktokflow import (
     ManagedReadUnavailableError,
     QuotaExceededError,
     ServerError,
+    TikTokAPI,
     WebUnavailableError,
+    _create_async_client,
 )
 from tiktokflow.cli import _error_payload
 from tiktokflow.core.quota import parse_retry_after, raise_for_signer_error
@@ -389,6 +393,30 @@ class TestWebClientMaintenanceAndEmpty200(unittest.TestCase):
         self.assertIsNone(wc.last_block_reason)
         wc.close()
 
+    def test_tiktok_api_web_forwards_raise_on_block(self) -> None:
+        default_wc = TikTokAPI(platform="web")
+        try:
+            self.assertFalse(default_wc.raise_on_block)
+        finally:
+            default_wc.close()
+
+        for plat in ("web", "web_desktop", "web_ios", "web_android"):
+            wc = TikTokAPI(platform=plat, raise_on_block=True)
+            try:
+                self.assertTrue(wc.raise_on_block, f"{plat} must forward raise_on_block")
+                wc._send_raw = lambda *_a, **_kw: (200, {}, SITE_MAINTENANCE_HTML)  # type: ignore[method-assign]
+                with self.assertRaises(WebUnavailableError) as ctx:
+                    wc.video_detail(AWEME)
+                self.assertEqual(ctx.exception.reason, "site_maintenance")
+            finally:
+                wc.close()
+
+    def test_sdist_only_include_contains_changelog(self) -> None:
+        pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        only_include = data["tool"]["hatch"]["build"]["targets"]["sdist"]["only-include"]
+        self.assertIn("CHANGELOG.md", only_include)
+
 
 class TestAsyncWebClientBlockHandling(unittest.IsolatedAsyncioTestCase):
     async def test_async_web_client_forwards_raise_on_block_and_exposes_reason(self) -> None:
@@ -512,6 +540,18 @@ class TestAsyncWebClientBlockHandling(unittest.IsolatedAsyncioTestCase):
             awc._sync._send_raw = lambda *_a, **_kw: (200, {}, json.dumps({"ok": True}))  # type: ignore[method-assign]
             self.assertEqual(await awc.search_videos("cats"), {"ok": True})
             self.assertIsNone(awc.last_block_reason)
+
+    async def test_create_async_client_web_forwards_raise_on_block(self) -> None:
+        async with _create_async_client(platform="web") as awc_default:
+            self.assertFalse(awc_default.raise_on_block)
+
+        for plat in ("web", "web_desktop", "web_ios", "web_android"):
+            async with _create_async_client(platform=plat, raise_on_block=True) as awc:
+                self.assertTrue(awc.raise_on_block, f"{plat} must forward raise_on_block")
+                awc._sync._send_raw = lambda *_a, **_kw: (200, {}, SITE_MAINTENANCE_HTML)  # type: ignore[method-assign]
+                with self.assertRaises(WebUnavailableError) as ctx:
+                    await awc.video_detail(AWEME)
+                self.assertEqual(ctx.exception.reason, "site_maintenance")
 
 
 if __name__ == "__main__":

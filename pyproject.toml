@@ -48,5 +48,5 @@ packages = ["tiktokflow"]
 exclude = ["**/__pycache__", "**/*.py[cod]"]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["tiktokflow", "README.md", "LICENSE", "pyproject.toml", "SKILL.md", "llms.txt"]
+only-include = ["tiktokflow", "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml", "SKILL.md", "llms.txt"]
 exclude = ["**/__pycache__", "**/*.py[cod]"]

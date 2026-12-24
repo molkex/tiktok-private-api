@@ -74,6 +74,7 @@ def TikTokAPI(
     region: str | None = None,
     web_variant: str = "desktop",
     strict_audit: bool = False,
+    raise_on_block: bool = False,
     auto_geo: bool | None = None,
     auto_device: bool = False,
     device_model: str | None = None,
@@ -128,6 +129,7 @@ def TikTokAPI(
             timeout=timeout,
             auto_geo=auto_geo,
             strict_audit=strict_audit,
+            raise_on_block=raise_on_block,
         )
         if strict_audit:
             errors = [i for i in client.audit() if i.severity == "error"]
