@@ -4,6 +4,12 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
+### Added
+- **Live-verified TikTok 48.x Slide Captcha (`bdturing` ChaCha20 `edata` codec):** implemented pure-stdlib `encode_edata_48` / `decode_edata_48` (`0x01 || key(32) || nonce(12) || ChaCha20 XOR json`, H5 VM `56142` bytecode `49`/`50`), `288px` CSS coordinate scaling (`scale_slide_offset`), 48.x drag trajectories (`gen_trajectory_48`), and `use_48=True` flow in `tiktokflow/core/bdturing.py`. Verified live against TikTok (`code=200, msg_sub_code="success"`).
+- **Expanded `tiktokflow-mcp` MCP Server (23 tools):** added `full_profile_with_posts`, `all_creator_posts`, `shop_search_products`, `shop_product_detail`, `shop_product_reviews`, `shop_seller_info`, and offline `live_decode_frame` (pure-Python `PushFrame` decoder, zero network/API key).
+
 ## [0.8.9] - 2026-12-24
 
 ### Added
