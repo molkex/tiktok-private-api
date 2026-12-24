@@ -274,7 +274,8 @@ SDK behavior worth knowing: the mobile transport already retries **reads** on
 429/5xx internally (`max_retries=3` default) with backoff and never replays
 writes. Managed read methods on `AsyncRemoteSigner` do **not** retry
 themselves — they raise `RateLimitError` (`429`), `QuotaExceededError` (`402`),
-`AuthError` (`401/403`) and `ServerError` (`5xx`/`503`), which is why the driver
+`AuthError` (`401/403`), `ManagedReadUnavailableError` (`503`, `ServerError`
+subclass with `charged=False`), and `ServerError` (`5xx`), which is why the driver
 adds the retry/backoff/failover logic above. `402` is never retried on the same
 key; `403`/`503` managed-read errors are not charged units.
 

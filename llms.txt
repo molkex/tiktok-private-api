@@ -52,9 +52,18 @@ tiktokflow managed-profile @nasa
 tiktokflow managed-comments 7665075736742530317
 # Free-tier smoke test (creator-posts + managed-profile + managed-comments: 2+1+2 = 5 units of 2,500/mo):
 tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317
+tiktokflow creator-posts @nasa --all --max-items 40
+tiktokflow full-profile @nasa --count 20 --max-pages 3
 tiktokflow managed-video-detail 7665075736742530317
 tiktokflow managed-transcript 7665075736742530317 --lang eng-US
 ```
+
+`creator-posts --all` uses `RemoteSigner.all_creator_posts` (auto-resolves `@handle` via managed `user_profile`: 1 unit + 2 units/page; default `--max-pages 50`, optional `--max-items`). `full-profile` uses `RemoteSigner.full_profile_with_posts` (single profile fetch + paginated posts; default `--max-pages 50`, `0` = profile only, optional `--max-items`, `--raw-profile`).
+
+### Managed Pagination (`RemoteSigner` / `AsyncRemoteSigner`)
+- `iter_creator_posts(identifier, max_pages=10, *, count=20, limit=None, max_items=None, max_cursor=0)` — streaming iterator with auto `@handle -> sec_user_id` resolution and cursor-cycle protection.
+- `all_creator_posts(identifier, *, max_pages=50, count=20, max_items=None, max_cursor=0)` — returns all fetched posts as a list.
+- `full_profile_with_posts(identifier, *, max_pages=50, count=20, max_items=None, max_cursor=0, raw_profile=False)` — single `user_profile` call plus paginated posts, returning `{user, sec_user_id, posts, post_count, pages_fetched, has_more, next_cursor, cost}`.
 
 ### MCP (`tiktokflow-mcp`)
 Tools: `get_user`, `get_video`, `search_videos`, `get_feed`, `get_user_posts`,
@@ -67,7 +76,16 @@ Managed tools run on all plans (Free and paid): `creator_posts` 2 units/page,
 
 ## Quota Headers & Errors
 
-Signing responses return `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, and `X-Quota-Reset` (accessible on `signer.last_quota`). A `UserWarning` is emitted once at <=20% remaining; HTTP `402` raises `tiktokflow.QuotaExceededError` (a `RateLimitError` subclass with `.plan`, `.limit`, `.remaining`, `.reset_at`, `.upgrade_url`).
+- Signing responses return `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, and `X-Quota-Reset` (accessible on `signer.last_quota`). A `UserWarning` is emitted once at <=20% remaining; HTTP `402` raises `tiktokflow.QuotaExceededError` (a `RateLimitError` subclass with `.plan`, `.limit`, `.remaining`, `.reset_at`, `.upgrade_url`).
+- `ManagedReadUnavailableError` (`ServerError` subclass with `.endpoint`, `.retry_after`, `.charged=False`): raised on HTTP `503` / `managed_read_unavailable` from managed-read endpoints without billing or internal retries.
+- `WebUnavailableError` (`ServerError` subclass with `.url`, `.reason`, `.retry_after`): raised on TikTok web `Site Maintenance` HTML or empty HTTP `200` responses when `raise_on_block=True` on `WebClient` / `AsyncWebClient` (or `TikTokAPI(..., platform="web", raise_on_block=True)`). With default `raise_on_block=False`, read helpers return empty/blocked payloads and record `client.last_block_reason` (`download_video` still raises `WebUnavailableError` when blocked with no URL).
+
+## Media Metadata (`tiktokflow.core.media_meta`)
+
+Pure-Python helpers with zero required third-party dependencies (`align_jpeg_exif`, `strip_jpeg_exif`, `is_mp4`, `inspect_mp4_metadata`, and `strip_mp4_metadata` are also re-exported from `tiktokflow.core`):
+- JPEG EXIF/`APP1`: `align_jpeg_exif`, `strip_jpeg_exif` (plus `is_jpeg`, `inspect_jpeg_markers`, `device_exif_identity`, `prepare_photo_bytes`). Losslessly strips `APP1`/EXIF, XMP, and `COM`; when optional `Pillow` is installed, `align_jpeg_exif` writes clean `Make`/`Model`/`DateTimeOriginal` (omits `Software`; drops `GPSInfo` when `strip_gps=True`).
+- MP4/MOV ISO BMFF: `is_mp4`, `inspect_mp4_metadata`, `strip_mp4_metadata`. Losslessly scrubs `udta`, `meta`, GPS (`©xyz`/`loci`/ISO 6709), encoder, and XMP boxes in-place with zero-filled `free` boxes, preserving `moov`/`mdat` offsets (`stco`/`co64`).
+- Upload hooks (sync & async): `upload_photo(..., align_exif=False, strip_gps=True)` and `upload_video(..., strip_metadata=False)`. Defaults preserve uploaded bytes verbatim.
 
 ## Molkex Ecosystem
 

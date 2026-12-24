@@ -41,10 +41,21 @@ tiktokflow managed-profile @nasa
 tiktokflow managed-comments 7665075736742530317
 # Free-tier smoke test (creator-posts + managed-profile + managed-comments: 2+1+2 = 5 units of 2,500/mo):
 tiktokflow creator-posts @nasa && tiktokflow managed-profile @nasa && tiktokflow managed-comments 7665075736742530317
+tiktokflow creator-posts @nasa --all --max-items 40
+tiktokflow full-profile @nasa --count 20 --max-pages 3
 tiktokflow managed-video-detail 7665075736742530317
 tiktokflow managed-transcript 7665075736742530317 --lang eng-US
 ```
 
+`creator-posts --all` switches to `RemoteSigner.all_creator_posts` (default
+`--max-pages 50`, `0` allowed, optional `--max-items`), auto-resolving `@handle`
+via managed `user_profile` (1 unit + 2 units/page) and printing
+`{identifier, aweme_list, post_count}`.
+`full-profile` calls `RemoteSigner.full_profile_with_posts` (default
+`--max-pages 50`, `0` = profile only, optional `--max-items`, `--count` 1-50,
+`--cursor`/`--max-cursor`, `--raw-profile`), making a single `user_profile` call
+(1 unit + 2 units/page) and printing `{user, sec_user_id, posts, post_count,
+pages_fetched, has_more, next_cursor, cost}`.
 `managed-profile` accepts a `@handle`/username or `sec_user_id` (`MS4w...`)
 positionally and/or via `--sec-user-id` (1 unit; all plans incl. Free).
 `managed-comments` accepts `--cursor 0`, `--count 20` (1-50), `--limit 20` and
@@ -79,11 +90,18 @@ Managed tools (`creator_posts` 2 units/page, `managed_profile` 1 unit,
 `managed_comments` 2 units/page, `managed_video_detail` 1 unit,
 `managed_transcript` 1 unit) work on all plans (Free and paid).
 
-## 5. Python Quickstart
+## 5. Python Quickstart, Pagination & Errors
 
 ```python
 import os
-from tiktokflow import QuotaExceededError, TikTokAPI
+from tiktokflow import (
+    DEFAULT_SIGNING_SERVER,
+    ManagedReadUnavailableError,
+    QuotaExceededError,
+    TikTokAPI,
+    WebUnavailableError,
+)
+from tiktokflow.transport.signer import RemoteSigner
 
 with TikTokAPI(api_key=os.environ["TIKTOKFLOW_API_KEY"]) as tt:
     try:
@@ -91,9 +109,65 @@ with TikTokAPI(api_key=os.environ["TIKTOKFLOW_API_KEY"]) as tt:
         feed = tt.feed.for_you(count=10)
     except QuotaExceededError as exc:
         print(f"Quota exhausted on {exc.plan}: upgrade at {exc.upgrade_url}")
+
+# Managed creator pagination (sync RemoteSigner & async AsyncRemoteSigner):
+with RemoteSigner(DEFAULT_SIGNING_SERVER, os.environ["TIKTOKFLOW_API_KEY"]) as signer:
+    try:
+        posts = signer.all_creator_posts("@nasa", max_pages=10, count=20, max_items=100)
+        bundle = signer.full_profile_with_posts("@nasa", max_pages=5, count=20, max_items=100)
+        # Streaming iterator (default max_pages=10, None = uncapped):
+        for post in signer.iter_creator_posts("@nasa", max_pages=5, count=20, max_items=60):
+            print(post["aweme_id"])
+    except ManagedReadUnavailableError as exc:
+        # HTTP 503 / managed_read_unavailable: not billed (exc.charged is False), no internal retry
+        print(exc.endpoint, exc.retry_after, exc.charged)
 ```
 
-## 6. Molkex Social Suite
+- **Managed pagination (`RemoteSigner` / `AsyncRemoteSigner`):**
+  `iter_creator_posts`, `all_creator_posts`, and `full_profile_with_posts`
+  accept either `sec_user_id` (`MS4wLjAB...`) or `@handle`/username (auto-resolved
+  via managed `user_profile` for 1 unit; `full_profile_with_posts` fetches the
+  profile once without double charge), guard against cursor cycles, and support
+  `max_pages` (default `10` on `iter_creator_posts`, `50` on
+  `all_creator_posts`/`full_profile_with_posts`; `None` = no cap), `count`
+  (1-50), and `max_items` (`full_profile_with_posts` also supports `raw_profile=True`).
+- **Error semantics:**
+  - `ManagedReadUnavailableError` (`ServerError` subclass with `.endpoint`,
+    `.retry_after`, `.charged=False`): raised on HTTP `503` /
+    `managed_read_unavailable` from managed-read endpoints without billing or
+    redundant internal retries.
+  - `WebUnavailableError` (`ServerError` subclass with `.url`, `.reason`,
+    `.retry_after`): raised on TikTok web `Site Maintenance` HTML or empty HTTP
+    `200` responses when `raise_on_block=True` (constructor arg or mutable
+    property on `WebClient` / `AsyncWebClient`, also forwarded by
+    `TikTokAPI(..., platform="web", raise_on_block=True)`). With the default
+    `raise_on_block=False`, read helpers return empty/blocked results and set
+    `client.last_block_reason` (`download_video` still raises
+    `WebUnavailableError` when blocked with no URL).
+
+## 6. Media Metadata (`tiktokflow.core.media_meta`)
+
+Pure-Python, zero required third-party dependencies (`align_jpeg_exif`,
+`strip_jpeg_exif`, `is_mp4`, `inspect_mp4_metadata`, and `strip_mp4_metadata`
+are also re-exported from `tiktokflow.core`):
+
+- **JPEG EXIF/`APP1`:** `align_jpeg_exif`, `strip_jpeg_exif` (plus `is_jpeg`,
+  `inspect_jpeg_markers`, `device_exif_identity`, `prepare_photo_bytes`).
+  Losslessly removes `APP1`/EXIF, XMP, and `COM` segments without re-encoding;
+  when optional `Pillow` is installed, `align_jpeg_exif` writes a clean `APP1`
+  EXIF block with `Make`/`Model` from `device` and `DateTimeOriginal` (always
+  omitting `Software` and removing `GPSInfo` when `strip_gps=True`), otherwise
+  falls back to pure-Python stripping.
+- **MP4/MOV ISO BMFF:** `is_mp4`, `inspect_mp4_metadata`, `strip_mp4_metadata`.
+  Inspects and losslessly scrubs `udta`, `meta`, GPS (`©xyz`/`loci`/ISO 6709),
+  encoder, and XMP boxes in-place with zero-filled `free` boxes of the exact
+  same byte length, preserving `moov`/`mdat` offsets (`stco`/`co64`).
+- **Upload hooks (sync & async):** `upload_photo(..., align_exif=False, strip_gps=True)`
+  calls `prepare_photo_bytes(...)` before upload; `upload_video(..., strip_metadata=False)`
+  calls `strip_mp4_metadata(...)` before upload. Defaults preserve uploaded
+  bytes verbatim.
+
+## 7. Molkex Social Suite
 
 - `molkex/tiktok-private-api` — TikTok Android / iOS / Web SDK, CLI & MCP
 - `molkex/instagram-private-api` — Instagram Private API Python/TS SDK & MCP

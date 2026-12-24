@@ -15,6 +15,7 @@ tiktokflow/
 │   ├── session.py       # SessionBundle: normalizes dict / JSON / .env / raw cookies -> device (+ guard_priv_d)
 │   ├── capabilities.py  # CapabilityMatrix: (PlatformKind, action) -> ExecutionMode
 │   ├── audit.py         # audit_device(), audit_web_headers() — zero-leak fingerprint linter
+│   ├── media_meta.py    # Pure-Python JPEG EXIF/APP1 & MP4/MOV ISO BMFF metadata inspect/strip/align
 │   ├── ratelimit.py     # Token-bucket RateLimiter (OS-agnostic)
 │   ├── proto_decode.py  # Response protobuf decoders (OS-agnostic)
 │   └── crypto/          # ProtoBuf wire encoder
