@@ -73,6 +73,9 @@ tiktokflow video 7295000000000000000
 tiktokflow search "ai video" --count 10
 tiktokflow feed --count 10
 tiktokflow live-decode --hex <PUSH_FRAME_HEX>   # offline pure-Python PushFrame decoder
+tiktokflow direct-post-creator-info            # OAuth Direct Post (uses TIKTOK_ACCESS_TOKEN)
+tiktokflow direct-post-status <PUBLISH_ID>     # check existing OAuth Direct Post job
+tiktokflow direct-post-publish clip.mp4 --title "My clip" --privacy SELF_ONLY --duration-sec 14.2 --consent
 ```
 
 Run as a stdio MCP server for Claude Code / Cursor / Codex:
@@ -82,18 +85,21 @@ pip install "tiktok-private-api[mcp]"
 TIKTOKFLOW_API_KEY="sk_live_..." tiktokflow-mcp
 ```
 
-Tools exposed by `tiktokflow-mcp` (23 tools): `get_user`, `get_video`, `search_videos`, `get_feed`,
+Tools exposed by `tiktokflow-mcp` (26 tools): `get_user`, `get_video`, `search_videos`, `get_feed`,
 `get_user_posts`, `get_comments`, `get_transcript`, `get_trending`, `get_music`,
 `get_hashtag`, `get_quota`, `creator_posts`, `managed_profile`, `managed_comments`,
 `managed_video_detail`, `managed_transcript`, `full_profile_with_posts`,
 `all_creator_posts`, `shop_search_products`, `shop_product_detail`,
-`shop_product_reviews`, `shop_seller_info`, `live_decode_frame`.
+`shop_product_reviews`, `shop_seller_info`, `live_decode_frame`,
+`direct_post_creator_info`, `direct_post_status`, `direct_post_publish`.
 The managed tools (`creator_posts`, `managed_profile`, `managed_comments`,
 `managed_video_detail`, `managed_transcript`, `full_profile_with_posts`,
 `all_creator_posts`) run on all plans incl. Free — see the managed reads section
 below for costs and return shapes. `shop_*` tools are region-dependent and use
 offline-verified contract framing (provisional until live-captured).
 `live_decode_frame` runs completely offline (pure Python, no API key or network).
+`direct_post_*` tools call TikTok's official OAuth Direct Post API
+(`TIKTOK_ACCESS_TOKEN` / `access_token_file`, zero signing key or mobile session).
 
 ### Managed reads (creator posts, profiles, comments, video detail, transcript)
 
@@ -449,6 +455,7 @@ Runnable end-to-end examples live in [`examples/`](examples/):
 
 - [`fleet_stats_collector.py`](examples/fleet_stats_collector.py) — bulk creator-profile, video-stats and transcript collector built on `JsonAccountStore`, `AsyncAccountFleet` and the reusable `tiktokflow.fleet_stats` helpers (`from tiktokflow import fleet_stats`).
 - [`upload_video_proxy.py`](examples/upload_video_proxy.py) — upload a local video through one proxy or a rotating HTTP/SOCKS5 pool, sync or async, with quota reporting and dry-run validation.
+- [`direct_post_publish.py`](examples/direct_post_publish.py) — zero-device OAuth Direct Post CLI (`--creator-info`, `--video-file`, `--publish-id`, `--poll-status`, `--dry-run`; uses `TIKTOK_OAUTH_ACCESS_TOKEN` or `TIKTOK_ACCESS_TOKEN`, safe read-only default).
 - [`direct_post_oauth.py`](examples/direct_post_oauth.py) — publish through TikTok's official OAuth Direct Post API (no signing key or mobile session needed) and poll `PostStatus` until complete.
 
 `upload_video` and `upload_photo` accept `privacy` modes `0` public, `1` private/self-only, `2` friends and `4` only subscribers (string aliases such as `"public"`, `"private"`, `"friends"` are accepted too). The SDK sends matching `is_private` and `initial_privacy_status` values on both iOS and Android, always sends `cover_tsp` in float seconds, carries `video_width`/`video_height`, `music_id` and rich hashtag markup through the shared create builders, and derives photo dimensions from the selected cover image. Photo carousels publish through `/aweme/v1/create/aweme/` with `aweme_type=150`, `image_post_info` and `photo_mode=1` on both platforms. Both `UploadAPI.upload_photo` and `AsyncUploadAPI.upload_photo` also accept `creation_source: Literal["gallery", "camera"] = "gallery"`, derived from the paired Pixel 4 (TikTok `48.2.4`) capture in [`docs/upload_camera_capture_diff.md`](docs/upload_camera_capture_diff.md). The default (`"gallery"`) preserves existing payloads verbatim (`shoot_way="direct_shoot"`, `tracking_events.content_source="upload"`, `original=0`, `beautify_used=0`, `now_media_type="post"`). Passing `creation_source="camera"` applies `build_camera_creation_overrides(music_id=...)` (`shoot_way="direct_shoot"`, `tracking_events.content_source="shoot"`, `original=1`, `beautify_used=1`, `all_creation_used_functions="beautify_used[,select_music]"`, `now_media_type="photo"`, `countdown_list="[0]"`, `aigc_info='{"aigc_label_type":0}'`, without fabricating unrecorded `beautify_info` presets or absent `is_record`/`camera_type` fields). Both `upload_video` and `upload_photo` (sync and async) also accept an optional `creation_source_overrides` dict (`shoot_way`, `content_source`, `record_result`, `extra_fields`), forwarded to `apply_creation_source_overrides(...)` on the `create/aweme` payload; explicit `creation_source_overrides` always take precedence over the `creation_source` preset, and `None` leaves preset/default values untouched. Both `UploadAPI.upload_photo` and `AsyncUploadAPI.upload_photo` also accept `align_exif: bool = False` and `strip_gps: bool = True`: the default (`align_exif=False`) uploads file bytes unchanged, while `align_exif=True` runs each image through `tiktokflow.core.media_meta.prepare_photo_bytes(...)` / `align_jpeg_exif(...)` to losslessly strip legacy `APP1`/EXIF, XMP and `COM` segments (removing `GPSInfo` when `strip_gps=True` and always omitting `Software`) and, when optional `Pillow` is installed, splice a clean `APP1` EXIF block with `Make`/`Model` from `device` and `DateTimeOriginal` (falling back to pure-Python stripping when `Pillow` is absent). Both `UploadAPI.upload_video` and `AsyncUploadAPI.upload_video` accept `strip_metadata: bool = False`: the default (`strip_metadata=False`) uploads file bytes unchanged, while `strip_metadata=True` runs video bytes through `tiktokflow.core.media_meta.strip_mp4_metadata(...)` to losslessly replace `udta`, `meta`, GPS (`©xyz`/`loci`/ISO 6709), encoder, and XMP boxes in-place with zero-filled `free` boxes of the exact same length (keeping `stco`/`co64` offsets and `mdat` untouched; non-MP4 or malformed streams pass through unchanged). The standalone pure-Python helpers (`is_jpeg`, `inspect_jpeg_markers`, `strip_jpeg_exif`, `align_jpeg_exif`, `device_exif_identity`, `prepare_photo_bytes`, `is_mp4`, `inspect_mp4_metadata`, `strip_mp4_metadata`) live in `tiktokflow.core.media_meta` with zero required third-party dependencies (`align_jpeg_exif`, `strip_jpeg_exif`, `is_mp4`, `inspect_mp4_metadata`, and `strip_mp4_metadata` are also re-exported from `tiktokflow.core`). On video uploads, both `UploadAPI` and `AsyncUploadAPI` harden against VOD `30413` (`video not found`) commit failures by evaluating all `UploadNodes` / `UploadHosts` / `StoreInfos` from `ApplyUploadInner` (preferring non-`tos-quic-*` hosts first), retrying once (`0.25s`) and falling back across clusters on `30413`, strictly verifying data-plane PUT JSON responses (`_parse_put_object_response`), and forwarding `uploadRegion` from `authkey`. Earlier releases collapsed every non-zero privacy mode to private and could make friends-only posts hidden. Note: `visibility_type` is not sent — it was not present in the decompiled Android create payload available when auditing.
@@ -473,7 +480,14 @@ python examples/upload_video_proxy.py clip.mp4 --title "My clip" \
     --proxy "http://proxy.example:8080" --proxy "socks5://proxy.example:1080" \
     --proxy-rotate round_robin --rate-limit 2
 
-# Official OAuth Direct Post (uses TIKTOK_ACCESS_TOKEN, not TIKTOKFLOW_API_KEY)
+# Official OAuth Direct Post (zero-device; uses TIKTOK_OAUTH_ACCESS_TOKEN or TIKTOK_ACCESS_TOKEN)
+python examples/direct_post_publish.py --creator-info --dry-run
+python examples/direct_post_publish.py --video-file clip.mp4 --title "My clip" \
+    --privacy SELF_ONLY --duration-sec 14.2 --consent --poll-status --dry-run
+
+export TIKTOK_OAUTH_ACCESS_TOKEN=...
+python examples/direct_post_publish.py --creator-info
+
 python examples/direct_post_oauth.py clip.mp4 --title "My clip" \
     --privacy SELF_ONLY --duration-sec 14.2 --consent --dry-run
 

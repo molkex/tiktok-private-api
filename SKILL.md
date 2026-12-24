@@ -49,6 +49,9 @@ tiktokflow full-profile @nasa --count 20 --max-pages 3
 tiktokflow managed-video-detail 7665075736742530317
 tiktokflow managed-transcript 7665075736742530317 --lang eng-US
 tiktokflow live-decode --hex <PUSH_FRAME_HEX>   # offline pure-Python PushFrame decoder (no API key)
+tiktokflow direct-post-creator-info            # OAuth Direct Post (TIKTOK_ACCESS_TOKEN)
+tiktokflow direct-post-status <PUBLISH_ID>     # fetch status for existing publish_id
+tiktokflow direct-post-publish clip.mp4 --title "My clip" --privacy SELF_ONLY --duration-sec 14.2 --consent
 ```
 
 `creator-posts --all` switches to `RemoteSigner.all_creator_posts` (default
@@ -86,19 +89,22 @@ Add to Claude Code / Cursor / MCP client config:
 }
 ```
 
-Exposed MCP tools (23 tools): `get_user`, `get_video`, `search_videos`, `get_feed`,
+Exposed MCP tools (26 tools): `get_user`, `get_video`, `search_videos`, `get_feed`,
 `get_user_posts`, `get_comments`, `get_transcript`, `get_trending`, `get_music`,
 `get_hashtag`, `get_quota`, `creator_posts`, `managed_profile`, `managed_comments`,
 `managed_video_detail`, `managed_transcript`, `full_profile_with_posts`,
 `all_creator_posts`, `shop_search_products`, `shop_product_detail`,
-`shop_product_reviews`, `shop_seller_info`, `live_decode_frame`.
+`shop_product_reviews`, `shop_seller_info`, `live_decode_frame`,
+`direct_post_creator_info`, `direct_post_status`, `direct_post_publish`.
 Managed tools (`creator_posts` 2 units/page, `managed_profile` 1 unit,
 `managed_comments` 2 units/page, `managed_video_detail` 1 unit,
 `managed_transcript` 1 unit, `full_profile_with_posts` 1 unit + 2/page,
 `all_creator_posts` 2 units/page + 1 if handle resolved) work on all plans
 (Free and paid). `shop_*` tools are region-dependent and use offline-verified
 contract framing (provisional until live-captured). `live_decode_frame` runs
-offline (pure Python, zero network/API key).
+offline (pure Python, zero network/API key). `direct_post_*` tools use the
+official OAuth Direct Post API (`TIKTOK_ACCESS_TOKEN` / `access_token_file`,
+zero signing key or mobile session).
 
 ## 5. Python Quickstart, Pagination & Errors
 
@@ -181,7 +187,15 @@ are also re-exported from `tiktokflow.core`):
   calls `strip_mp4_metadata(...)` before upload when `strip_metadata=True`.
   Defaults preserve existing payloads and uploaded bytes verbatim.
 
-## 7. Platform Updates (`v0.9.0`)
+## 7. Platform Updates (`v0.9.1`)
+
+- **OAuth Direct Post CLI, MCP & Example (`DirectPostAPI`):**
+  `direct-post-creator-info`, `direct-post-status`, and `direct-post-publish`
+  CLI subcommands and `direct_post_*` MCP tools (26 tools total) wrap the
+  zero-device OAuth publishing flow (`TIKTOK_ACCESS_TOKEN` /
+  `access_token_file`). Runnable example: `examples/direct_post_publish.py`
+  (`--creator-info`, `--video-file`, `--publish-id`, `--poll-status`,
+  `--dry-run`; accepts `TIKTOK_OAUTH_ACCESS_TOKEN` or `TIKTOK_ACCESS_TOKEN`).
 
 - **TikTok 48.x Slide Captcha (`tiktokflow/core/bdturing.py`):**
   pure-stdlib `encode_edata_48` / `decode_edata_48` ChaCha20 `edata` codec,
