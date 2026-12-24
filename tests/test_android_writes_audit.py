@@ -226,12 +226,13 @@ class TestWriteEndpointsParity(unittest.IsolatedAsyncioTestCase):
                 "7": ["log_9"],
             }
         }
+        # Real decode_generic() stores _raw values as lists; also verify scalar fallback.
         st = MagicMock()
-        st.get.return_value = {"_raw": {"2": 77, "4": "tkt_old"}}
+        st.get.return_value = {"_raw": {"2": [77], "4": ["tkt_old"]}}
         st.post.return_value = proto_reply
 
         at = MagicMock()
-        at.get = AsyncMock(return_value={"_raw": {"2": 77, "4": "tkt_old"}})
+        at.get = AsyncMock(return_value={"_raw": {"2": [77], "4": ["tkt_old"]}})
         at.post = AsyncMock(return_value=proto_reply)
 
         res_s = DMAPI(st).send("0:1:10:20", "hello", client_message_id="cid_1")
@@ -248,6 +249,25 @@ class TestWriteEndpointsParity(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(at.post.call_args.kwargs["write"])
         self.assertTrue(at.post.call_args.kwargs["full_sign"])
         self.assertEqual(at.post.call_args.kwargs["proto_mode"], "generic")
+
+        from tiktokflow.core.proto_decode import decode_raw
+
+        sent_env = decode_raw(at.post.call_args.kwargs["content"])
+        sent_inner = sent_env[8][0][1][0]
+        self.assertEqual(sent_inner[3], [77])
+        self.assertEqual(sent_inner[7], ["tkt_old"])
+
+        # Backwards-compatible scalar _raw fixture produces identical protobuf bytes.
+        st.get.return_value = {"_raw": {"2": 77, "4": "tkt_old"}}
+        at.get = AsyncMock(return_value={"_raw": {"2": 77, "4": "tkt_old"}})
+        res_s_scalar = DMAPI(st).send("0:1:10:20", "hello", client_message_id="cid_1")
+        res_a_scalar = await AsyncDMAPI(at).send("0:1:10:20", "hello", client_message_id="cid_1")
+        self.assertEqual(res_s_scalar, res_a_scalar)
+        self.assertEqual(st.post.call_args.kwargs["content"], at.post.call_args.kwargs["content"])
+        scalar_env = decode_raw(st.post.call_args.kwargs["content"])
+        scalar_inner = scalar_env[8][0][1][0]
+        self.assertEqual(scalar_inner[3], [77])
+        self.assertEqual(scalar_inner[7], ["tkt_old"])
 
         DMAPI(st).create_group_conversation(["1", "2"], name="grp")
         await AsyncDMAPI(at).create_group_conversation(["1", "2"], name="grp")

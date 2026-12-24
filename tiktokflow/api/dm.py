@@ -79,6 +79,34 @@ _REQUESTBODY_FIELD_SEND_MESSAGE = 1
 _RESPONSEBODY_FIELD_SEND_MESSAGE = 1
 
 
+def _raw_first(d: dict[str, Any], key: int | str) -> Any:
+    """Return the first value for ``key`` in a ``decode_generic()`` ``_raw`` dict.
+
+    ``decode_raw()`` / ``_jsonify()`` always store field values as lists (one
+    entry per occurrence on the wire, to support repeated fields). Unwrap
+    list/tuple values to their first element while remaining compatible with
+    scalar values passed directly by callers or test fixtures.
+    """
+    if not isinstance(d, dict):
+        return None
+    vals = d.get(str(key))
+    if isinstance(vals, (list, tuple)):
+        return vals[0] if vals else None
+    return vals
+
+
+def _is_send_ok(decoded: dict[str, Any]) -> bool:
+    """Return True only when envelope status_code == 0 and inner status is missing/None or 0."""
+    outer = decoded.get("status_code")
+    inner = decoded.get("status")
+    return (
+        isinstance(outer, int)
+        and not isinstance(outer, bool)
+        and outer == 0
+        and (inner is None or (isinstance(inner, int) and not isinstance(inner, bool) and inner == 0))
+    )
+
+
 def _decode_send_response(result: dict) -> dict[str, Any]:
     """Unwrap com.bytedance.im.core.proto.Response -> ResponseBody ->
     SendMessageResponseBody from the generic field-number-keyed decode (see
@@ -102,25 +130,14 @@ def _decode_send_response(result: dict) -> dict[str, Any]:
     _raw directly."""
     env = result.get("_raw", {}) if isinstance(result, dict) else {}
 
-    def g(d: dict, idx: int) -> Any:
-        # decode_raw()/_jsonify() always store field values as a list (one
-        # entry per occurrence on the wire, to support repeated fields) --
-        # unwrap to the first (only, for these singular fields) value.
-        if not isinstance(d, dict):
-            return None
-        vals = d.get(str(idx))
-        if not vals:
-            return None
-        return vals[0] if isinstance(vals, list) else vals
-
-    status_code = g(env, 3)
-    body = g(env, 6)
-    inner = g(body, _RESPONSEBODY_FIELD_SEND_MESSAGE) if isinstance(body, dict) else None
+    status_code = _raw_first(env, 3)
+    body = _raw_first(env, 6)
+    inner = _raw_first(body, _RESPONSEBODY_FIELD_SEND_MESSAGE) if isinstance(body, dict) else None
 
     out: dict[str, Any] = {
-        "status_code": status_code if isinstance(status_code, int) else None,
-        "error_desc": g(env, 4),
-        "log_id": g(env, 7),
+        "status_code": status_code if isinstance(status_code, int) and not isinstance(status_code, bool) else None,
+        "error_desc": _raw_first(env, 4),
+        "log_id": _raw_first(env, 7),
         "status": None,
         "server_message_id": None,
         "client_message_id": None,
@@ -133,17 +150,17 @@ def _decode_send_response(result: dict) -> dict[str, Any]:
         "_raw": env,
     }
     if isinstance(inner, dict):
-        st = g(inner, 3)
-        out["status"] = st if isinstance(st, int) else None
-        out["server_message_id"] = g(inner, 1)
-        out["client_message_id"] = g(inner, 4)
-        out["new_ticket"] = g(inner, 9)
-        out["check_code"] = g(inner, 5)
-        out["check_message"] = g(inner, 6)
-        out["filtered_content"] = g(inner, 7)
-        is_async = g(inner, 8)
+        st = _raw_first(inner, 3)
+        out["status"] = st if isinstance(st, int) and not isinstance(st, bool) else None
+        out["server_message_id"] = _raw_first(inner, 1)
+        out["client_message_id"] = _raw_first(inner, 4)
+        out["new_ticket"] = _raw_first(inner, 9)
+        out["check_code"] = _raw_first(inner, 5)
+        out["check_message"] = _raw_first(inner, 6)
+        out["filtered_content"] = _raw_first(inner, 7)
+        is_async = _raw_first(inner, 8)
         out["is_async_send"] = bool(is_async) if is_async is not None else None
-        out["conversation"] = g(inner, 10)
+        out["conversation"] = _raw_first(inner, 10)
     return out
 
 
@@ -350,7 +367,8 @@ class DMAPI:
         (see there for exact field numbers and which layer is confirmed vs.
         inferred): Response{status_code, error_desc, body} -> ResponseBody
         {send_message_body} -> SendMessageResponseBody{status, server_message_id,
-        new_ticket, ...}. Check the returned "ok" (status_code==0) key, not
+        new_ticket, ...}. Check the returned "ok" (status_code==0 and inner
+        status is None or 0) key, not
         the top-level dict decode_generic() itself produces (its status_code
         guess happens to line up with Response.cmd, not an actual status).
 
@@ -371,10 +389,12 @@ class DMAPI:
             try:
                 detail = self.conversation_detail(conversation_id)
                 draw = detail.get("_raw", {}) if isinstance(detail, dict) else {}
-                ticket = draw.get("4") or ""
+                raw_ticket = _raw_first(draw, 4)
+                if isinstance(raw_ticket, str):
+                    ticket = raw_ticket
                 if not conversation_short_id:
-                    sid = draw.get("2")
-                    if isinstance(sid, int):
+                    sid = _raw_first(draw, 2)
+                    if isinstance(sid, int) and not isinstance(sid, bool):
                         conversation_short_id = sid
             except Exception:
                 pass
@@ -406,7 +426,7 @@ class DMAPI:
             proto_mode="generic",
         )
         decoded = _decode_send_response(result if isinstance(result, dict) else {})
-        decoded["ok"] = decoded.get("status_code") == 0
+        decoded["ok"] = _is_send_ok(decoded)
         return decoded
 
     def send_media(
@@ -508,4 +528,4 @@ class DMAPI:
         """/aweme/v1/im/cloud/token/ — the one confirmed endpoint actually
         under the /aweme/v1/im/ prefix; issues an upload token for IM media
         attachments (images/files sent in DMs)."""
-        return self._t.get("/aweme/v1/im/cloud/token/")
+        return self._t.get("/aweme/v1/im/cloud/token/", proto_mode="generic")

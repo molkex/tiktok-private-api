@@ -2534,7 +2534,9 @@ class AsyncDMAPI:
             _CMD_SEND_MESSAGE,
             _REQUESTBODY_FIELD_SEND_MESSAGE,
             _decode_send_response,
+            _is_send_ok,
             _new_client_message_id,
+            _raw_first,
         )
 
         _ = to_user_id
@@ -2542,10 +2544,12 @@ class AsyncDMAPI:
             try:
                 detail = await self.conversation_detail(conversation_id)
                 draw = detail.get("_raw", {}) if isinstance(detail, dict) else {}
-                ticket = draw.get("4") or ""
+                raw_ticket = _raw_first(draw, 4)
+                if isinstance(raw_ticket, str):
+                    ticket = raw_ticket
                 if not conversation_short_id:
-                    sid = draw.get("2")
-                    if isinstance(sid, int):
+                    sid = _raw_first(draw, 2)
+                    if isinstance(sid, int) and not isinstance(sid, bool):
                         conversation_short_id = sid
             except Exception:
                 pass
@@ -2577,7 +2581,7 @@ class AsyncDMAPI:
             proto_mode="generic",
         )
         decoded = _decode_send_response(result if isinstance(result, dict) else {})
-        decoded["ok"] = decoded.get("status_code") == 0
+        decoded["ok"] = _is_send_ok(decoded)
         return decoded
 
     async def send_media(
@@ -2632,7 +2636,7 @@ class AsyncDMAPI:
         }, full_sign=True, proto_mode="generic")
 
     async def cloud_token(self) -> dict[str, Any]:
-        return await self._t.get("/aweme/v1/im/cloud/token/")
+        return await self._t.get("/aweme/v1/im/cloud/token/", proto_mode="generic")
 
 
 # ── Effect / Sticker ────────────────────────────────────────────────
