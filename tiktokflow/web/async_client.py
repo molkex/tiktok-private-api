@@ -5,10 +5,10 @@ import asyncio
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from .client import WebClient
-from .signer import WebSigner
 from ..core.audit import AuditIssue
 from ..profiles.web import WebDeviceContext
+from .client import WebClient
+from .signer import WebSigner
 
 
 class AsyncWebClient:

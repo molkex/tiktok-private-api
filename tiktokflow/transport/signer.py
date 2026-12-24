@@ -13,8 +13,6 @@ from typing import Any, AsyncIterator, Iterator
 
 import httpx
 
-log = logging.getLogger(__name__)
-
 from ..core.quota import (
     DEFAULT_UPGRADE_URL,
     QuotaStatus,
@@ -22,7 +20,14 @@ from ..core.quota import (
     raise_for_signer_error,
     record_quota_from_response,
 )
-from ..errors import InvalidRequest, ManagedReadUnavailableError, QuotaExceededError, ServerError
+from ..errors import (
+    InvalidRequest,
+    ManagedReadUnavailableError,
+    QuotaExceededError,
+    ServerError,
+)
+
+log = logging.getLogger(__name__)
 
 _USER_PROFILE_COST = 1
 _COMMENTS_COST = 2

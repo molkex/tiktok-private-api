@@ -16,13 +16,13 @@ from tiktokflow.api.upload import (
     DEFAULT_PHOTO_CONTENT_SOURCE,
     DEFAULT_PHOTO_RECORD_RESULT,
     DEFAULT_PHOTO_SHOOT_WAY,
-    UploadAPI,
     VOD_SERVICE_IMAGEX,
-    apply_creation_source_overrides,
-    build_tracking_events,
+    UploadAPI,
     _build_photo_create_params,
     _build_video_create_params,
     _build_vod_request_spec,
+    apply_creation_source_overrides,
+    build_tracking_events,
 )
 from tiktokflow.errors import InvalidRequest
 from tiktokflow.ios.device import IOSDevice

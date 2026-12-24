@@ -28,11 +28,15 @@ from .core import (
     clear_geo_cache,
     detect_connected_device,
     detect_geo_from_proxy,
-    geo as _geo,
-    hardware as _hardware,
     live_utc_offset_seconds,
     merge_raw_cookies,
     resolve_region,
+)
+from .core import (
+    geo as _geo,
+)
+from .core import (
+    hardware as _hardware,
 )
 from .errors import (
     AuthError,
@@ -184,7 +188,11 @@ def TikTokAPI(
     if plat == "ios":
         from .ios.client import IOSClient
         from .ios.device import IOSDevice
-        from .profiles.ios import DEFAULT_RANDOM_IPHONE_MODELS, OS_VERSIONS, get_ios_build
+        from .profiles.ios import (
+            DEFAULT_RANDOM_IPHONE_MODELS,
+            OS_VERSIONS,
+            get_ios_build,
+        )
 
         eff_os_ver = (
             random.choice(OS_VERSIONS)
@@ -258,7 +266,12 @@ def TikTokAPI(
         )
     else:
         from .android.client import AndroidClient
-        from .android.device import DEVICE_MODELS, DEVICE_PROFILES, OS_VERSION_MAP, Device
+        from .android.device import (
+            DEVICE_MODELS,
+            DEVICE_PROFILES,
+            OS_VERSION_MAP,
+            Device,
+        )
         from .profiles.android import get_android_build
 
         eff_os_ver = (

@@ -22,8 +22,7 @@ from tiktokflow.cli import _error_payload
 from tiktokflow.core.quota import parse_retry_after, raise_for_signer_error
 from tiktokflow.errors import InvalidRequest
 from tiktokflow.transport.signer import AsyncRemoteSigner, RemoteSigner
-from tiktokflow.web import AsyncWebClient, WebClient
-from tiktokflow.web import scraper
+from tiktokflow.web import AsyncWebClient, WebClient, scraper
 
 SEC = "MS4wLjABAAAA_test_sec_uid"
 AWEME = "7665075736742530317"

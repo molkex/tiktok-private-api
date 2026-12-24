@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import math
 import os
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable
@@ -28,15 +27,15 @@ from ..core.media import (
     parse_webvtt,
     validate_video_file,
 )
+from ..core.media_meta import prepare_photo_bytes
 from ..errors import AuthError, InvalidRequest, ServerError, TikTokError
 from ..transport.async_base import AsyncMobileTransport
 from ..transport.base import _parse_aweme_envelope
-from ..core.media_meta import prepare_photo_bytes
 from .upload import (
     CREATE_AWEME,
-    DEFAULT_PHOTO_CONTENT_SOURCE,
-    DEFAULT_PHOTO_RECORD_RESULT,
-    DEFAULT_PHOTO_SHOOT_WAY,
+    DEFAULT_PHOTO_CONTENT_SOURCE,  # noqa: F401 — public re-export
+    DEFAULT_PHOTO_RECORD_RESULT,  # noqa: F401 — public re-export
+    DEFAULT_PHOTO_SHOOT_WAY,  # noqa: F401 — public re-export
     UPLOAD_AUTHKEY,
     VOD_SERVICE_IMAGEX,
     VOD_SERVICE_VOD,
@@ -53,11 +52,16 @@ from .upload import (
     _is_stale_authkey_error,
     _parse_put_object_response,
     _parse_vod_response,
-    apply_creation_source_overrides,
-    build_tracking_events,
+    apply_creation_source_overrides,  # noqa: F401 — public re-export
+    build_tracking_events,  # noqa: F401 — public re-export
 )
 from .user import _has_user_profile, _web_profile_fallback
-from .video import _keep_mobile_detail, _normalize_posts_page, _public_posts_web, _public_video_detail
+from .video import (
+    _keep_mobile_detail,
+    _normalize_posts_page,
+    _public_posts_web,
+    _public_video_detail,
+)
 
 
 def _read_file_bytes(path: str | Path) -> bytes:
@@ -1120,6 +1124,7 @@ class AsyncSearchAPI:
 
         if web_fallback and not (result.get("aweme_list") or result.get("data")):
             from urllib.parse import urlencode
+
             from ..web.scraper import _get_json
 
             qs = urlencode({

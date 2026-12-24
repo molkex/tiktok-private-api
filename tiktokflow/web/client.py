@@ -10,6 +10,22 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from ..core import geo as _geo
+from ..core.audit import AuditIssue, audit_web_headers
+from ..core.media import (
+    extract_caption_tracks,
+    extract_video_download_url,
+    parse_webvtt,
+)
+from ..core.region import RegionProfile, resolve_region
+from ..core.session import SessionBundle, merge_raw_cookies
+from ..errors import InvalidRequest, ServerError, WebUnavailableError
+from ..profiles.web import (
+    WebDeviceContext,
+    WebProfile,
+    build_web_device,
+    get_web_profile,
+)
 from .scraper import (
     _extract_universal,
     _web_item_to_aweme,
@@ -23,13 +39,6 @@ from .scraper import (
     user_posts_web,
 )
 from .signer import WebSignature, WebSigner
-from ..core import geo as _geo
-from ..core.audit import AuditIssue, audit_web_headers
-from ..core.media import extract_caption_tracks, extract_video_download_url, parse_webvtt
-from ..core.region import RegionProfile, resolve_region
-from ..core.session import SessionBundle, merge_raw_cookies
-from ..errors import InvalidRequest, ServerError, WebUnavailableError
-from ..profiles.web import WebDeviceContext, WebProfile, build_web_device, get_web_profile
 
 _logger = logging.getLogger(__name__)
 _CNN_USER_ID = "6971822573634978822"

@@ -19,6 +19,8 @@ from tiktokflow import (
 from tiktokflow.cli import (
     fetch_all_creator_posts,
     fetch_full_profile,
+)
+from tiktokflow.cli import (
     main as cli_main,
 )
 from tiktokflow.transport.signer import RemoteSigner

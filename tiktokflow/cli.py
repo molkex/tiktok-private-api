@@ -685,7 +685,11 @@ def fetch_transcript(
         region=region,
     ) as client:
         if platform == "web":
-            from .api.video import _extract_caption_tracks, _parse_webvtt, _select_caption_track
+            from .api.video import (
+                _extract_caption_tracks,
+                _parse_webvtt,
+                _select_caption_track,
+            )
             detail = client.video_detail(aweme_id) or {}
             tracks = _extract_caption_tracks(detail)
             selected = _select_caption_track(tracks, lang=lang)
