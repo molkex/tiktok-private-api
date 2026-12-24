@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -84,7 +85,10 @@ def _chunking(size: int) -> tuple[int, int]:
 # "video not found" (seen on region=DE, ams2a vs cdg3a).
 _AUTHKEY_VIDEO_HOST_KEYS = ("videoHostName", "VideoHostName", "video_host_name")
 _AUTHKEY_IMAGE_HOST_KEYS = ("imageHostName", "ImageHostName", "image_host_name")
+_AUTHKEY_REGION_KEYS = ("uploadRegion", "UploadRegion", "upload_region")
 _STALE_AUTHKEY_CODES = frozenset({"100029"})
+_VIDEO_NOT_FOUND_CODES = frozenset({"30413"})
+_COMMIT_NOT_FOUND_RETRY_DELAY = 0.25
 
 
 def _normalize_host(value: Any) -> str:
@@ -119,6 +123,18 @@ def _authkey_credentials(creds: dict[str, Any], *, service: str) -> tuple[dict[s
     return auth2, host
 
 
+def _authkey_upload_region(creds: dict[str, Any], *, service: str) -> str:
+    """Return optional ``uploadRegion`` advertised by upload/authkey."""
+    if service == VOD_SERVICE_IMAGEX:
+        cfg = creds.get("img_config") or creds.get("photo_upload_config") or {}
+        auth_src = creds.get("photo_upload_config") or cfg
+        region = _extract(cfg, _AUTHKEY_REGION_KEYS) or _extract(auth_src, _AUTHKEY_REGION_KEYS)
+    else:
+        cfg = creds.get("video_config") or {}
+        region = _extract(cfg, _AUTHKEY_REGION_KEYS)
+    return region.strip().upper()
+
+
 def _is_stale_authkey_error(exc: Any) -> bool:
     """True when ApplyUpload* rejected expired/unknown STS credentials.
 
@@ -131,6 +147,27 @@ def _is_stale_authkey_error(exc: Any) -> bool:
     if "checkauthenticationerror" in text:
         return True
     return "accesskey" in text and "can not be found" in text
+
+
+def _is_video_not_found_error(exc: Any) -> bool:
+    """True when CommitUpload* returned ``30413`` / ``video not found``."""
+    if str(getattr(exc, "code", "") or "") in _VIDEO_NOT_FOUND_CODES:
+        return True
+    return "video not found" in str(exc).lower()
+
+
+def _is_quic_upload_host(host: str) -> bool:
+    """True for QUIC-only TOS upload hostnames (e.g. ``tos-quic-lhr4a.*``)."""
+    hostname = _normalize_host(host).lower()
+    return hostname.startswith("tos-quic-") or ".quic." in hostname
+
+
+def _annotate_upload_error(exc: TikTokError, attempted: list[str]) -> InvalidRequest:
+    """Attach attempted upload hosts/clusters while preserving error code."""
+    code = getattr(exc, "code", None)
+    if not attempted:
+        return exc if isinstance(exc, InvalidRequest) else InvalidRequest(str(exc), code=code)
+    return InvalidRequest(f"{exc} (tried upload hosts: {', '.join(attempted)})", code=code)
 
 
 class UploadAPI:
@@ -197,6 +234,7 @@ class UploadAPI:
 
         creds = self._authkey()
         auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_VOD)
+        upload_region = _authkey_upload_region(creds, service=VOD_SERVICE_VOD)
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing video_config.authorization2: {creds}")
 
@@ -207,7 +245,7 @@ class UploadAPI:
 
         vid, meta = self._vod_upload_file(
             data, auth2, service=VOD_SERVICE_VOD, file_type="video",
-            host=host, refresh_auth=self._authkey,
+            host=host, upload_region=upload_region, refresh_auth=self._authkey,
         )
         data_params = _build_video_create_params(
             vid,
@@ -278,6 +316,7 @@ class UploadAPI:
 
         creds = self._authkey()
         auth2, host = _authkey_credentials(creds, service=VOD_SERVICE_IMAGEX)
+        upload_region = _authkey_upload_region(creds, service=VOD_SERVICE_IMAGEX)
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing photo_upload_config.authorization2: {creds}")
 
@@ -294,7 +333,7 @@ class UploadAPI:
             ref, meta = self._vod_upload_file(
                 data, auth2, service=VOD_SERVICE_IMAGEX, file_type="image",
                 apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
-                host=host, refresh_auth=self._authkey,
+                host=host, upload_region=upload_region, refresh_auth=self._authkey,
             )
             return _build_image_item(ref, meta)
 
@@ -346,6 +385,7 @@ class UploadAPI:
         apply_action: str = "ApplyUploadInner",
         commit_action: str = "CommitUploadInner",
         host: str = "",
+        upload_region: str = "",
         refresh_auth: Callable[[], dict[str, Any]] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """apply -> POST bytes -> commit. Returns (committed Vid/Uri, VideoMeta)."""
@@ -353,33 +393,60 @@ class UploadAPI:
 
         try:
             apply_resp = self._vod_call(
-                apply_action, "GET", auth2, service=service, file_type=file_type, host=host,
+                apply_action, "GET", auth2, service=service, file_type=file_type,
+                host=host, upload_region=upload_region,
             )
         except InvalidRequest as exc:
             # STS keys rotate per region/cluster; a stale one fails Apply with
             # CheckAuthenticationError/100029. Fetch a fresh authkey once and retry.
             if not (refresh_auth and _is_stale_authkey_error(exc)):
                 raise
-            auth2, host = _authkey_credentials(refresh_auth(), service=service)
+            fresh_creds = refresh_auth()
+            auth2, host = _authkey_credentials(fresh_creds, service=service)
+            upload_region = _authkey_upload_region(fresh_creds, service=service) or upload_region
             if not auth2:
                 raise
             space = auth2.get("space_name", "") or space
             apply_resp = self._vod_call(
-                apply_action, "GET", auth2, service=service, file_type=file_type, host=host,
+                apply_action, "GET", auth2, service=service, file_type=file_type,
+                host=host, upload_region=upload_region,
             )
-        node = _first_upload_node(apply_resp)
-        if not node:
-            raise InvalidRequest(f"{apply_action} returned no UploadNodes: {json.dumps(apply_resp)[:400]}")
 
-        upload_host, session_key, first_store = _extract_apply_upload_node(apply_resp, apply_action)
+        candidates = _build_upload_candidates(apply_resp, apply_action)
+        attempted: list[str] = []
+        last_exc: TikTokError | None = None
+        commit_resp: dict[str, Any] | None = None
 
-        self._put_object(data, first_store, upload_host, space=space, file_type=file_type)
+        for upload_host, session_key, store_info, label in candidates:
+            attempted.append(label)
+            try:
+                self._put_object(data, store_info, upload_host, space=space, file_type=file_type)
+            except TikTokError as exc:
+                last_exc = exc
+                continue
 
-        commit_body = _build_commit_body(session_key, service)
-        commit_resp = self._vod_call(
-            commit_action, "POST", auth2, service=service, file_type=file_type, body=commit_body,
-            host=host,
-        )
+            commit_body = _build_commit_body(session_key, service)
+            for attempt in range(2):
+                try:
+                    commit_resp = self._vod_call(
+                        commit_action, "POST", auth2, service=service, file_type=file_type,
+                        body=commit_body, host=host, upload_region=upload_region,
+                    )
+                    break
+                except InvalidRequest as exc:
+                    if not _is_video_not_found_error(exc):
+                        raise
+                    last_exc = exc
+                    if attempt == 0 and _COMMIT_NOT_FOUND_RETRY_DELAY > 0:
+                        time.sleep(_COMMIT_NOT_FOUND_RETRY_DELAY)
+            if commit_resp is not None:
+                break
+
+        if commit_resp is None:
+            raise _annotate_upload_error(
+                last_exc or InvalidRequest(f"{commit_action} failed"),
+                attempted,
+            )
         vid, uri, meta = _extract_vod_ref(commit_resp)
         if not vid and not uri:
             raise InvalidRequest(f"{commit_action} did not return a Vid/Uri: {json.dumps(commit_resp)[:400]}")
@@ -395,10 +462,12 @@ class UploadAPI:
         file_type: str,
         body: bytes = b"",
         host: str = "",
+        upload_region: str = "",
     ) -> dict[str, Any]:
         """AWS-SigV4-signed call to the TOP gateway VOD/ImageX control-plane."""
         full_url, headers = _build_vod_request_spec(
-            self._t, action, method, auth2, service=service, file_type=file_type, body=body, host=host,
+            self._t, action, method, auth2, service=service, file_type=file_type,
+            body=body, host=host, upload_region=upload_region,
         )
         try:
             raw = self._t.request(
@@ -992,16 +1061,74 @@ def _build_photo_create_params(
     return data_params
 
 
+def _build_upload_candidates(
+    apply_resp: dict[str, Any],
+    apply_action: str,
+) -> list[tuple[str, str, dict[str, Any], str]]:
+    """Return ordered ``(upload_host, session_key, store_info, label)`` tuples.
+
+    Supports both ``Result.InnerUploadAddress.UploadNodes`` (VOD, often with
+    multiple regional clusters such as ``lhr4a`` / ``fra4a``) and the legacy
+    ``Result.UploadAddress`` shape. Non-QUIC upload hosts are tried before
+    ``tos-quic-*`` entries while preserving server order within each group.
+    """
+    result = apply_resp.get("Result") or {}
+    inner = result.get("InnerUploadAddress") or {}
+    raw_nodes = inner.get("UploadNodes") or []
+    raw_entries: list[tuple[str, str, dict[str, Any], str]] = []
+
+    def _append_node_entries(node: dict[str, Any]) -> None:
+        session_key = str(node.get("SessionKey", "") or "")
+        store_infos = node.get("StoreInfos") or []
+        if not store_infos:
+            return
+        cluster = str(node.get("Cluster", "") or "").strip()
+        hosts: list[str] = []
+        primary = _normalize_host(node.get("UploadHost", ""))
+        if primary:
+            hosts.append(primary)
+        for extra in node.get("UploadHosts") or []:
+            norm = _normalize_host(extra)
+            if norm and norm not in hosts:
+                hosts.append(norm)
+        for upload_host in hosts:
+            label = f"{cluster}:{upload_host}" if cluster else upload_host
+            for store_info in store_infos:
+                if isinstance(store_info, dict):
+                    raw_entries.append((upload_host, session_key, store_info, label))
+
+    for node in raw_nodes:
+        if isinstance(node, dict):
+            _append_node_entries(node)
+
+    if not raw_entries:
+        addr = result.get("UploadAddress") or {}
+        if isinstance(addr, dict) and addr.get("StoreInfos"):
+            _append_node_entries(addr)
+
+    if not raw_entries:
+        first = _first_upload_node(apply_resp)
+        if not first:
+            raise InvalidRequest(f"{apply_action} returned no UploadNodes: {json.dumps(apply_resp)[:400]}")
+        raise InvalidRequest(f"{apply_action} node missing UploadHost/StoreInfos: {json.dumps(first)[:400]}")
+
+    seen: set[tuple[str, str, str]] = set()
+    candidates: list[tuple[str, str, dict[str, Any], str]] = []
+    for entry in raw_entries:
+        upload_host, session_key, store_info, _label = entry
+        key = (upload_host, session_key, str(store_info.get("StoreUri", "") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append(entry)
+
+    candidates.sort(key=lambda item: 1 if _is_quic_upload_host(item[0]) else 0)
+    return candidates
+
+
 def _extract_apply_upload_node(apply_resp: dict[str, Any], apply_action: str) -> tuple[str, str, dict[str, Any]]:
-    node = _first_upload_node(apply_resp)
-    if not node:
-        raise InvalidRequest(f"{apply_action} returned no UploadNodes: {json.dumps(apply_resp)[:400]}")
-    upload_host = node.get("UploadHost", "")
-    session_key = node.get("SessionKey", "")
-    store_infos = node.get("StoreInfos") or []
-    if not upload_host or not store_infos:
-        raise InvalidRequest(f"{apply_action} node missing UploadHost/StoreInfos: {json.dumps(node)[:400]}")
-    return upload_host, session_key, store_infos[0]
+    upload_host, session_key, first_store, _label = _build_upload_candidates(apply_resp, apply_action)[0]
+    return upload_host, session_key, first_store
 
 
 def _build_commit_body(session_key: str, service: str) -> bytes:
@@ -1021,12 +1148,18 @@ def _build_vod_request_spec(
     file_type: str,
     body: bytes = b"",
     host: str = "",
+    upload_region: str = "",
 ) -> tuple[str, dict[str, str]]:
     dev = transport.device
     space = auth2.get("space_name", "")
     did = str(getattr(dev, "device_id", "") or "0")
     platform = getattr(dev, "device_platform", "android") or "android"
-    region = (getattr(dev, "region", "") or getattr(dev, "store_country_code", "") or "US").upper()
+    region = (
+        upload_region
+        or getattr(dev, "region", "")
+        or getattr(dev, "store_country_code", "")
+        or "US"
+    ).strip().upper()
     app_ver = getattr(dev, "app_version", "46.7.3")
     build_num = getattr(dev, "build_number", None) or getattr(dev, "manifest_version_code", "2024607030")
     # Prefer the region-aware cluster advertised by authkey; fall back to the
@@ -1142,7 +1275,11 @@ def _build_put_object_spec(
 def _parse_put_object_response(resp: Any) -> None:
     parsed = _as_json(resp, "upload")
     code = parsed.get("code")
-    if code not in (2000, "2000", 0, "0", None):
+    if code is None:
+        if parsed.get("error") or str(parsed.get("message", "")).lower() not in ("success", "ok"):
+            raise InvalidRequest(f"data-plane upload failed: {json.dumps(parsed)[:300]}")
+        return
+    if code not in (2000, "2000", 0, "0"):
         raise InvalidRequest(f"data-plane upload failed: {json.dumps(parsed)[:300]}")
 
 

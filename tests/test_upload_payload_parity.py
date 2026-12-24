@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from tiktokflow.android.device import Device
 from tiktokflow.api.async_endpoints import AsyncUploadAPI
@@ -19,13 +19,16 @@ from tiktokflow.api.upload import (
     VOD_SERVICE_VOD,
     UploadAPI,
     _authkey_credentials,
+    _authkey_upload_region,
     _build_image_item,
     _build_photo_create_params,
+    _build_upload_candidates,
     _build_video_create_params,
     _build_vod_request_spec,
     _cover_tsp_seconds,
     _extract_dimensions,
     _normalize_music_id,
+    _parse_put_object_response,
     _resolve_privacy,
 )
 from tiktokflow.errors import InvalidRequest
@@ -639,7 +642,278 @@ class TestAuthkeyHostAndRetry(unittest.TestCase):
         self.assertEqual(photo["music_id"], "")
 
 
+def _video_not_found_error() -> dict:
+    return {
+        "ResponseMetadata": {
+            "Error": {
+                "Code": "",
+                "Message": "video not found",
+                "CodeN": 30413,
+            }
+        }
+    }
+
+
+def _eu_two_cluster_nodes() -> dict:
+    return {
+        "Result": {
+            "InnerUploadAddress": {
+                "UploadNodes": [
+                    {
+                        "Cluster": "lhr4a",
+                        "UploadHost": "tos-quic-lhr4a.tiktokcdn-eu.com",
+                        "SessionKey": "sess-lhr4a",
+                        "StoreInfos": [{"StoreUri": "tos-lhr/obj", "Auth": "auth-lhr"}],
+                    },
+                    {
+                        "Cluster": "fra4a",
+                        "UploadHost": "tos-quic-fra4a.tiktokcdn-eu.com",
+                        "SessionKey": "sess-fra4a",
+                        "StoreInfos": [{"StoreUri": "tos-fra/obj", "Auth": "auth-fra"}],
+                    },
+                ]
+            }
+        }
+    }
+
+
+class TestVodCommit30413AndCandidates(unittest.TestCase):
+    def test_authkey_upload_region_propagates_to_vod_query(self) -> None:
+        creds = _authkey_bundle(video_host="api19-core-no1a.tiktokv.eu")
+        creds["video_config"]["uploadRegion"] = "de"
+        self.assertEqual(_authkey_upload_region(creds, service=VOD_SERVICE_VOD), "DE")
+        transport = SimpleNamespace(
+            device=IOSDevice(region="US"),
+            base_url="https://api16-normal-c-useast2a.tiktokv.com",
+        )
+        auth2 = creds["video_config"]["authorization2"]
+        url, _ = _build_vod_request_spec(
+            transport, "ApplyUploadInner", "GET", auth2,
+            service=VOD_SERVICE_VOD, file_type="video",
+            host="api19-core-no1a.tiktokv.eu",
+            upload_region="DE",
+        )
+        qs = parse_qs(urlparse(url).query)
+        self.assertEqual(qs["Region"], ["DE"])
+        self.assertEqual(qs["StoreRegion"], ["DE"])
+        self.assertEqual(qs["carrier_region"], ["DE"])
+
+    def test_build_upload_candidates_prefers_non_quic_and_preserves_order(self) -> None:
+        resp = {
+            "Result": {
+                "InnerUploadAddress": {
+                    "UploadNodes": [
+                        {
+                            "Cluster": "lhr4a",
+                            "UploadHost": "tos-quic-lhr4a.tiktokcdn-eu.com",
+                            "SessionKey": "sess-lhr4a",
+                            "StoreInfos": [{"StoreUri": "u-lhr", "Auth": "a-lhr"}],
+                        },
+                        {
+                            "Cluster": "fra4a",
+                            "UploadHost": "tos-fra4a.tiktokcdn-eu.com",
+                            "SessionKey": "sess-fra4a",
+                            "StoreInfos": [{"StoreUri": "u-fra", "Auth": "a-fra"}],
+                        },
+                    ]
+                }
+            }
+        }
+        cands = _build_upload_candidates(resp, "ApplyUploadInner")
+        self.assertEqual(
+            [(h, sk, lbl) for h, sk, _si, lbl in cands],
+            [
+                ("tos-fra4a.tiktokcdn-eu.com", "sess-fra4a", "fra4a:tos-fra4a.tiktokcdn-eu.com"),
+                ("tos-quic-lhr4a.tiktokcdn-eu.com", "sess-lhr4a", "lhr4a:tos-quic-lhr4a.tiktokcdn-eu.com"),
+            ],
+        )
+
+    def test_build_upload_candidates_expands_legacy_upload_hosts(self) -> None:
+        resp = {
+            "Result": {
+                "UploadAddress": {
+                    "UploadHosts": ["tos-quic-lhr4a.tiktokcdn-eu.com", "tos-fra4a.tiktokcdn-eu.com"],
+                    "SessionKey": "sess-legacy",
+                    "StoreInfos": [{"StoreUri": "u1", "Auth": "a1"}],
+                }
+            }
+        }
+        cands = _build_upload_candidates(resp, "ApplyImageUpload")
+        self.assertEqual(
+            [h for h, _sk, _si, _lbl in cands],
+            ["tos-fra4a.tiktokcdn-eu.com", "tos-quic-lhr4a.tiktokcdn-eu.com"],
+        )
+
+    def test_parse_put_object_response_rejects_missing_code_without_success_message(self) -> None:
+        _parse_put_object_response({"code": 2000})
+        _parse_put_object_response({"code": "0"})
+        _parse_put_object_response({"message": "Success"})
+        for bad in ({}, {"error": "forbidden"}, {"message": "bad crc"}, {"code": 4001}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InvalidRequest):
+                    _parse_put_object_response(bad)
+
+    def test_upload_video_falls_back_to_second_cluster_on_30413(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+            commits: list[str] = []
+
+            def _request(method, url, kw):
+                if "Action=ApplyUploadInner" in url:
+                    return _eu_two_cluster_nodes()
+                if "/upload/v1/tos-lhr/obj" in url or "/upload/v1/tos-fra/obj" in url:
+                    return {"code": 2000, "message": "Success"}
+                if "Action=CommitUploadInner" in url:
+                    sk = json.loads(kw["content"])["SessionKey"]
+                    commits.append(sk)
+                    if sk == "sess-lhr4a":
+                        return _video_not_found_error()
+                    return _commit_response("vid-fra4a")
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _VodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: {
+                    "video_config": {
+                        "uploadRegion": "DE",
+                        "videoHostName": "api19-core-no1a.tiktokv.eu",
+                        "authorization2": {
+                            "space_name": "tiktok",
+                            "access_key_id": "ak",
+                            "secret_access_key": "sk",
+                            "session_token": "st",
+                        },
+                    }
+                },
+                request_handler=_request,
+            )
+            with patch("tiktokflow.api.upload._COMMIT_NOT_FOUND_RETRY_DELAY", 0):
+                res = UploadAPI(t).upload_video(video, title="de")
+            self.assertEqual(res["status_code"], 0)
+            self.assertEqual(res["posted"]["video_id"], "vid-fra4a")
+            self.assertEqual(commits, ["sess-lhr4a", "sess-lhr4a", "sess-fra4a"])
+
+    def test_upload_video_retries_transient_30413_on_same_cluster(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+            commits = 0
+
+            def _request(method, url, kw):
+                nonlocal commits
+                if "Action=ApplyUploadInner" in url:
+                    return _eu_two_cluster_nodes()
+                if "/upload/v1/tos-lhr/obj" in url:
+                    return {"code": 2000}
+                if "Action=CommitUploadInner" in url:
+                    commits += 1
+                    if commits == 1:
+                        return _video_not_found_error()
+                    return _commit_response("vid-lhr-ok")
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _VodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: _authkey_bundle(video_host="api19-core-no1a.tiktokv.eu"),
+                request_handler=_request,
+            )
+            with patch("tiktokflow.api.upload._COMMIT_NOT_FOUND_RETRY_DELAY", 0):
+                res = UploadAPI(t).upload_video(video, title="de")
+            self.assertEqual(res["posted"]["video_id"], "vid-lhr-ok")
+            self.assertEqual(commits, 2)
+
+    def test_upload_video_all_nodes_30413_preserves_code_and_lists_hosts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+
+            def _request(method, url, kw):
+                if "Action=ApplyUploadInner" in url:
+                    return _eu_two_cluster_nodes()
+                if "/upload/v1/" in url:
+                    return {"code": 2000}
+                if "Action=CommitUploadInner" in url:
+                    return _video_not_found_error()
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _VodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: _authkey_bundle(video_host="api19-core-no1a.tiktokv.eu"),
+                request_handler=_request,
+            )
+            with patch("tiktokflow.api.upload._COMMIT_NOT_FOUND_RETRY_DELAY", 0):
+                with self.assertRaises(InvalidRequest) as ctx:
+                    UploadAPI(t).upload_video(video, title="de")
+            self.assertEqual(ctx.exception.code, "30413")
+            self.assertIn("lhr4a:tos-quic-lhr4a.tiktokcdn-eu.com", str(ctx.exception))
+            self.assertIn("fra4a:tos-quic-fra4a.tiktokcdn-eu.com", str(ctx.exception))
+
+    def test_upload_video_does_not_retry_commit_on_non_30413_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+            commits = 0
+
+            def _request(method, url, kw):
+                nonlocal commits
+                if "Action=ApplyUploadInner" in url:
+                    return _eu_two_cluster_nodes()
+                if "/upload/v1/" in url:
+                    return {"code": 2000}
+                if "Action=CommitUploadInner" in url:
+                    commits += 1
+                    return {"ResponseMetadata": {"Error": {
+                        "Code": "InvalidParameter", "Message": "bad session", "CodeN": 100001,
+                    }}}
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _VodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: _authkey_bundle(video_host="api19-core-no1a.tiktokv.eu"),
+                request_handler=_request,
+            )
+            with self.assertRaises(InvalidRequest):
+                UploadAPI(t).upload_video(video, title="de")
+            self.assertEqual(commits, 1)
+
+
 class TestAsyncAuthkeyHostAndRetry(unittest.IsolatedAsyncioTestCase):
+    async def test_async_upload_video_falls_back_to_second_cluster_on_30413(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+            commits: list[str] = []
+
+            async def _request(method, url, kw):
+                if "Action=ApplyUploadInner" in url:
+                    return _eu_two_cluster_nodes()
+                if "/upload/v1/" in url:
+                    return {"code": 2000}
+                if "Action=CommitUploadInner" in url:
+                    sk = json.loads(kw["content"])["SessionKey"]
+                    commits.append(sk)
+                    if sk == "sess-lhr4a":
+                        return _video_not_found_error()
+                    return _commit_response("vid-async-fra4a")
+                raise AssertionError(f"unexpected {method} {url}")
+
+            t = _AsyncVodTransport(
+                IOSDevice(region="DE"),
+                authkey=lambda n: {
+                    "video_config": {
+                        "uploadRegion": "DE",
+                        "videoHostName": "api19-core-no1a.tiktokv.eu",
+                        "authorization2": {
+                            "space_name": "tiktok",
+                            "access_key_id": "ak",
+                            "secret_access_key": "sk",
+                            "session_token": "st",
+                        },
+                    }
+                },
+                request_handler=_request,
+            )
+            with patch("tiktokflow.api.async_endpoints._COMMIT_NOT_FOUND_RETRY_DELAY", 0):
+                res = await AsyncUploadAPI(t).upload_video(video, title="de")
+            self.assertEqual(res["posted"]["video_id"], "vid-async-fra4a")
+            self.assertEqual(commits, ["sess-lhr4a", "sess-lhr4a", "sess-fra4a"])
+
     async def test_async_apply_retries_with_fresh_authkey(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             video = _write_media(td, ["clip.mp4"])[0]
