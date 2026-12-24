@@ -81,8 +81,20 @@ class AsyncWebClient:
         return self._sync.geo_probe
 
     @property
+    def raise_on_block(self) -> bool:
+        return self._sync.raise_on_block
+
+    @raise_on_block.setter
+    def raise_on_block(self, value: bool) -> None:
+        self._sync.raise_on_block = bool(value)
+
+    @property
     def last_block_reason(self) -> str | None:
         return self._sync.last_block_reason
+
+    @staticmethod
+    def extract_universal_data(html: str) -> dict[str, Any]:
+        return WebClient.extract_universal_data(html)
 
     def headers(self) -> dict[str, str]:
         return self._sync.headers()

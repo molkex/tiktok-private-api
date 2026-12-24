@@ -33,6 +33,9 @@ from ..transport.async_base import AsyncMobileTransport
 from ..transport.base import _parse_aweme_envelope
 from .upload import (
     CREATE_AWEME,
+    DEFAULT_PHOTO_CONTENT_SOURCE,
+    DEFAULT_PHOTO_RECORD_RESULT,
+    DEFAULT_PHOTO_SHOOT_WAY,
     UPLOAD_AUTHKEY,
     VOD_SERVICE_IMAGEX,
     VOD_SERVICE_VOD,
@@ -48,6 +51,8 @@ from .upload import (
     _is_stale_authkey_error,
     _parse_put_object_response,
     _parse_vod_response,
+    apply_creation_source_overrides,
+    build_tracking_events,
 )
 from .user import _has_user_profile, _web_profile_fallback
 from .video import _keep_mobile_detail, _normalize_posts_page, _public_posts_web, _public_video_detail

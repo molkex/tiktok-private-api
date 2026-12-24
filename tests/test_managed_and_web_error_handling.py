@@ -393,11 +393,125 @@ class TestWebClientMaintenanceAndEmpty200(unittest.TestCase):
 class TestAsyncWebClientBlockHandling(unittest.IsolatedAsyncioTestCase):
     async def test_async_web_client_forwards_raise_on_block_and_exposes_reason(self) -> None:
         async with AsyncWebClient(raise_on_block=True) as awc:
+            self.assertTrue(awc.raise_on_block)
             awc._sync._send_raw = lambda *_a, **_kw: (200, {}, SITE_MAINTENANCE_HTML)  # type: ignore[method-assign]
             with self.assertRaises(WebUnavailableError) as ctx:
                 await awc.video_detail(AWEME)
             self.assertEqual(ctx.exception.reason, "site_maintenance")
             self.assertEqual(awc.last_block_reason, "site_maintenance")
+
+    async def test_async_web_client_property_setter_client_wrap_and_static_helper(self) -> None:
+        wc = WebClient(raise_on_block=True)
+        async with AsyncWebClient(client=wc) as awc:
+            self.assertTrue(awc.raise_on_block)
+            awc.raise_on_block = False
+            self.assertFalse(awc.raise_on_block)
+            self.assertFalse(wc.raise_on_block)
+            awc.raise_on_block = True
+            self.assertTrue(wc.raise_on_block)
+
+            scope = {"__DEFAULT_SCOPE__": {"webapp.video-detail": {"ok": True}}}
+            html = f'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{json.dumps(scope)}</script>'
+            self.assertEqual(
+                AsyncWebClient.extract_universal_data(html),
+                WebClient.extract_universal_data(html),
+            )
+
+    async def test_async_web_client_parity_across_block_modes_and_recovery(self) -> None:
+        async with AsyncWebClient() as awc:
+            self.assertFalse(awc.raise_on_block)
+            awc._sync._send_raw = lambda *_a, **_kw: (200, {}, SITE_MAINTENANCE_HTML)  # type: ignore[method-assign]
+
+            with self.assertLogs("tiktokflow.web.client", level="WARNING"):
+                self.assertEqual(await awc.fetch_page("https://www.tiktok.com/@tiktok"), "")
+                self.assertEqual(awc.last_block_reason, "site_maintenance")
+                self.assertIsNone(await awc.user_profile("@tiktok"))
+                self.assertEqual(awc.last_block_reason, "site_maintenance")
+                self.assertIsNone(await awc.user_posts("@tiktok"))
+                self.assertEqual(awc.last_block_reason, "site_maintenance")
+                self.assertIsNone(await awc.hashtag_info("#python"))
+                self.assertEqual(awc.last_block_reason, "site_maintenance")
+                self.assertEqual([p async for p in awc.iter_user_posts("@tiktok")], [])
+                self.assertEqual(awc.last_block_reason, "site_maintenance")
+
+                tr = await awc.transcript(AWEME)
+                self.assertIs(tr["_blocked"], True)
+                self.assertEqual(tr["_reason"], "site_maintenance")
+
+                with self.assertRaises(WebUnavailableError) as dl_ctx:
+                    await awc.download_video(AWEME)
+                self.assertEqual(dl_ctx.exception.reason, "site_maintenance")
+
+                for fn in (
+                    lambda: awc.search_videos("cats"),
+                    lambda: awc.user_self(),
+                    lambda: awc.like_video(AWEME),
+                    lambda: awc.follow_user("123", "sec"),
+                    lambda: awc.publish_comment(AWEME, "hi"),
+                    lambda: awc.ri_report({}),
+                    lambda: awc.store_region(),
+                    lambda: awc.qr_get(),
+                    lambda: awc.qr_check("tok"),
+                ):
+                    res = await fn()
+                    self.assertIs(res["_blocked"], True)
+                    self.assertIs(res["_maintenance"], True)
+                    self.assertEqual(res["_reason"], "site_maintenance")
+                    self.assertEqual(awc.last_block_reason, "site_maintenance")
+
+            # Empty 200 parity
+            awc._sync._send_raw = lambda *_a, **_kw: (200, {}, "")  # type: ignore[method-assign]
+            with self.assertLogs("tiktokflow.web.client", level="WARNING"):
+                res_empty = await awc.search_videos("cats")
+                self.assertIs(res_empty["_empty"], True)
+                self.assertIs(res_empty["_blocked"], True)
+                self.assertEqual(res_empty["_reason"], "empty_response")
+                self.assertEqual(awc.last_block_reason, "empty_response")
+
+                self.assertEqual(await awc.fetch_page("https://www.tiktok.com/@tiktok"), "")
+                self.assertEqual(awc.last_block_reason, "empty_response")
+
+                with self.assertRaises(WebUnavailableError) as dl_empty:
+                    await awc.download_video(AWEME)
+                self.assertEqual(dl_empty.exception.reason, "empty_response")
+
+                tr_empty = await awc.transcript(AWEME)
+                self.assertIs(tr_empty["_blocked"], True)
+                self.assertEqual(tr_empty["_reason"], "empty_response")
+
+            # Toggle raise_on_block=True on the live async instance
+            awc.raise_on_block = True
+            with self.assertLogs("tiktokflow.web.client", level="WARNING"):
+                for fn in (
+                    lambda: awc.fetch_page("https://www.tiktok.com/@tiktok"),
+                    lambda: awc.video_detail(AWEME),
+                    lambda: awc.user_profile("@tiktok"),
+                    lambda: awc.user_posts("@tiktok"),
+                    lambda: awc.hashtag_info("#python"),
+                    lambda: awc.search_videos("cats"),
+                    lambda: awc.user_self(),
+                    lambda: awc.like_video(AWEME),
+                    lambda: awc.follow_user("123", "sec"),
+                    lambda: awc.publish_comment(AWEME, "hi"),
+                    lambda: awc.transcript(AWEME),
+                    lambda: awc.download_video(AWEME),
+                    lambda: awc.ri_report({}),
+                    lambda: awc.store_region(),
+                    lambda: awc.qr_get(),
+                    lambda: awc.qr_check("tok"),
+                ):
+                    with self.assertRaises(WebUnavailableError) as ctx:
+                        await fn()
+                    self.assertEqual(ctx.exception.reason, "empty_response")
+
+                with self.assertRaises(WebUnavailableError) as it_ctx:
+                    _ = [p async for p in awc.iter_user_posts("@tiktok")]
+                self.assertEqual(it_ctx.exception.reason, "empty_response")
+
+            # Recovery clears last_block_reason
+            awc._sync._send_raw = lambda *_a, **_kw: (200, {}, json.dumps({"ok": True}))  # type: ignore[method-assign]
+            self.assertEqual(await awc.search_videos("cats"), {"ok": True})
+            self.assertIsNone(awc.last_block_reason)
 
 
 if __name__ == "__main__":

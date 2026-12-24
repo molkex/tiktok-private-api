@@ -1,15 +1,22 @@
 """Offline unit tests for creation-source helpers and backward-compatible upload defaults."""
 from __future__ import annotations
 
+import inspect
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from tiktokflow.android import upload as android_upload
+from tiktokflow.api import async_endpoints
+from tiktokflow.api.async_endpoints import AsyncUploadAPI
 from tiktokflow.api.upload import (
     DEFAULT_PHOTO_CONTENT_SOURCE,
     DEFAULT_PHOTO_RECORD_RESULT,
     DEFAULT_PHOTO_SHOOT_WAY,
+    UploadAPI,
     VOD_SERVICE_IMAGEX,
     apply_creation_source_overrides,
     build_tracking_events,
@@ -62,6 +69,21 @@ class TestUploadCameraSourceHelpers(unittest.TestCase):
         self.assertEqual(android_upload.DEFAULT_PHOTO_SHOOT_WAY, DEFAULT_PHOTO_SHOOT_WAY)
         self.assertEqual(android_upload.DEFAULT_PHOTO_CONTENT_SOURCE, DEFAULT_PHOTO_CONTENT_SOURCE)
         self.assertEqual(android_upload.DEFAULT_PHOTO_RECORD_RESULT, DEFAULT_PHOTO_RECORD_RESULT)
+
+    def test_async_endpoints_reexports_and_signature_parity(self) -> None:
+        self.assertIs(async_endpoints.build_tracking_events, build_tracking_events)
+        self.assertIs(async_endpoints.apply_creation_source_overrides, apply_creation_source_overrides)
+        self.assertEqual(async_endpoints.DEFAULT_PHOTO_SHOOT_WAY, DEFAULT_PHOTO_SHOOT_WAY)
+        self.assertEqual(async_endpoints.DEFAULT_PHOTO_CONTENT_SOURCE, DEFAULT_PHOTO_CONTENT_SOURCE)
+        self.assertEqual(async_endpoints.DEFAULT_PHOTO_RECORD_RESULT, DEFAULT_PHOTO_RECORD_RESULT)
+        self.assertEqual(
+            inspect.signature(UploadAPI.upload_video),
+            inspect.signature(AsyncUploadAPI.upload_video),
+        )
+        self.assertEqual(
+            inspect.signature(UploadAPI.upload_photo),
+            inspect.signature(AsyncUploadAPI.upload_photo),
+        )
 
     def test_build_tracking_events_preserves_key_order_and_validates(self) -> None:
         self.assertEqual(
@@ -147,6 +169,46 @@ class TestUploadCameraSourceHelpers(unittest.TestCase):
             apply_creation_source_overrides({"tracking_events": 123}, content_source="x")
         with self.assertRaises(InvalidRequest):
             apply_creation_source_overrides({}, extra_fields=["not", "a", "mapping"])  # type: ignore[arg-type]
+
+
+class TestAsyncUploadCameraSourceParity(unittest.IsolatedAsyncioTestCase):
+    async def test_async_upload_photo_and_video_match_default_source_fields(self) -> None:
+        captured: dict[str, dict] = {}
+
+        class _Transport:
+            def __init__(self) -> None:
+                self.device = SimpleNamespace(device_id="12345", device_platform="android")
+                self.base_url = "https://api16-normal-c-useast2a.tiktokv.com"
+
+            async def get(self, path: str, **kw):
+                return {
+                    "video_config": {"authorization2": {"space_name": "vod-sp"}},
+                    "photo_upload_config": {"authorization2": {"space_name": "img-sp"}},
+                }
+
+            async def post(self, path: str, **kw):
+                key = "photo" if kw["data"].get("aweme_type") == 150 else "video"
+                captured[key] = dict(kw["data"])
+                return {"status_code": 0}
+
+        api = AsyncUploadAPI(_Transport())
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / "img.jpg"
+            img.write_bytes(b"img")
+            vid = Path(td) / "vid.mp4"
+            vid.write_bytes(b"vid")
+            with patch.object(
+                api,
+                "_vod_upload_file",
+                new=AsyncMock(return_value=("ref-1", {"Width": 1080, "Height": 1920})),
+            ):
+                await api.upload_photo([str(img)], title="p")
+                await api.upload_video(str(vid), title="v")
+
+        self.assertEqual(captured["photo"]["shoot_way"], DEFAULT_PHOTO_SHOOT_WAY)
+        self.assertEqual(captured["photo"]["tracking_events"], build_tracking_events())
+        for absent in ("shoot_way", "tracking_events", "content_source", "is_record", "camera_type"):
+            self.assertNotIn(absent, captured["video"])
 
 
 if __name__ == "__main__":
