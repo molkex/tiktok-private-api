@@ -1,14 +1,20 @@
 """Optional stdio MCP server for tiktok-private-api (`pip install "tiktok-private-api[mcp]"`)."""
 from __future__ import annotations
 
+from dataclasses import asdict
 import sys
 from typing import Any
 
+from .api.live_ws import decode_frame_events
+from .api.shop import ShopAPI
 from .cli import (
     _error_payload,
+    _open_client,
+    fetch_all_creator_posts,
     fetch_comments,
     fetch_creator_posts,
     fetch_feed,
+    fetch_full_profile,
     fetch_hashtag,
     fetch_managed_comments,
     fetch_managed_profile,
@@ -23,7 +29,7 @@ from .cli import (
     fetch_user_posts,
     fetch_video,
 )
-from .errors import TikTokError
+from .errors import InvalidRequest, TikTokError
 
 
 def get_user(
@@ -250,6 +256,281 @@ def managed_transcript(aweme_id: str, lang: str = "") -> dict[str, Any]:
         return _error_payload(exc)
 
 
+def full_profile_with_posts(
+    identifier: str,
+    max_pages: int | None = 50,
+    count: int = 20,
+    max_items: int | None = None,
+    max_cursor: int = 0,
+    raw_profile: bool = False,
+) -> dict[str, Any]:
+    """Fetch a TikTok creator profile and paginated posts via managed read (all plans incl. Free and paid; 1 unit + 2 units/page).
+
+    Accepts a ``@handle``, username, or ``sec_user_id`` (``MS4wLjAB...``).
+    Calls ``RemoteSigner.user_profile`` once (1 quota unit) and paginates
+    ``creator_posts`` (2 quota units per fetched page) up to ``max_pages``
+    (default ``50``; ``0`` = profile only) or ``max_items``. Returns
+    ``{user, sec_user_id, posts, post_count, pages_fetched, has_more,
+    next_cursor, cost}`` or an error payload on failure.
+    """
+    try:
+        return fetch_full_profile(
+            identifier,
+            max_pages=max_pages,
+            count=count,
+            max_items=max_items,
+            max_cursor=max_cursor,
+            raw_profile=raw_profile,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def all_creator_posts(
+    sec_user_id: str,
+    max_cursor: int = 0,
+    count: int = 20,
+    max_pages: int | None = 50,
+    max_items: int | None = None,
+) -> dict[str, Any]:
+    """Fetch a TikTok creator's posts across pages via managed read (all plans incl. Free and paid; 2 quota units/page).
+
+    Accepts a ``sec_user_id`` (``MS4wLjAB...``) or ``@handle``/username
+    (handle resolution calls managed ``user_profile``: +1 quota unit).
+    Paginates until exhaustion, an empty page, a repeated cursor, ``max_pages``
+    (default ``50``; ``0`` allowed), or ``max_items``. Returns
+    ``{identifier, aweme_list, post_count}`` or an error payload on failure.
+    """
+    try:
+        return fetch_all_creator_posts(
+            sec_user_id,
+            max_cursor=max_cursor,
+            count=count,
+            max_pages=max_pages,
+            max_items=max_items,
+        )
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def _call_shop(
+    action: str,
+    *,
+    platform: str,
+    region: str,
+    proxy: str,
+    call_kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    if platform == "web":
+        raise InvalidRequest("TikTok Shop endpoints require platform='android' or 'ios'")
+    with _open_client(platform=platform, region=region, proxy=proxy) as client:
+        shop = getattr(client, "shop", None)
+        if shop is None:
+            shop = ShopAPI(client.transport)
+        return getattr(shop, action)(**call_kwargs)
+
+
+def shop_search_products(
+    keyword: str,
+    cursor: int = 0,
+    size: int = 20,
+    sort_type: int = 0,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Search TikTok Shop products via ``ShopAPI.search_products``.
+
+    **Region-dependent** (primarily US, GB/UK, ID, MY, PH, SG, TH, VN); route
+    with a matching ``region``/``proxy``. Uses offline-verified contract framing
+    derived from static APK analysis until live-captured against a Shop-enabled
+    region. Requires ``platform='android'`` or ``'ios'`` and
+    ``TIKTOKFLOW_API_KEY``.
+    """
+    try:
+        return _call_shop(
+            "search_products",
+            platform=platform,
+            region=region,
+            proxy=proxy,
+            call_kwargs={
+                "keyword": keyword,
+                "cursor": cursor,
+                "size": size,
+                "sort_type": sort_type,
+                "region": region or None,
+            },
+        )
+    except ValueError as exc:
+        return _error_payload(InvalidRequest(str(exc)))
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def shop_product_detail(
+    product_id: str,
+    source_type: int = 0,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch TikTok Shop product detail (PDP) via ``ShopAPI.product_detail``.
+
+    **Region-dependent** (primarily US, GB/UK, ID, MY, PH, SG, TH, VN); route
+    with a matching ``region``/``proxy``. Uses offline-verified contract framing
+    derived from static APK analysis until live-captured against a Shop-enabled
+    region. Requires ``platform='android'`` or ``'ios'`` and
+    ``TIKTOKFLOW_API_KEY``.
+    """
+    try:
+        return _call_shop(
+            "product_detail",
+            platform=platform,
+            region=region,
+            proxy=proxy,
+            call_kwargs={
+                "product_id": product_id,
+                "source_type": source_type,
+                "region": region or None,
+            },
+        )
+    except ValueError as exc:
+        return _error_payload(InvalidRequest(str(exc)))
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def shop_product_reviews(
+    product_id: str,
+    cursor: int = 0,
+    size: int = 20,
+    sort_type: int = 1,
+    filter_type: int = 0,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch paginated TikTok Shop product reviews via ``ShopAPI.product_reviews``.
+
+    **Region-dependent** (primarily US, GB/UK, ID, MY, PH, SG, TH, VN); route
+    with a matching ``region``/``proxy``. Uses offline-verified contract framing
+    derived from static APK analysis until live-captured against a Shop-enabled
+    region. Requires ``platform='android'`` or ``'ios'`` and
+    ``TIKTOKFLOW_API_KEY``.
+    """
+    try:
+        return _call_shop(
+            "product_reviews",
+            platform=platform,
+            region=region,
+            proxy=proxy,
+            call_kwargs={
+                "product_id": product_id,
+                "cursor": cursor,
+                "size": size,
+                "sort_type": sort_type,
+                "filter_type": filter_type,
+                "region": region or None,
+            },
+        )
+    except ValueError as exc:
+        return _error_payload(InvalidRequest(str(exc)))
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def shop_seller_info(
+    seller_id: str,
+    platform: str = "android",
+    region: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Fetch TikTok Shop seller/storefront info via ``ShopAPI.seller_info``.
+
+    **Region-dependent** (primarily US, GB/UK, ID, MY, PH, SG, TH, VN); route
+    with a matching ``region``/``proxy``. Uses offline-verified contract framing
+    derived from static APK analysis until live-captured against a Shop-enabled
+    region. Requires ``platform='android'`` or ``'ios'`` and
+    ``TIKTOKFLOW_API_KEY``.
+    """
+    try:
+        return _call_shop(
+            "seller_info",
+            platform=platform,
+            region=region,
+            proxy=proxy,
+            call_kwargs={
+                "seller_id": seller_id,
+                "region": region or None,
+            },
+        )
+    except ValueError as exc:
+        return _error_payload(InvalidRequest(str(exc)))
+    except TikTokError as exc:
+        return _error_payload(exc)
+
+
+def live_decode_frame(
+    frame_hex: str,
+    room_id: str = "",
+) -> dict[str, Any]:
+    """Decode a hex-encoded TikTok Live Webcast ``PushFrame`` offline (pure Python).
+
+    Requires **no API key**, **no network access**, and **no ``websockets``
+    dependency**. Accepts raw or gzip-compressed protobuf ``PushFrame`` bytes
+    encoded as hex (optional ``0x`` prefix and whitespace allowed). Optional
+    ``room_id`` provides a fallback when omitted from message headers. Returns
+    ``{frame, response, events}`` or an error payload on invalid input.
+    """
+    if not isinstance(frame_hex, str):
+        return _error_payload(InvalidRequest("frame_hex must be a hex string"))
+    cleaned = frame_hex.strip()
+    if cleaned.startswith(("0x", "0X")):
+        cleaned = cleaned[2:]
+    cleaned = "".join(cleaned.split())
+    if not cleaned:
+        return _error_payload(InvalidRequest("Empty PushFrame hex input"))
+    try:
+        raw_bytes = bytes.fromhex(cleaned)
+    except ValueError as exc:
+        return _error_payload(InvalidRequest(f"Invalid hex PushFrame input: {exc}"))
+    try:
+        frame, response, events = decode_frame_events(raw_bytes, default_room_id=room_id)
+    except ValueError as exc:
+        return _error_payload(InvalidRequest(str(exc)))
+
+    response_payload: dict[str, Any] | None = None
+    if response is not None:
+        response_payload = {
+            "cursor": response.cursor,
+            "fetch_interval": response.fetch_interval,
+            "now": response.now,
+            "internal_ext": response.internal_ext,
+            "fetch_type": response.fetch_type,
+            "heartbeat_duration": response.heartbeat_duration,
+            "need_ack": response.need_ack,
+            "push_server": response.push_server,
+            "live_cursor": response.live_cursor,
+            "history_no_more": response.history_no_more,
+            "message_count": len(response.messages),
+        }
+
+    return {
+        "frame": {
+            "seq_id": frame.seq_id,
+            "log_id": frame.log_id,
+            "service": frame.service,
+            "method": frame.method,
+            "headers": dict(frame.headers),
+            "payload_encoding": frame.payload_encoding,
+            "payload_type": frame.payload_type,
+            "payload_size": len(frame.payload),
+        },
+        "response": response_payload,
+        "events": [asdict(ev) for ev in events],
+    }
+
+
 def get_quota() -> dict[str, Any]:
     """Check the active TIKTOKFLOW_API_KEY plan, monthly limit, remaining quota, and reset timestamp."""
     try:
@@ -366,6 +647,13 @@ def build_mcp_server(*, name: str = "tiktokflow") -> Any:
         managed_comments,
         managed_video_detail,
         managed_transcript,
+        full_profile_with_posts,
+        all_creator_posts,
+        shop_search_products,
+        shop_product_detail,
+        shop_product_reviews,
+        shop_seller_info,
+        live_decode_frame,
     ):
         server.tool()(fn)
     return server

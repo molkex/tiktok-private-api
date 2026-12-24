@@ -705,6 +705,13 @@ class TestManagedMCP(unittest.TestCase):
                 "managed_comments",
                 "managed_video_detail",
                 "managed_transcript",
+                "full_profile_with_posts",
+                "all_creator_posts",
+                "shop_search_products",
+                "shop_product_detail",
+                "shop_product_reviews",
+                "shop_seller_info",
+                "live_decode_frame",
             ],
         )
 
