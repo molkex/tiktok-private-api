@@ -59,6 +59,9 @@ tiktokflow full-profile @nasa --count 20 --max-pages 3
 tiktokflow managed-video-detail 7665075736742530317
 tiktokflow managed-transcript 7665075736742530317 --lang eng-US
 tiktokflow live-decode --hex <PUSH_FRAME_HEX>   # offline pure-Python PushFrame decoder (no API key)
+tiktokflow direct-post-creator-info            # OAuth Direct Post (TIKTOK_ACCESS_TOKEN)
+tiktokflow direct-post-status <PUBLISH_ID>     # fetch status for existing publish_id
+tiktokflow direct-post-publish clip.mp4 --title "My clip" --privacy SELF_ONLY --duration-sec 14.2 --consent
 ```
 
 `creator-posts --all` uses `RemoteSigner.all_creator_posts` (auto-resolves `@handle` via managed `user_profile`: 1 unit + 2 units/page; default `--max-pages 50`, optional `--max-items`). `full-profile` uses `RemoteSigner.full_profile_with_posts` (single profile fetch + paginated posts; default `--max-pages 50`, `0` = profile only, optional `--max-items`, `--raw-profile`).
@@ -69,19 +72,22 @@ tiktokflow live-decode --hex <PUSH_FRAME_HEX>   # offline pure-Python PushFrame 
 - `full_profile_with_posts(identifier, *, max_pages=50, count=20, max_items=None, max_cursor=0, raw_profile=False)` — single `user_profile` call plus paginated posts, returning `{user, sec_user_id, posts, post_count, pages_fetched, has_more, next_cursor, cost}`.
 
 ### MCP (`tiktokflow-mcp`)
-Tools (23 tools): `get_user`, `get_video`, `search_videos`, `get_feed`,
+Tools (26 tools): `get_user`, `get_video`, `search_videos`, `get_feed`,
 `get_user_posts`, `get_comments`, `get_transcript`, `get_trending`, `get_music`,
 `get_hashtag`, `get_quota`, `creator_posts`, `managed_profile`, `managed_comments`,
 `managed_video_detail`, `managed_transcript`, `full_profile_with_posts`,
 `all_creator_posts`, `shop_search_products`, `shop_product_detail`,
-`shop_product_reviews`, `shop_seller_info`, `live_decode_frame`.
+`shop_product_reviews`, `shop_seller_info`, `live_decode_frame`,
+`direct_post_creator_info`, `direct_post_status`, `direct_post_publish`.
 Managed tools run on all plans (Free and paid): `creator_posts` 2 units/page,
 `managed_profile` 1 unit, `managed_comments` 2 units/page,
 `managed_video_detail` 1 unit, `managed_transcript` 1 unit,
 `full_profile_with_posts` 1 unit + 2/page, `all_creator_posts` 2 units/page (+1
 if handle resolved). `shop_*` tools are region-dependent with offline-verified
 contract framing (provisional until live-captured). `live_decode_frame` runs
-offline (pure Python, zero network/API key).
+offline (pure Python, zero network/API key). `direct_post_*` tools use the
+official OAuth Direct Post API (`TIKTOK_ACCESS_TOKEN` / `access_token_file`,
+zero signing key or mobile session).
 
 ## Quota Headers & Errors
 
@@ -96,7 +102,9 @@ Pure-Python helpers with zero required third-party dependencies (`align_jpeg_exi
 - MP4/MOV ISO BMFF: `is_mp4`, `inspect_mp4_metadata`, `strip_mp4_metadata`. Losslessly scrubs `udta`, `meta`, GPS (`©xyz`/`loci`/ISO 6709), encoder, and XMP boxes in-place with zero-filled `free` boxes, preserving `moov`/`mdat` offsets (`stco`/`co64`).
 - Upload hooks (sync & async): `upload_photo(..., align_exif=False, strip_gps=True)` and `upload_video(..., strip_metadata=False)`. Defaults preserve uploaded bytes verbatim.
 
-## Platform Updates (`v0.9.0`)
+## Platform Updates (`v0.9.1`)
+
+- **OAuth Direct Post CLI, MCP & Example (`DirectPostAPI`):** `direct-post-creator-info`, `direct-post-status`, and `direct-post-publish` CLI subcommands and `direct_post_*` MCP tools (26 tools total) wrap the zero-device OAuth publishing flow (`TIKTOK_ACCESS_TOKEN` / `access_token_file`). Runnable example: `examples/direct_post_publish.py` (`--creator-info`, `--video-file`, `--publish-id`, `--poll-status`, `--dry-run`; accepts `TIKTOK_OAUTH_ACCESS_TOKEN` or `TIKTOK_ACCESS_TOKEN`).
 
 - **TikTok 48.x Slide Captcha (`tiktokflow/core/bdturing.py`):** pure-stdlib `encode_edata_48` / `decode_edata_48` ChaCha20 `edata` codec, `288px` coordinate scaling (`scale_slide_offset`), `gen_trajectory_48`, and `use_48=True` flow (live-verified `code=200, msg_sub_code="success"`).
 - **iOS `48.2.0` (`iOS 16.7.16` / `20H392`) & live-verified EU `/service/2/dsign/`:** `IOSClient` / `AsyncIOSClient` expose `client.refresh_device_guard()` and `enroll(include_dsign=True)` to bootstrap `device_token` / `dtoken_sign` via `/service/2/dsign/` while preserving existing `guard_priv_d` / `ts_sign` credentials (`save_session_env()` syncs `TIKTOK_IOS_GUARD_XTT_TOKEN` and `kTTAccountTokenGuard*` aliases). EU/EEA regions (`DE`, `PL`, `FR`, `GB`, etc.) and EU IDCs route to `https://log16-normal-no1a.tiktokv.eu/service/2/dsign/` with automatic one-shot alternate-host retry on `HTTP 403` (live-verified on `DE` and `PL`: `HTTP 200`, `device_token` + `dtoken_sign` issued).
