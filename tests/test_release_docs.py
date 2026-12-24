@@ -66,7 +66,7 @@ class TestReleaseMetadata(unittest.TestCase):
             "video_detail",
             "transcript",
             "WebVTT",
-            "16 tools",
+            "23 tools",
             "0%-fee direct USDT",
             "creator-posts @nasa",
             "5 units",

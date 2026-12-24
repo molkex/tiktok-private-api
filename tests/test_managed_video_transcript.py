@@ -837,7 +837,7 @@ class TestManagedVideoTranscriptDocs(unittest.TestCase):
         self.assertIn("0%-fee direct USDT", status)
         self.assertIn("0%-fee direct", readme)
         self.assertIn("0%-fee direct USDT", skill)
-        self.assertIn("16 tools", status)
+        self.assertIn("23 tools", status)
 
 
 if __name__ == "__main__":
