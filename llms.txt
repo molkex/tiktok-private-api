@@ -18,6 +18,7 @@
 pip install tiktok-private-api
 pip install "tiktok-private-api[mcp]"      # optional MCP server
 pip install "tiktok-private-api[captcha]"  # optional local slide-captcha solver
+pip install websockets                     # optional live WebSocket streaming (offline PushFrame decode is stdlib-only)
 ```
 
 ## Authentication & Pricing
@@ -57,6 +58,7 @@ tiktokflow creator-posts @nasa --all --max-items 40
 tiktokflow full-profile @nasa --count 20 --max-pages 3
 tiktokflow managed-video-detail 7665075736742530317
 tiktokflow managed-transcript 7665075736742530317 --lang eng-US
+tiktokflow live-decode --hex <PUSH_FRAME_HEX>   # offline pure-Python PushFrame decoder (no API key)
 ```
 
 `creator-posts --all` uses `RemoteSigner.all_creator_posts` (auto-resolves `@handle` via managed `user_profile`: 1 unit + 2 units/page; default `--max-pages 50`, optional `--max-items`). `full-profile` uses `RemoteSigner.full_profile_with_posts` (single profile fetch + paginated posts; default `--max-pages 50`, `0` = profile only, optional `--max-items`, `--raw-profile`).
@@ -87,6 +89,13 @@ Pure-Python helpers with zero required third-party dependencies (`align_jpeg_exi
 - JPEG EXIF/`APP1`: `align_jpeg_exif`, `strip_jpeg_exif` (plus `is_jpeg`, `inspect_jpeg_markers`, `device_exif_identity`, `prepare_photo_bytes`). Losslessly strips `APP1`/EXIF, XMP, and `COM`; when optional `Pillow` is installed, `align_jpeg_exif` writes clean `Make`/`Model`/`DateTimeOriginal` (omits `Software`; drops `GPSInfo` when `strip_gps=True`).
 - MP4/MOV ISO BMFF: `is_mp4`, `inspect_mp4_metadata`, `strip_mp4_metadata`. Losslessly scrubs `udta`, `meta`, GPS (`©xyz`/`loci`/ISO 6709), encoder, and XMP boxes in-place with zero-filled `free` boxes, preserving `moov`/`mdat` offsets (`stco`/`co64`).
 - Upload hooks (sync & async): `upload_photo(..., align_exif=False, strip_gps=True)` and `upload_video(..., strip_metadata=False)`. Defaults preserve uploaded bytes verbatim.
+
+## Platform Updates (`0.8.7` / `0.8.8` / Live WS / Lite Scaffold)
+
+- **iOS `48.2.0` (`iOS 16.7.16` / `20H392`) & `/service/2/dsign/`:** `IOSClient` / `AsyncIOSClient` expose `client.refresh_device_guard()` and `enroll(include_dsign=True)` to bootstrap `device_token` / `dtoken_sign` via `/service/2/dsign/` while preserving existing `guard_priv_d` / `ts_sign` credentials (`save_session_env()` syncs `TIKTOK_IOS_GUARD_XTT_TOKEN` and `kTTAccountTokenGuard*` aliases).
+- **VOD multi-node `30413` fallback (`UploadAPI` / `AsyncUploadAPI`):** `upload_video` iterates `UploadNodes` / `UploadHosts` / `StoreInfos` (non-`tos-quic-*` first), retries once (`0.25s`) and falls back across clusters on `30413` (`video not found`), strictly verifies PUT JSON responses, and forwards `uploadRegion` from `authkey`.
+- **Optional `aid` / `license_id` & TikTok Lite (`aid=1340`):** `RemoteSigner.sign` / `AsyncRemoteSigner.sign` and transports forward optional `aid` / `license_id` only when set. `build_android_lite_profile(...)` scaffolds opt-in TikTok Lite (`aid="1340"`, `com.zhiliaoapp.musically.go`) profiles without bundling unverified build codes or `license_id`.
+- **Live WebSocket client (`tiktokflow/api/live_ws.py`):** `AsyncLiveStreamClient` and `LiveEvent` (re-exported from `tiktokflow.api.live`) with pure-Python `PushFrame` / `WebcastResponse` decoding (raw and gzip), auto-ACK, heartbeats, and reconnect. Optional `pip install websockets` for live connections; offline decoding (`decode_frame_events`, `tiktokflow live-decode`) uses only stdlib.
 
 ## Molkex Ecosystem
 

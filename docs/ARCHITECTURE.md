@@ -20,15 +20,15 @@ tiktokflow/
 │   ├── proto_decode.py  # Response protobuf decoders (OS-agnostic)
 │   └── crypto/          # ProtoBuf wire encoder
 ├── profiles/
-│   ├── ios.py           # Versioned IOSBuild profiles (48.0.0 / 480032, 47.1.0, 47.9.0, 46.7.3) + hardware
-│   ├── android.py       # Versioned AndroidBuild profiles (46.7.3)
+│   ├── ios.py           # Versioned IOSBuild profiles (48.2.0 / 482000, 48.0.0 / 480032, 47.9.0, 47.1.0; OS builds incl. iOS 16.7.16 / 20H392)
+│   ├── android.py       # Versioned AndroidBuild profiles (48.0.4, 47.4.3, 46.7.3) + build_android_lite_profile (aid=1340 scaffold)
 │   └── web.py           # 3 WebProfile variants: desktop, mobile_ios, mobile_android
 ├── transport/
-│   ├── base.py          # MobileTransport (HTTP/2, curl_cffi write bypass, IDC routing, header dedup)
+│   ├── base.py          # MobileTransport (HTTP/2, curl_cffi write bypass, IDC routing, header dedup, optional aid/license_id forwarding)
 │   ├── async_base.py    # AsyncMobileTransport
-│   └── signer.py        # RemoteSigner, AsyncRemoteSigner
-├── api/                 # 13 shared transport-agnostic endpoint APIs + async_endpoints.py
-├── ios/                 # Pure iOS: IOSDevice, IOSTransport, IOSClient, AsyncIOSTransport, AsyncIOSClient (no android/web imports)
+│   └── signer.py        # RemoteSigner, AsyncRemoteSigner (optional aid/license_id on /v1/sign)
+├── api/                 # 13 shared transport-agnostic endpoint APIs + async_endpoints.py + live_ws.py (AsyncLiveStreamClient, LiveEvent)
+├── ios/                 # Pure iOS: IOSDevice, IOSTransport, IOSClient, AsyncIOSTransport, AsyncIOSClient, dsign.py (/service/2/dsign/)
 ├── android/             # Pure Android: Device, AndroidTransport, AndroidClient, AsyncAndroid*, register.py, fleet.py + compat shims
 └── web/                 # Pure Web: WebClient (desktop / mobile_ios / mobile_android) + scraper.py (no ios/android imports)
 ```
@@ -46,10 +46,16 @@ tiktokflow/
    - Automatically extracts `store-country-code` -> `region` and `store-idc` / `tt-target-idc` -> `store_idc`, then synchronizes timezone, locale, language, PNS GeoID, and regional API host.
 
 3. **Versioned OS Profiles (`tiktokflow/profiles/`)**
-   - `IOSBuild` pins `app_version`, `build_number`, `oec_cs_sdk_version`, `oec_vc_sdk_version`, `bdturing_sdk_version`, `passport_sdk_version`, `pba_encode`, and TLS `impersonate`.
+   - `IOSBuild` pins `app_version`, `build_number`, `oec_cs_sdk_version`, `oec_vc_sdk_version`, `bdturing_sdk_version`, `passport_sdk_version`, `pba_encode`, and TLS `impersonate` (including `48.2.0` / `482000` and `IOS_OS_BUILD_IDS["16.7.16"] = "20H392"`).
+   - `AndroidBuild` defaults to standard TikTok (`aid="1233"`). `build_android_lite_profile(...)` provides an opt-in scaffold for TikTok Lite (`aid="1340"`, `com.zhiliaoapp.musically.go`) without bundling unverified build codes or `license_id`; `RemoteSigner.sign` / `AsyncRemoteSigner.sign` and transports forward optional `aid` and `license_id` only when explicitly provided.
    - `WebProfile` isolates `desktop` (Windows Chrome), `mobile_ios` (iPhone Safari, no `sec-ch-ua`), and `mobile_android` (Android Chrome Mobile).
 
-4. **Zero-Leak Auditor (`audit_device`, `audit_web_headers`, `strict_audit=True`)**
+4. **Device Guard Bootstrap, VOD Resilience & Live WebSockets**
+   - **iOS `/service/2/dsign/` (`tiktokflow/ios/dsign.py`):** `IOSClient` / `AsyncIOSClient` expose `client.refresh_device_guard()` and opt-in `enroll(include_dsign=True)` to mint `device_token` + `dtoken_sign` via `RemoteSigner` while preserving existing `guard_priv_d` / `ts_sign` credentials (`save_session_env()` keeps `TIKTOK_IOS_GUARD_XTT_TOKEN` and `kTTAccountTokenGuard*` aliases synced).
+   - **VOD `30413` multi-node fallback (`UploadAPI` / `AsyncUploadAPI`):** `upload_video` tries all `UploadNodes` / `UploadHosts` / `StoreInfos` from `ApplyUploadInner` (non-`tos-quic-*` hosts first), retries once (`0.25s`) and falls back across clusters on `30413` (`video not found`), strictly validates PUT JSON responses (`_parse_put_object_response`), and forwards `uploadRegion` from `authkey`.
+   - **Live WebSocket client (`tiktokflow/api/live_ws.py`):** `AsyncLiveStreamClient` and `LiveEvent` (re-exported from `tiktokflow.api.live`) decode Webcast `PushFrame` / `WebcastResponse` protobuf frames (raw and gzip) using pure Python stdlib; `pip install websockets` is imported lazily only for live connections, and `tiktokflow live-decode` decodes frames offline.
+
+5. **Zero-Leak Auditor (`audit_device`, `audit_web_headers`, `strict_audit=True`)**
    - Verifies iOS never leaks `android`, `linux`, `Build/UE1A`, or `googleplay`.
    - Verifies Android never leaks `iphone`, `ios`, or `App Store`.
    - Verifies non-US sessions never leak `6252001`, `America/New_York`, `-14400`, or wrong IDC hosts.

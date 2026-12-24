@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import json
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Any, Sequence
 
 from . import DEFAULT_SIGNING_SERVER, SIGNING_SERVER_ENV, TikTokAPI
@@ -1032,6 +1034,81 @@ def _data_docs_hints(docs: dict[str, Any]) -> list[str]:
     ]
 
 
+def decode_live_frame(
+    source: str = "-",
+    *,
+    is_hex: bool = False,
+    room_id: str = "",
+) -> dict[str, Any]:
+    """Decode a Webcast ``PushFrame`` offline using pure Python (no API key or network).
+
+    Reads raw binary bytes from ``source`` (file path or ``"-"`` for stdin), or
+    decodes a hex string when ``is_hex=True`` (reading hex text from stdin when
+    ``source`` is empty or ``"-"``).
+    """
+    from .api.live_ws import decode_frame_events
+
+    if is_hex:
+        raw_text = sys.stdin.read() if (not source or source == "-") else source
+        cleaned = raw_text.strip()
+        if cleaned.startswith(("0x", "0X")):
+            cleaned = cleaned[2:]
+        cleaned = "".join(cleaned.split())
+        if not cleaned:
+            raise InvalidRequest("Empty PushFrame hex input")
+        try:
+            raw_bytes = bytes.fromhex(cleaned)
+        except ValueError as exc:
+            raise InvalidRequest(f"Invalid hex PushFrame input: {exc}") from exc
+    else:
+        if not source or source == "-":
+            raw_bytes = sys.stdin.buffer.read()
+        else:
+            path = Path(source)
+            if not path.is_file():
+                raise InvalidRequest(f"PushFrame file not found: {source}")
+            raw_bytes = path.read_bytes()
+
+    if not raw_bytes:
+        raise InvalidRequest("Empty PushFrame input")
+
+    try:
+        frame, response, events = decode_frame_events(raw_bytes, default_room_id=room_id)
+    except ValueError as exc:
+        raise InvalidRequest(str(exc)) from exc
+
+    response_payload: dict[str, Any] | None = None
+    if response is not None:
+        response_payload = {
+            "cursor": response.cursor,
+            "fetch_interval": response.fetch_interval,
+            "now": response.now,
+            "internal_ext": response.internal_ext,
+            "fetch_type": response.fetch_type,
+            "heartbeat_duration": response.heartbeat_duration,
+            "need_ack": response.need_ack,
+            "push_server": response.push_server,
+            "live_cursor": response.live_cursor,
+            "history_no_more": response.history_no_more,
+            "message_count": len(response.messages),
+        }
+
+    return {
+        "frame": {
+            "seq_id": frame.seq_id,
+            "log_id": frame.log_id,
+            "service": frame.service,
+            "method": frame.method,
+            "headers": dict(frame.headers),
+            "payload_encoding": frame.payload_encoding,
+            "payload_type": frame.payload_type,
+            "payload_size": len(frame.payload),
+        },
+        "response": response_payload,
+        "events": [asdict(ev) for ev in events],
+    }
+
+
 def run_doctor(
     *,
     api_key: str = "",
@@ -1452,6 +1529,33 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("quota", parents=[common_sub], help="Check API key plan and remaining quota")
 
+    p_live_decode = sub.add_parser(
+        "live-decode",
+        help="Decode a TikTok Live Webcast PushFrame offline (pure Python, no API key)",
+        description=(
+            "Decode a raw or gzip-compressed Webcast PushFrame protobuf envelope "
+            "into JSON events using tiktokflow.api.live_ws (pure Python, offline; "
+            "no websockets dependency or API key required)."
+        ),
+    )
+    p_live_decode.add_argument(
+        "source",
+        nargs="?",
+        default="-",
+        help="Binary PushFrame file path, hex string (with --hex), or '-' for stdin",
+    )
+    p_live_decode.add_argument(
+        "--hex",
+        dest="is_hex",
+        action="store_true",
+        help="Interpret SOURCE (or stdin) as a hex-encoded PushFrame",
+    )
+    p_live_decode.add_argument(
+        "--room-id",
+        default="",
+        help="Fallback room_id when omitted from decoded message headers",
+    )
+
     p_doctor = sub.add_parser("doctor", parents=[common_sub], help="Diagnose API key, quota, proxy, and live reads")
     p_doctor.add_argument("--skip-live", action="store_true", help="Check API key/quota only without live TikTok requests")
     return parser
@@ -1657,6 +1761,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 platform=args.platform,
                 proxy=args.proxy,
                 region=args.region,
+            )
+        elif args.command == "live-decode":
+            result = decode_live_frame(
+                args.source,
+                is_hex=args.is_hex,
+                room_id=args.room_id,
             )
         elif args.command == "quota":
             result = fetch_quota(

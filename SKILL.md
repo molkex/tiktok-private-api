@@ -15,6 +15,8 @@ pip install tiktok-private-api
 pip install "tiktok-private-api[mcp]"
 # Optional local slide-captcha solver:
 pip install "tiktok-private-api[captcha]"
+# Optional live WebSocket streaming (offline PushFrame decode needs no extra deps):
+pip install websockets
 ```
 
 ## 2. API Key & Quotas
@@ -46,6 +48,7 @@ tiktokflow creator-posts @nasa --all --max-items 40
 tiktokflow full-profile @nasa --count 20 --max-pages 3
 tiktokflow managed-video-detail 7665075736742530317
 tiktokflow managed-transcript 7665075736742530317 --lang eng-US
+tiktokflow live-decode --hex <PUSH_FRAME_HEX>   # offline pure-Python PushFrame decoder (no API key)
 ```
 
 `creator-posts --all` switches to `RemoteSigner.all_creator_posts` (default
@@ -172,7 +175,38 @@ are also re-exported from `tiktokflow.core`):
   calls `strip_mp4_metadata(...)` before upload when `strip_metadata=True`.
   Defaults preserve existing payloads and uploaded bytes verbatim.
 
-## 7. Molkex Social Suite
+## 7. Platform Updates (`0.8.7` / `0.8.8` / Live WS / Lite Scaffold)
+
+- **iOS `48.2.0` (`iOS 16.7.16` / `20H392`) & `/service/2/dsign/`:**
+  `IOS_BUILDS["48.2.0"]` (`build_number="482000"`) and
+  `IOS_OS_BUILD_IDS["16.7.16"] = "20H392"` are available in
+  `tiktokflow/profiles/ios.py`. On `IOSClient` / `AsyncIOSClient`, call
+  `client.refresh_device_guard()` or pass `enroll(include_dsign=True)` to
+  bootstrap/refresh `device_token` + `dtoken_sign` via `/service/2/dsign/`
+  while preserving existing `guard_priv_d` / `ts_sign` credentials
+  (`save_session_env()` syncs `TIKTOK_IOS_GUARD_XTT_TOKEN` and
+  `kTTAccountTokenGuard*` aliases).
+- **VOD multi-node `30413` fallback (`UploadAPI` / `AsyncUploadAPI`):**
+  `upload_video` tries all `UploadNodes` / `UploadHosts` / `StoreInfos` from
+  `ApplyUploadInner` (non-`tos-quic-*` hosts first), retries once (`0.25s`) and
+  falls back across clusters on `30413` (`video not found`), strictly validates
+  PUT JSON responses, and forwards `uploadRegion` from `authkey`.
+- **Optional `aid` / `license_id` & TikTok Lite (`aid=1340`) scaffold:**
+  `RemoteSigner.sign` / `AsyncRemoteSigner.sign` and
+  `MobileTransport` / `AsyncMobileTransport` forward optional `aid` and
+  `license_id` only when explicitly provided. Use
+  `build_android_lite_profile(app_version=..., version_code=..., manifest_version_code=..., license_id=...)`
+  for an opt-in TikTok Lite (`aid="1340"`, `com.zhiliaoapp.musically.go`)
+  profile — no unverified Lite build codes or `license_id` are bundled.
+- **Live WebSocket streams (`tiktokflow.api.live_ws`):**
+  `AsyncLiveStreamClient` and `LiveEvent` (also re-exported from
+  `tiktokflow.api.live`) provide a pure-Python `PushFrame` / `WebcastResponse`
+  decoder (raw and gzip) with automatic ACK, heartbeats, and reconnect.
+  `pip install websockets` is imported lazily only when streaming without a
+  custom `ws_connect`; offline decoding (`decode_frame_events`,
+  `tiktokflow live-decode`) requires only stdlib.
+
+## 8. Molkex Social Suite
 
 - `molkex/tiktok-private-api` — TikTok Android / iOS / Web SDK, CLI & MCP
 - `molkex/instagram-private-api` — Instagram Private API Python/TS SDK & MCP
