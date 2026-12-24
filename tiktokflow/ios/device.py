@@ -710,10 +710,16 @@ class IOSDevice:
         # Keep higher-priority iOS guard aliases in sync when already present so
         # load_session_env() never reads stale values over newly saved ones.
         sync_aliases = (
+            ("TIKTOK_IOS_GUARD_XTT_TOKEN", self.token),
             ("TIKTOK_IOS_GUARD_TICKET", self.token),
             ("TIKTOK_IOS_GUARD_TS_SIGN", self.ts_sign),
             ("TIKTOK_IOS_REE_PRIV_D", self.guard_priv_d),
             ("TIKTOK_IOS_GUARD_PRIV_D", self.guard_priv_d),
+            ("kTTAccountTokenGuardXTTToken", self.token),
+            ("kTTAccountTokenGuardTicket", self.token),
+            ("kTTAccountTokenGuardTsSign", self.ts_sign),
+            ("kTTAccountTokenGuardTSSign", self.ts_sign),
+            ("kTTAccountTokenGuardPrivD", self.guard_priv_d),
         )
         for alias_key, alias_val in sync_aliases:
             if alias_val and re.search(rf"^{re.escape(alias_key)}=", content, re.MULTILINE):

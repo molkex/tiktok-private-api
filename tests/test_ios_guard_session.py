@@ -228,6 +228,37 @@ class TestAsyncIOSGuardExportMapping(unittest.IsolatedAsyncioTestCase):
         finally:
             client.close()
 
+    def test_save_session_env_syncs_guard_xtt_and_ktt_aliases(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from tiktokflow.ios.device import IOSDevice
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            env_path.write_text(
+                "TIKTOK_IOS_GUARD_XTT_TOKEN=old-xtt\n"
+                "kTTAccountTokenGuardXTTToken=old-ktt-xtt\n"
+                "kTTAccountTokenGuardTsSign=old-ktt-ts\n"
+                "kTTAccountTokenGuardPrivD=old-ktt-priv\n",
+                encoding="utf-8",
+            )
+            dev = IOSDevice(region="DE")
+            dev.token = "new-xtt"
+            dev.ts_sign = "new-ts"
+            dev.guard_priv_d = "99" * 32
+            dev.save_session_env(str(env_path))
+
+            reloaded = IOSDevice(region="DE")
+            reloaded.load_session_env(str(env_path))
+            self.assertEqual(reloaded.token, "new-xtt")
+            self.assertEqual(reloaded.ts_sign, "new-ts")
+            self.assertEqual(reloaded.guard_priv_d, "99" * 32)
+            text = env_path.read_text(encoding="utf-8")
+            self.assertIn("TIKTOK_IOS_GUARD_XTT_TOKEN=new-xtt", text)
+            self.assertIn("kTTAccountTokenGuardXTTToken=new-xtt", text)
+            self.assertIn("kTTAccountTokenGuardTsSign=new-ts", text)
+            self.assertIn(f"kTTAccountTokenGuardPrivD={'99' * 32}", text)
+
 
 if __name__ == "__main__":
     unittest.main()
