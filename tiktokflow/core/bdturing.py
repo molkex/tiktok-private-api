@@ -114,7 +114,9 @@ GAPS (honest, not stubbed silently):
   - whirl (rotate) and icon/3d/select verify body shapes are inferred by
     analogy with slide (same query params, mode="whirl"/"click"/"3d", a
     single-value payload instead of a trajectory) — NOT independently
-    confirmed for the verify POST body. Marked as stubs below.
+    confirmed for the verify POST body. Marked as stubs below. (Update:
+    mode="whirl" is now implemented from the public H5 goofy-captcha
+    bundle 1.0.0.135; icon/3d remain stubs. See "Whirl/Rotate" below.)
   - If TikTok has since added a `secode`/`models`-style encrypted field
     (common in GeeTest-derived anti-bot verify payloads) to close the gap
     these old solvers exploited, none of that crypto has been RE'd here —
@@ -192,6 +194,31 @@ Live iOS 48.0.0 capture update (H5 SDK 2.35.11 / bdturing 2.4.4, Spark WebView):
       `parse_challenge_response` and `parse_verify_response` use them by
       default (explicit `edata_encoder`/`edata_decoder`/`edata` still override).
 
+Whirl/Rotate captcha (`mode="whirl"`) — recovered from the same public H5
+`goofy-captcha` bundle (`captcha.js` 1.0.0.135, challenge code `99996`):
+  - Question has two concentric circular WebP images: `question.url1` =
+    outer ring (transparent centre, rendered taller/larger) and
+    `question.url2` = inner disc (rendered overlaid at ~61% diameter). The
+    legacy byte object map is `objects[object1]` / `objects[object2]`.
+  - The slider drag stores normalized track x (`frac = drag_x / slider_bound`
+    in [0, 1]); the outer ring rotates `-180 * frac` degrees and the inner
+    disc rotates `+180 * frac` degrees, i.e. relative rotation
+    `360 * frac` degrees.  On submit H5 maps it to
+    `x = round(frac * modified_img_width)` with `modified_img_width ==
+    drag_width` (288 CSS px in the 48.x capture; 348 on wider layouts).
+  - Verify inner payload is the same 48.x envelope as slide, except
+    `mode="whirl"`, no `tip_y`, and `reply` points carry only
+    `{x, y: 0, relative_time}` with the final `x` encoding the angle:
+    `x_target = round(angle_deg / 360 * drag_width)`. Verify response shape
+    is unchanged (`code=200, data=null, msg_sub_code="success"`).
+  - `solve_whirl()` computes the relative angle (0..359) by correlating the
+    inner disc's rim band against the outer ring's inner rim band;
+    `whirl_drag_distance()`, `gen_trajectory_whirl()` and
+    `build_whirl_verify_payload_48()` (wrapping `build_verify_payload_48`)
+    generate the 48.x verify payload; `solve_and_replay()` handles
+    `mode="whirl"` end-to-end. A PL-proxy smoke helper lives at
+    `examples/bdturing_whirl_smoke.py`.
+
 Reuses the transport's existing signing (all requests go through
 `MobileTransport`, which signs everything via the remote signer) — no
 signature scheme is reimplemented here. Needs numpy + Pillow for the slide
@@ -219,6 +246,20 @@ NATIVE_SLIDE_IMG_WIDTH = 552
 H5_SLIDE_CSS_WIDTH = 288
 H5_SLIDE_TRACK_BOUND = 224  # trackWidth(288) - buttonWidth(64)
 DEFAULT_48_CHALLENGE_CODE = 99999
+DEFAULT_48_WHIRL_CHALLENGE_CODE = 99996
+# H5 goofy-captcha mode -> challenge_code mapping (captcha.js 1.0.0.135).
+MODE_CHALLENGE_CODES = {
+    "slide": DEFAULT_48_CHALLENGE_CODE,
+    "whirl": DEFAULT_48_WHIRL_CHALLENGE_CODE,
+    "3d": 99997,
+    "icon": 99995,
+    "voice": 99994,
+    "hashcash": 99993,
+    "hcaptcha": 89992,
+    "arkose": 89991,
+    "geetest": 89993,
+    "none": 10000,
+}
 DEFAULT_48_H5_SDK_VERSION = "2.35.11"
 DEFAULT_48_BDTURING_SDK_VERSION = "2.4.4"
 DEFAULT_48_EVENTS = '{"userMode":0}'
@@ -366,6 +407,12 @@ def _safe_int(val: Any) -> int | None:
         return None
 
 
+def _default_challenge_code_for_mode(mode: str = "", subtype: str = "") -> int:
+    """Resolve the H5 challenge_code for a mode (whirl=99996, slide=99999)."""
+    key = (mode or subtype or "").strip().lower()
+    return MODE_CHALLENGE_CODES.get(key, DEFAULT_48_CHALLENGE_CODE)
+
+
 def _captcha_query_params(device: Any, *, challenge_code: int | None,
                            detail: str, subtype: str = "",
                            mode: str = "", verify_id: str = "",
@@ -375,7 +422,7 @@ def _captcha_query_params(device: Any, *, challenge_code: int | None,
     Legacy mode (`use_48=False`) preserves the 2024 public field shape.
     48.x mode (`use_48=True`) matches the live iOS 48.0.0 / H5 SDK 2.35.11
     Spark WebView capture (`mobile_container=spark`, `h5_sdk_use_type=goofy`,
-    `challenge_code=99999`, `verify_id`, etc.)."""
+    `challenge_code=99999` for slide / `99996` for whirl, `verify_id`, etc.)."""
     region = (getattr(device, "region", "") or "US").lower()
     host = _verify_host(region)
     is_ios = str(getattr(device, "device_platform", "") or "").lower() in ("iphone", "ios")
@@ -388,8 +435,12 @@ def _captcha_query_params(device: Any, *, challenge_code: int | None,
             getattr(device, "bdturing_sdk_version", DEFAULT_48_BDTURING_SDK_VERSION)
             or DEFAULT_48_BDTURING_SDK_VERSION
         )
-        eff_code = DEFAULT_48_CHALLENGE_CODE if challenge_code is None else challenge_code
-        eff_mode = mode or ("slide" if subtype else "unset")
+        eff_mode = mode or (subtype or "unset")
+        eff_code = (
+            _default_challenge_code_for_mode(eff_mode, subtype)
+            if challenge_code is None
+            else challenge_code
+        )
         params: dict[str, str] = {
             "aid": str(getattr(device, "aid", "1233") or "1233"),
             "app_name": getattr(device, "app_name", "musical_ly") or "musical_ly",
@@ -903,6 +954,7 @@ def parse_challenge_response(
 
 def fetch_challenge(transport: Any, *, challenge_code: int | None,
                      detail: str, subtype: str = "",
+                     mode: str = "",
                      use_48: bool = False,
                      edata_decoder: EdataDecoder | None = None) -> dict:
     """GET captcha/get. `detail` is the risk blob from the triggering
@@ -920,7 +972,7 @@ def fetch_challenge(transport: Any, *, challenge_code: int | None,
         challenge_code=challenge_code,
         detail=detail,
         subtype=subtype,
-        mode="unset" if use_48 else "",
+        mode=mode or ("unset" if use_48 else ""),
         use_48=use_48,
     )
     headers = _captcha_headers(device, host, use_48=use_48, method="GET")
@@ -1040,6 +1092,115 @@ def _solve_slide_numpy(bg_bytes: bytes, piece_bytes: bytes) -> int:
         if score > best_score:
             best_score, best_x = score, x
     return best_x
+
+
+# ---------------------------------------------------------------------
+# Whirl / rotate captcha solver
+# ---------------------------------------------------------------------
+
+def _load_rgba_image(image_bytes: bytes, *, label: str) -> Any:
+    """Decode a whirl image into an RGBA float32 numpy array."""
+    if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
+        raise ValueError(f"{label} image bytes are empty")
+    try:
+        import numpy as np
+        from PIL import Image
+    except ImportError as exc:  # pragma: no cover - optional captcha extras
+        raise ImportError(
+            "numpy and Pillow are required for whirl captcha solving "
+            "(pip install 'tiktok-private-api[captcha]')"
+        ) from exc
+    try:
+        with Image.open(io.BytesIO(bytes(image_bytes))) as img:
+            arr = np.asarray(img.convert("RGBA"), dtype=np.float32)
+    except Exception as exc:
+        raise ValueError(f"{label} image could not be decoded") from exc
+    if arr.ndim != 3 or arr.shape[0] < 4 or arr.shape[1] < 4:
+        raise ValueError(f"{label} image is too small")
+    return arr
+
+
+def solve_whirl(outer_bytes: bytes, inner_bytes: bytes) -> int:
+    """Compute the Whirl/Rotate captcha drag angle (degrees, 0..359).
+
+    TikTok/H5 ``mode="whirl"`` serves two concentric circular images:
+    ``question.url1`` is the outer ring (transparent centre) and
+    ``question.url2`` is the inner disc.  The slider drag rotates the outer
+    ring by ``-180 * frac`` degrees and the inner disc by ``+180 * frac``
+    degrees (relative rotation = ``360 * frac``), and verify submits the final
+    slider position as ``x = round(frac * modified_img_width)``.  The returned
+    angle is that relative rotation in degrees, so the matching drag offset is
+    ``whirl_drag_distance(angle, drag_width=drag_width)``.
+
+    The inner disc's outer rim band is correlated against the outer ring's
+    inner rim band over 360 one-degree shifts (same numpy/Pillow dependency as
+    ``solve_slide``).  The two images need to share the same native scale, as
+    they do in live challenges (e.g. outer ~347px with a ~210px hole and inner
+    ~211px disc).
+    """
+    outer = _load_rgba_image(outer_bytes, label="whirl outer")
+    inner = _load_rgba_image(inner_bytes, label="whirl inner")
+
+    import numpy as np
+
+    oh, ow, _ = outer.shape
+    ih, iw, _ = inner.shape
+    ocx, ocy = (ow - 1) / 2.0, (oh - 1) / 2.0
+    icx, icy = (iw - 1) / 2.0, (ih - 1) / 2.0
+
+    yy, xx = np.ogrid[:ih, :iw]
+    inner_radii = np.hypot(xx - icx, yy - icy)
+    inner_alpha = inner[:, :, 3] > 128.0
+    half_min = min(iw, ih) / 2.0
+    if not inner_alpha.any():
+        raise ValueError("whirl inner image has no opaque pixels")
+    if inner_alpha.all():
+        # Fully opaque fallback (e.g. synthetic/JPEG inner): inscribed circle.
+        r_disc = max(2.0, half_min - max(2.0, min(iw, ih) * 0.02))
+    else:
+        r_disc = float(inner_radii[inner_alpha].max())
+        if r_disc > half_min * 1.02:
+            # Opaque noise in corners: fall back to the inscribed circle.
+            r_disc = max(2.0, half_min - max(2.0, min(iw, ih) * 0.02))
+    if r_disc < 4.0:
+        raise ValueError("whirl inner image disc is too small")
+
+    n_angles = 360
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_angles, endpoint=False)
+    # Sample narrow bands just inside the inner rim and just outside the hole.
+    scale = max(1.0, r_disc / 105.0)
+    in_offsets = (-3.0 * scale, -2.0 * scale, -1.0 * scale)
+    out_offsets = (1.0 * scale, 2.0 * scale, 3.0 * scale)
+
+    def _sample_ring_band(
+        img: Any, cx: float, cy: float, offsets: Sequence[float],
+    ) -> Any:
+        h, w, _ = img.shape
+        bands = []
+        for off in offsets:
+            r = r_disc + off
+            xs = np.clip(
+                np.rint(cx + r * np.cos(thetas)).astype(int), 0, w - 1,
+            )
+            ys = np.clip(
+                np.rint(cy + r * np.sin(thetas)).astype(int), 0, h - 1,
+            )
+            bands.append(img[ys, xs, :3])
+        return np.concatenate(bands, axis=1)
+
+    in_band = _sample_ring_band(inner, icx, icy, in_offsets)
+    out_band = _sample_ring_band(outer, ocx, ocy, out_offsets)
+
+    best_deg = 0
+    best_score = float("inf")
+    for deg in range(n_angles):
+        score = float(
+            np.mean(np.abs(np.roll(in_band, deg, axis=0) - out_band)),
+        )
+        if score < best_score:
+            best_score = score
+            best_deg = deg
+    return best_deg
 
 
 # ---------------------------------------------------------------------
@@ -1172,6 +1333,95 @@ def gen_trajectory_48(
         })
     points[-1] = {"x": offset, "y": tip_y, "relative_time": max(prev_t, duration_ms)}
     return points
+
+
+def whirl_drag_distance(
+    angle_deg: float,
+    *,
+    drag_width: int = H5_SLIDE_CSS_WIDTH,
+) -> int:
+    """Convert a whirl rotation angle (degrees) into the final CSS drag x.
+
+    H5 ``captcha.submit`` sends ``x = round(frac * modified_img_width)`` where
+    ``frac = angle / 360`` (the outer/inner rings rotate by -180*frac and
+    +180*frac).  ``modified_img_width`` and ``drag_width`` are equal for whirl.
+    """
+    if drag_width <= 0:
+        raise ValueError("drag_width must be a positive integer")
+    frac = (float(angle_deg) % 360.0) / 360.0
+    return round(frac * drag_width)
+
+
+def gen_trajectory_whirl(
+    angle_deg: float,
+    *,
+    drag_width: int = H5_SLIDE_CSS_WIDTH,
+    duration_ms: int | None = None,
+    step_ms: int = 35,
+) -> list[dict[str, int]]:
+    """Generate a 48.x whirl ``reply`` trajectory for ``angle_deg``.
+
+    Whirl reuses the slide 48.x point shape ``{x, y, relative_time}`` with
+    ``y = 0``; only the final ``x = whirl_drag_distance(angle, drag_width)``
+    encodes the rotation (no ``tip_y``).  Times start at > 0 ms and increase,
+    matching H5 drag events (~35 ms cadence).
+    """
+    target_x = whirl_drag_distance(angle_deg, drag_width=drag_width)
+    return gen_trajectory_48(
+        target_x, tip_y=0, duration_ms=duration_ms, step_ms=step_ms,
+    )
+
+
+def build_whirl_verify_payload_48(
+    *,
+    captcha_id: str,
+    verify_id: str,
+    angle: float | None = None,
+    reply: Sequence[dict[str, Any]] | None = None,
+    drag_width: int = H5_SLIDE_CSS_WIDTH,
+    modified_img_width: int | None = None,
+    models: dict[str, Any] | None = None,
+    log_params: dict[str, Any] | None = None,
+    reply2: Sequence[dict[str, Any]] | None = None,
+    models2: dict[str, Any] | None = None,
+    events: str | dict[str, Any] = DEFAULT_48_EVENTS,
+    version: int = 2,
+    extra_body: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the 48.x inner plaintext verify payload for ``mode="whirl"``.
+
+    Identical envelope to ``build_verify_payload_48(mode="slide")`` except
+    ``mode="whirl"``, no ``tip_y`` in the reply points, and both
+    ``modified_img_width`` and ``drag_width`` equal the H5 rendered width
+    (288 CSS px in the 48.x capture).  Pass either an ``angle`` (degrees) or
+    an explicit ``reply`` trajectory.
+    """
+    if drag_width <= 0:
+        raise ValueError("drag_width must be a positive integer")
+    eff_width = drag_width if modified_img_width is None else modified_img_width
+    if eff_width <= 0:
+        raise ValueError("modified_img_width must be a positive integer")
+    if reply is not None and angle is not None:
+        raise ValueError("pass either angle or reply, not both")
+    if reply is None:
+        if angle is None:
+            raise ValueError("whirl verify payload requires angle or reply")
+        reply = gen_trajectory_whirl(angle, drag_width=drag_width)
+    return build_verify_payload_48(
+        captcha_id=captcha_id,
+        verify_id=verify_id,
+        reply=reply,
+        mode="whirl",
+        modified_img_width=eff_width,
+        drag_width=drag_width,
+        models=models,
+        log_params=log_params,
+        reply2=reply2,
+        models2=models2,
+        events=events,
+        version=version,
+        extra_body=extra_body,
+    )
 
 
 # ---------------------------------------------------------------------
@@ -1506,11 +1756,11 @@ def solve_and_replay(transport: Any, original_request: Callable[..., dict],
     caller should pass a zero-arg closure over whatever it needs to
     resend the exact original request) and return that final response.
 
-    Only mode="slide" is fully implemented end-to-end (fetch, solve,
-    verify). Other subtypes (whirl/3d/icon) raise NotImplementedError at
-    the solve step, since their verify-body shapes are unconfirmed (see
-    GAPS) — wire them up once a live challenge of that subtype is
-    captured and its body diffed against a real app.
+    Implements mode="slide" and mode="whirl" end-to-end (fetch, solve,
+    verify). Whirl uses the H5 goofy-captcha two-ring rotation protocol
+    (``url1`` outer ring + ``url2`` inner disc, angle = 360 * drag fraction).
+    Other subtypes (3d/icon) raise NotImplementedError at the solve step,
+    since their verify-body shapes are unconfirmed (see GAPS).
 
     `image_fetcher` defaults to a plain httpx GET of the challenge image
     URLs; override if the transport needs a specific client/proxy for
@@ -1538,24 +1788,42 @@ def solve_and_replay(transport: Any, original_request: Callable[..., dict],
     captcha_id = parsed["captcha_id"]
     question = parsed["question"]
     subtype = parsed["mode"]
-    if subtype != "slide":
+    if subtype not in ("slide", "whirl"):
         raise NotImplementedError(
             f"subtype {subtype!r} verify-body shape is unconfirmed "
-            "(see module GAPS) — only 'slide' is implemented"
+            "(see module GAPS) — only 'slide' and 'whirl' are implemented"
         )
 
     if image_fetcher is None:
         import httpx
 
-        def image_fetcher(u: str) -> bytes:  # noqa: E306
+        def image_fetcher(u: str) -> bytes:
             return httpx.get(u, timeout=30.0).content
 
-    bg_bytes = parsed["bg_bytes"] or image_fetcher(question["url1"])
-    piece_bytes = parsed["piece_bytes"] or image_fetcher(question["url2"])
-    offset = solve_slide(bg_bytes, piece_bytes)
-    tip_y = parsed["tip_y"]
-
-    if use_48:
+    if subtype == "whirl":
+        outer_bytes = parsed["bg_bytes"] or image_fetcher(question["url1"])
+        inner_bytes = parsed["piece_bytes"] or image_fetcher(question["url2"])
+        angle = solve_whirl(outer_bytes, inner_bytes)
+        reply = gen_trajectory_whirl(angle, drag_width=drag_width)
+        verify_resp = verify(
+            transport,
+            captcha_id=captcha_id,
+            mode="whirl",
+            reply=reply,
+            modified_img_width=drag_width,
+            challenge_code=descriptor.challenge_code,
+            detail=detail,
+            use_48=use_48,
+            verify_id=parsed["verify_id"] if use_48 else "",
+            drag_width=drag_width if use_48 else None,
+            edata_encoder=edata_encoder,
+            edata_decoder=edata_decoder,
+        )
+    elif use_48:
+        bg_bytes = parsed["bg_bytes"] or image_fetcher(question["url1"])
+        piece_bytes = parsed["piece_bytes"] or image_fetcher(question["url2"])
+        offset = solve_slide(bg_bytes, piece_bytes)
+        tip_y = parsed["tip_y"]
         bg_width = _image_width(bg_bytes, default=NATIVE_SLIDE_IMG_WIDTH)
         scaled_offset = scale_slide_offset(offset, bg_width=bg_width, drag_width=drag_width)
         reply = gen_trajectory_48(scaled_offset, tip_y)
@@ -1574,6 +1842,10 @@ def solve_and_replay(transport: Any, original_request: Callable[..., dict],
             edata_decoder=edata_decoder,
         )
     else:
+        bg_bytes = parsed["bg_bytes"] or image_fetcher(question["url1"])
+        piece_bytes = parsed["piece_bytes"] or image_fetcher(question["url2"])
+        offset = solve_slide(bg_bytes, piece_bytes)
+        tip_y = parsed["tip_y"]
         reply = gen_trajectory(offset, tip_y)
         verify_resp = verify(
             transport,
