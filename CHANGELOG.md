@@ -4,6 +4,16 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.9] - 2026-12-24
+
+### Added
+- **TikTok Shop Read Module (`ShopAPI` / `AsyncShopAPI`):** added `tiktokflow/api/shop.py` (`product_detail`, `product_reviews`, `seller_products`, `seller_info`, `search_products`) wired as `client.shop` on Android & iOS clients (sync + async).
+- **Live WebSocket Stream Client (`AsyncLiveStreamClient` / `LiveEvent`):** added pure-Python Webcast `PushFrame` / `Response` / `Message` decoder and async streaming client in `tiktokflow/api/live_ws.py` (optional `websockets`), plus offline `tiktokflow live-decode` CLI command.
+- **TikTok Lite (`aid=1340`) scaffold & signing forwarding:** added optional `aid` / `license_id` forwarding in `RemoteSigner` / `AsyncRemoteSigner` and `build_android_lite_profile(...)` in `tiktokflow/profiles/android.py`.
+
+### Fixed
+- **Live-verified EU `/service/2/dsign/` routing (`tiktokflow/ios/dsign.py`):** EU/EEA regions (`DE`, `PL`, `FR`, `GB`, etc.) and EU IDCs now route to `https://log16-normal-no1a.tiktokv.eu/service/2/dsign/` (fixing `HTTP 403 tt_block: 2022` on `useast1a`), with automatic one-shot alternate-host retry on `HTTP 403`. Verified live on `DE` and `PL` (`HTTP 200`, `device_token` + `dtoken_sign` issued).
+
 ## [0.8.8] - 2026-12-24
 
 ### Added
