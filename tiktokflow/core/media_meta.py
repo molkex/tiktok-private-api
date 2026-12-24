@@ -582,3 +582,13 @@ def prepare_photo_bytes(
         strip_gps=strip_gps,
         captured_at=captured_at,
     )
+
+
+__all__ = [
+    "align_jpeg_exif",
+    "device_exif_identity",
+    "inspect_jpeg_markers",
+    "is_jpeg",
+    "prepare_photo_bytes",
+    "strip_jpeg_exif",
+]

@@ -18,6 +18,7 @@ from .fleet import (
 )
 from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy, match_carrier_from_isp
 from .mailbox import InboxKitten, MailTm, Mailbox
+from .media_meta import align_jpeg_exif, strip_jpeg_exif
 from .oracle import AsyncHybridOracleClient, CONFIRM_TOKEN, HybridOracleClient, OracleJobResult
 from .quota import (
     DEFAULT_UPGRADE_URL,
@@ -83,6 +84,7 @@ __all__ = [
     "SessionBundle",
     "SessionRecord",
     "SystemProfile",
+    "align_jpeg_exif",
     "apply_hardware_to_device",
     "audit_device",
     "audit_web_headers",
@@ -102,4 +104,5 @@ __all__ = [
     "resolve_idc_base_url",
     "resolve_region",
     "resolve_session_input",
+    "strip_jpeg_exif",
 ]
