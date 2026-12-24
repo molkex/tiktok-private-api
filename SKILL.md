@@ -86,13 +86,19 @@ Add to Claude Code / Cursor / MCP client config:
 }
 ```
 
-Exposed MCP tools: `get_user`, `get_video`, `search_videos`, `get_feed`,
+Exposed MCP tools (23 tools): `get_user`, `get_video`, `search_videos`, `get_feed`,
 `get_user_posts`, `get_comments`, `get_transcript`, `get_trending`, `get_music`,
 `get_hashtag`, `get_quota`, `creator_posts`, `managed_profile`, `managed_comments`,
-`managed_video_detail`, `managed_transcript`.
+`managed_video_detail`, `managed_transcript`, `full_profile_with_posts`,
+`all_creator_posts`, `shop_search_products`, `shop_product_detail`,
+`shop_product_reviews`, `shop_seller_info`, `live_decode_frame`.
 Managed tools (`creator_posts` 2 units/page, `managed_profile` 1 unit,
 `managed_comments` 2 units/page, `managed_video_detail` 1 unit,
-`managed_transcript` 1 unit) work on all plans (Free and paid).
+`managed_transcript` 1 unit, `full_profile_with_posts` 1 unit + 2/page,
+`all_creator_posts` 2 units/page + 1 if handle resolved) work on all plans
+(Free and paid). `shop_*` tools are region-dependent and use offline-verified
+contract framing (provisional until live-captured). `live_decode_frame` runs
+offline (pure Python, zero network/API key).
 
 ## 5. Python Quickstart, Pagination & Errors
 
@@ -175,9 +181,13 @@ are also re-exported from `tiktokflow.core`):
   calls `strip_mp4_metadata(...)` before upload when `strip_metadata=True`.
   Defaults preserve existing payloads and uploaded bytes verbatim.
 
-## 7. Platform Updates (`0.8.7` / `0.8.8` / Live WS / Lite Scaffold)
+## 7. Platform Updates (`v0.9.0`)
 
-- **iOS `48.2.0` (`iOS 16.7.16` / `20H392`) & `/service/2/dsign/`:**
+- **TikTok 48.x Slide Captcha (`tiktokflow/core/bdturing.py`):**
+  pure-stdlib `encode_edata_48` / `decode_edata_48` ChaCha20 `edata` codec,
+  `288px` coordinate scaling (`scale_slide_offset`), `gen_trajectory_48`, and
+  `use_48=True` flow. Live-verified against TikTok (`code=200, msg_sub_code="success"`).
+- **iOS `48.2.0` (`iOS 16.7.16` / `20H392`) & EU `/service/2/dsign/`:**
   `IOS_BUILDS["48.2.0"]` (`build_number="482000"`) and
   `IOS_OS_BUILD_IDS["16.7.16"] = "20H392"` are available in
   `tiktokflow/profiles/ios.py`. On `IOSClient` / `AsyncIOSClient`, call
@@ -185,7 +195,16 @@ are also re-exported from `tiktokflow.core`):
   bootstrap/refresh `device_token` + `dtoken_sign` via `/service/2/dsign/`
   while preserving existing `guard_priv_d` / `ts_sign` credentials
   (`save_session_env()` syncs `TIKTOK_IOS_GUARD_XTT_TOKEN` and
-  `kTTAccountTokenGuard*` aliases).
+  `kTTAccountTokenGuard*` aliases). EU/EEA regions (`DE`, `PL`, `FR`, `GB`,
+  etc.) and EU IDCs route to `https://log16-normal-no1a.tiktokv.eu/service/2/dsign/`
+  with automatic one-shot alternate-host retry on `HTTP 403` (live-verified on
+  `DE` and `PL`: `HTTP 200`, `device_token` + `dtoken_sign` issued).
+- **TikTok Shop read module (`ShopAPI` / `AsyncShopAPI`):**
+  `tiktokflow/api/shop.py` (wired as `client.shop` on Android & iOS sync/async
+  clients) exposes `product_detail`, `product_reviews`, `seller_products`,
+  `seller_info`, and `search_products` for Shop-enabled regions (`US`, `GB`/`UK`,
+  `ID`, `MY`, `PH`, `SG`, `TH`, `VN`). Offline-verified contract framing
+  (provisional until live-captured).
 - **VOD multi-node `30413` fallback (`UploadAPI` / `AsyncUploadAPI`):**
   `upload_video` tries all `UploadNodes` / `UploadHosts` / `StoreInfos` from
   `ApplyUploadInner` (non-`tos-quic-*` hosts first), retries once (`0.25s`) and
