@@ -4,6 +4,18 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-25
+
+### Added
+- **DirectPostAPI OAuth in CLI & MCP:** added `tiktokflow direct-post-creator-info`, `direct-post-status`, `direct-post-publish` and MCP tools `direct_post_creator_info`, `direct_post_status`, `direct_post_publish` (26 tools total).
+- **ShopAPI CLI + `[live]` extra:** added `shop-search`, `shop-product`, `shop-reviews`, `shop-seller`, `shop-seller-products` commands, `[live]` optional extra (`websockets>=12.0`), and runnable examples `shop_catalog_export.py` / `live_stream_monitor.py`.
+- **GitHub Actions CI + PEP 561:** added `.github/workflows/ci.yml` (ruff, pytest 3.11–3.13, build verification) and `tiktokflow/py.typed`.
+- **`X-SDK-Version` telemetry header:** `RemoteSigner` / `AsyncRemoteSigner` send `X-SDK-Version`; iOS enrollment errors preserve MSSDK HTTP diagnostics.
+- **bdturing 48.x Whirl/Rotate solver:** added `solve_whirl` / `gen_trajectory_whirl`; `PassportAPI` captcha retry now uses the live 48.x `use_48=True` flow (`code=200, data=null`).
+
+### Fixed
+- **EU `eu-ttp` MSSDK routing:** `region.py` now routes `eu-ttp` to `https://mssdk16-normal-no1a.tiktokv.eu` (fixes HTTP 403 on DE/PL enrollment).
+
 ## [0.9.0] - 2026-12-24
 
 ### Added

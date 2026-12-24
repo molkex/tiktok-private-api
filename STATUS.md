@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana).
 
-Last updated: 2026-12-24 (`v0.9.0`).
+Last updated: 2026-12-25 (`v0.9.1`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -154,7 +154,9 @@ live-verified on a real Android Pixel 4 device).
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
 
-## Platform updates (`v0.8.7`–`v0.9.0`)
+## Platform updates (`v0.8.7`–`v0.9.1`)
+
+- **DirectPostAPI OAuth in CLI & MCP:** `direct-post-creator-info`, `direct-post-status`, `direct-post-publish` CLI commands and `direct_post_*` MCP tools (26 tools total) expose the pure-HTTP OAuth publishing flow.
 
 - **Live-verified TikTok 48.x Slide Captcha (`bdturing` ChaCha20 `edata` codec):** `tiktokflow/core/bdturing.py` implements pure-stdlib `encode_edata_48` / `decode_edata_48`, `288px` CSS coordinate scaling (`scale_slide_offset`), `gen_trajectory_48`, and `use_48=True`. **Verified live** against TikTok (`code=200, msg_sub_code="success"`).
 - **Expanded `tiktokflow-mcp` (23 tools):** added `full_profile_with_posts`, `all_creator_posts`, `shop_search_products`, `shop_product_detail`, `shop_product_reviews`, `shop_seller_info`, and offline stdlib-only `live_decode_frame` (no API key or network).
