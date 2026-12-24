@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import base64
 import json as _json
+import logging
 from typing import Any
 
 from ..core.region import resolve_domain_selection
 from ..errors import ServerError
+
+log = logging.getLogger(__name__)
 
 DEFAULT_MSSDK_BASE = "https://mssdk16-normal-useast1a.tiktokv.com"
 FALLBACK_MSSDK_BASE = "https://mssdk16-normal-useast2a.tiktokv.com"
@@ -164,6 +167,8 @@ def _device_snapshot(device: Any) -> dict[str, Any]:
         tz_offset = int(tz_raw or 0)
     except (TypeError, ValueError):
         tz_offset = 0
+    plat = str(getattr(device, "device_platform", "") or "android").lower()
+    is_ios = plat in ("iphone", "ios")
     snap: dict[str, Any] = {
         "device_id": str(getattr(device, "device_id", "") or ""),
         "install_id": str(getattr(device, "install_id", "") or getattr(device, "iid", "") or ""),
@@ -171,9 +176,13 @@ def _device_snapshot(device: Any) -> dict[str, Any]:
         "device_type": str(getattr(device, "device_type", "") or ""),
         "device_brand": str(getattr(device, "device_brand", "") or ""),
         "os_version": str(getattr(device, "os_version", "") or ""),
-        "channel": str(getattr(device, "channel", "") or "googleplay"),
-        "app_version": str(getattr(device, "app_version", "") or "48.0.4"),
-        "manifest_version_code": str(getattr(device, "manifest_version_code", "") or "2024800040"),
+        "channel": str(getattr(device, "channel", "") or ("App Store" if is_ios else "googleplay")),
+        "app_version": str(getattr(device, "app_version", "") or ("48.0.0" if is_ios else "48.0.4")),
+        "manifest_version_code": str(
+            getattr(device, "manifest_version_code", "")
+            or getattr(device, "build_number", "")
+            or ("480032" if is_ios else "2024800040")
+        ),
         "language": str(getattr(device, "language", "") or "en"),
         "region": str(getattr(device, "region", "") or "US"),
         "tz_name": tz_name,
@@ -235,8 +244,8 @@ def _build_body_sync(transport: Any, endpoint: str, payload: bytes | dict[str, A
             b64 = res.get("body_b64", "") if isinstance(res, dict) else ""
             if b64:
                 return base64.b64decode(b64), {"Content-Type": "application/octet-stream"}
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("mssdk build_mssdk failed for %s: %s: %s", endpoint, type(exc).__name__, exc)
     return b"", None
 
 
@@ -253,8 +262,8 @@ async def _build_body_async(transport: Any, endpoint: str, payload: bytes | dict
             b64 = res.get("body_b64", "") if isinstance(res, dict) else ""
             if b64:
                 return base64.b64decode(b64), {"Content-Type": "application/octet-stream"}
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("mssdk build_mssdk failed for %s: %s: %s", endpoint, type(exc).__name__, exc)
     return b"", None
 
 
@@ -294,8 +303,8 @@ def _parse_resp_sync(transport: Any, endpoint: str, resp: Any) -> dict[str, Any]
             res = parser(data=bytes(content), endpoint=endpoint)
             if isinstance(res, dict):
                 parsed = res
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("mssdk parse_mssdk failed for %s: %s: %s", endpoint, type(exc).__name__, exc)
     return _decode_raw_resp(resp, parsed)
 
 
@@ -313,8 +322,8 @@ async def _parse_resp_async(transport: Any, endpoint: str, resp: Any) -> dict[st
                 res = await res
             if isinstance(res, dict):
                 parsed = res
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("mssdk parse_mssdk failed for %s: %s: %s", endpoint, type(exc).__name__, exc)
     return _decode_raw_resp(resp, parsed)
 
 

@@ -74,6 +74,31 @@ def _ok(resp: Any) -> bool:
     return True
 
 
+def _format_step_error(exc: Exception) -> str:
+    """Format an enrollment step exception while preserving status, code, and message."""
+    name = type(exc).__name__
+    http_status = getattr(exc, "http_status", None)
+    code = getattr(exc, "code", None)
+    log_id = getattr(exc, "log_id", None)
+    raw_msg = getattr(exc, "message", None)
+    if not isinstance(raw_msg, str):
+        raw_msg = str(exc)
+    msg = " ".join(raw_msg.split())
+    if len(msg) > 160:
+        msg = msg[:157] + "..."
+
+    meta: list[str] = []
+    if isinstance(http_status, int) and not isinstance(http_status, bool):
+        meta.append(str(http_status))
+    if isinstance(code, str) and code.strip():
+        meta.append(f"code={code.strip()}")
+    if isinstance(log_id, str) and log_id.strip():
+        meta.append(f"log_id={log_id.strip()}")
+
+    prefix = f"error:{name}[{','.join(meta)}]" if meta else f"error:{name}"
+    return f"{prefix}: {msg}" if msg else prefix
+
+
 class Enrollment:
     """Runs the MSSDK cold start against a client transport."""
 
@@ -108,7 +133,7 @@ class Enrollment:
                 report.steps[name] = "ok" if _ok(resp) else "failed"
                 return resp
             except Exception as exc:  # network, auth, signing
-                report.steps[name] = f"error:{type(exc).__name__}"
+                report.steps[name] = _format_step_error(exc)
                 return None
 
         if _is_android_48_device(device):
@@ -169,7 +194,7 @@ class AsyncEnrollment:
                 report.steps[name] = "ok" if _ok(resp) else "failed"
                 return resp
             except Exception as exc:
-                report.steps[name] = f"error:{type(exc).__name__}"
+                report.steps[name] = _format_step_error(exc)
                 return None
 
         if _is_android_48_device(device):

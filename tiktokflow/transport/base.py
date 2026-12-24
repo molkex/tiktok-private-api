@@ -19,7 +19,7 @@ import random
 import threading
 import time
 from typing import Any, Mapping
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
@@ -602,7 +602,7 @@ class MobileTransport:
 
             if raw:
                 if resp.status_code >= 400:
-                    raise _map_http(resp.status_code, "")
+                    raise _raw_http_error(resp, full_url)
                 return resp
 
             return _parse_aweme_envelope_raw(
@@ -703,11 +703,102 @@ def _parse_aweme_envelope(resp: httpx.Response, *, proto_mode: str = "feed") -> 
     )
 
 
-def _map_http(status: int, text: str) -> TikTokError:
+def _extract_host_path(url: str) -> str:
+    if not isinstance(url, str) or not url:
+        return ""
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return ""
+    host = parsed.netloc or ""
+    path = parsed.path or ""
+    if host and path:
+        return f"{host}{path}"
+    return host or path
+
+
+def _extract_raw_error_detail(resp: Any) -> tuple[str, str | None, str | None]:
+    """Return ``(detail, code, log_id)`` from an HTTP >= 400 raw response."""
+    headers = getattr(resp, "headers", None)
+    log_id: str | None = None
+    if isinstance(headers, Mapping):
+        for k, v in headers.items():
+            if isinstance(k, str) and k.lower() == "x-tt-logid" and isinstance(v, str) and v.strip():
+                log_id = v.strip()
+                break
+
+    content = getattr(resp, "content", None)
+    raw_text = ""
+    if isinstance(content, (bytes, bytearray)) and content:
+        try:
+            raw_text = bytes(content).decode("utf-8", errors="replace").strip()
+        except Exception:
+            raw_text = ""
+    else:
+        txt = getattr(resp, "text", None)
+        if isinstance(txt, str):
+            raw_text = txt.strip()
+
+    detail = ""
+    err_code: str | None = None
+    if raw_text:
+        try:
+            body = _json.loads(raw_text)
+        except Exception:
+            body = None
+        if isinstance(body, dict):
+            for key in ("status_msg", "message", "error", "detail"):
+                val = body.get(key)
+                if isinstance(val, str) and val.strip():
+                    detail = val.strip()
+                    break
+            for key in ("tt_block", "status_code", "error_code", "code"):
+                val = body.get(key)
+                if val is not None and not isinstance(val, (dict, list, bool)):
+                    sval = str(val).strip()
+                    if sval:
+                        err_code = sval
+                        break
+        else:
+            low = raw_text[:64].lower()
+            if low.startswith("<!doctype") or low.startswith("<html") or "<html" in low:
+                detail = "html error page"
+            else:
+                collapsed = " ".join(raw_text.split())
+                if collapsed and all(ch.isprintable() for ch in collapsed[:120]):
+                    detail = collapsed[:120]
+
+    if len(detail) > 120:
+        detail = detail[:117] + "..."
+    return detail, err_code, log_id
+
+
+def _raw_http_error(resp: Any, url: str = "") -> TikTokError:
+    """Build a diagnostic TikTokError for a ``raw=True`` HTTP >= 400 response."""
+    status = int(getattr(resp, "status_code", 0) or 0)
+    resp_url = getattr(resp, "url", "")
+    target = _extract_host_path(url) or _extract_host_path(resp_url if isinstance(resp_url, str) else "")
+    detail, err_code, log_id = _extract_raw_error_detail(resp)
+    parts = [f"HTTP {status}"]
+    if target:
+        parts.append(f"from {target}")
+    msg = " ".join(parts)
+    if detail:
+        msg = f"{msg}: {detail}"
+    return _map_http(status, msg, code=err_code, log_id=log_id)
+
+
+def _map_http(
+    status: int,
+    text: str,
+    *,
+    code: str | None = None,
+    log_id: str | None = None,
+) -> TikTokError:
     if status in (401, 403):
-        return AuthError(text or "unauthorized", http_status=status)
+        return AuthError(text or "unauthorized", http_status=status, code=code, log_id=log_id)
     if status == 429:
-        return RateLimitError(text or "rate limited", http_status=status)
+        return RateLimitError(text or "rate limited", http_status=status, code=code, log_id=log_id)
     if status >= 500:
-        return ServerError(text or "server error", http_status=status)
-    return InvalidRequest(text or f"http {status}", http_status=status)
+        return ServerError(text or "server error", http_status=status, code=code, log_id=log_id)
+    return InvalidRequest(text or f"http {status}", http_status=status, code=code, log_id=log_id)

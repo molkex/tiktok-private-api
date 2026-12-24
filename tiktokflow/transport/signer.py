@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator, Iterator
 
 import httpx
 
+from .. import __version__
 from ..core.constants import normalize_aid, normalize_license_id
 from ..core.quota import (
     DEFAULT_UPGRADE_URL,
@@ -760,7 +761,10 @@ class RemoteSigner:
         self.last_quota: QuotaStatus | None = None
         self.last_guard_omitted: list[str] = []
         self._quota_warned: set[str] = set()
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "X-SDK-Version": __version__,
+        }
         if api_key:
             headers["X-API-Key"] = api_key
         self._client = httpx.Client(timeout=timeout, headers=headers)
@@ -1386,7 +1390,10 @@ class AsyncRemoteSigner:
         self.last_quota: QuotaStatus | None = None
         self.last_guard_omitted: list[str] = []
         self._quota_warned: set[str] = set()
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "X-SDK-Version": __version__,
+        }
         if api_key:
             headers["X-API-Key"] = api_key
         self._client = httpx.AsyncClient(timeout=timeout, headers=headers)

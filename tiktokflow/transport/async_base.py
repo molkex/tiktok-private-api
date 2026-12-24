@@ -23,10 +23,10 @@ from ..core.ratelimit import RateLimiter
 from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
 from .base import (
     _device_signing_id_kwargs,
-    _map_http,
     _merge_headers,
     _parse_aweme_envelope,
     _parse_retry_after,
+    _raw_http_error,
 )
 
 DEFAULT_TIMEOUT = 30.0
@@ -358,7 +358,7 @@ class AsyncMobileTransport:
 
             if raw:
                 if resp.status_code >= 400:
-                    raise _map_http(resp.status_code, "")
+                    raise _raw_http_error(resp, full_url)
                 return resp
 
             return _parse_aweme_envelope(resp, proto_mode=proto_mode)

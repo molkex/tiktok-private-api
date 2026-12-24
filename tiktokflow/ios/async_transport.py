@@ -16,10 +16,10 @@ from ..transport.base import (
     DEFAULT_TIMEOUT,
     MAX_RETRIES,
     WRITE_MAX_RETRIES,
-    _map_http,
     _merge_headers,
     _parse_aweme_envelope_raw,
     _parse_retry_after,
+    _raw_http_error,
 )
 from .device import API_BASE, IOSDevice
 
@@ -352,7 +352,7 @@ class AsyncIOSTransport:
 
             if raw:
                 if resp.status_code >= 400:
-                    raise _map_http(resp.status_code, "")
+                    raise _raw_http_error(resp, full_url)
                 return resp
 
             return _parse_aweme_envelope_raw(
