@@ -18,7 +18,7 @@ import inspect
 import json
 import os
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterable
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Literal
 
 from ..core.constants import SEARCH_BASE, USDS_BASE
 from ..core.media import (
@@ -32,14 +32,19 @@ from ..errors import AuthError, InvalidRequest, ServerError, TikTokError
 from ..transport.async_base import AsyncMobileTransport
 from ..transport.base import _parse_aweme_envelope
 from .upload import (
+    CAMERA_PHOTO_CONTENT_SOURCE,  # noqa: F401 — public re-export
+    CAMERA_PHOTO_NOW_MEDIA_TYPE,  # noqa: F401 — public re-export
     CREATE_AWEME,
+    CREATION_SOURCES,  # noqa: F401 — public re-export
     DEFAULT_PHOTO_CONTENT_SOURCE,  # noqa: F401 — public re-export
     DEFAULT_PHOTO_RECORD_RESULT,  # noqa: F401 — public re-export
     DEFAULT_PHOTO_SHOOT_WAY,  # noqa: F401 — public re-export
+    GALLERY_PHOTO_NOW_MEDIA_TYPE,  # noqa: F401 — public re-export
     UPLOAD_AUTHKEY,
     VOD_SERVICE_IMAGEX,
     VOD_SERVICE_VOD,
     _apply_optional_source_overrides,
+    _apply_photo_creation_source,
     _authkey_credentials,
     _build_commit_body,
     _build_image_item,
@@ -52,7 +57,9 @@ from .upload import (
     _is_stale_authkey_error,
     _parse_put_object_response,
     _parse_vod_response,
+    _validate_creation_source,
     apply_creation_source_overrides,  # noqa: F401 — public re-export
+    build_camera_creation_overrides,  # noqa: F401 — public re-export
     build_tracking_events,  # noqa: F401 — public re-export
 )
 from .user import _has_user_profile, _web_profile_fallback
@@ -941,16 +948,25 @@ class AsyncUploadAPI:
         cover_index: int = 0,
         disable_comment: bool = False,
         max_workers: int = 4,
+        creation_source: Literal["gallery", "camera"] = "gallery",
         creation_source_overrides: dict[str, Any] | None = None,
         align_exif: bool = False,
         strip_gps: bool = True,
     ) -> dict[str, Any]:
-        """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes -> CommitImageUpload -> create/aweme."""
+        """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes -> CommitImageUpload -> create/aweme.
+
+        Pass ``creation_source="camera"`` to apply the verified Pixel 4
+        (TikTok 48.2.4) camera photo fields from
+        ``docs/upload_camera_capture_diff.md`` via
+        ``build_camera_creation_overrides(...)``; ``"gallery"`` (default)
+        preserves existing payloads verbatim. Explicit
+        ``creation_source_overrides`` take precedence over the preset."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
         for p in paths:
             if not await asyncio.to_thread(os.path.isfile, p):
                 raise InvalidRequest(f"no such file: {p}")
+        source = _validate_creation_source(creation_source)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
 
@@ -990,7 +1006,12 @@ class AsyncUploadAPI:
             cover_index=cover_index,
             disable_comment=disable_comment,
         )
-        data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
+        data_params = _apply_photo_creation_source(
+            data_params,
+            creation_source=source,
+            music_id=music_id,
+            creation_source_overrides=creation_source_overrides,
+        )
         return await self._t.post(CREATE_AWEME, data=data_params, full_sign=True)
 
     async def _authkey(self) -> dict[str, Any]:

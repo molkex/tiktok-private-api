@@ -13,15 +13,20 @@ from tiktokflow.android import upload as android_upload
 from tiktokflow.api import async_endpoints
 from tiktokflow.api.async_endpoints import AsyncUploadAPI
 from tiktokflow.api.upload import (
+    CAMERA_PHOTO_CONTENT_SOURCE,
+    CAMERA_PHOTO_NOW_MEDIA_TYPE,
+    CREATION_SOURCES,
     DEFAULT_PHOTO_CONTENT_SOURCE,
     DEFAULT_PHOTO_RECORD_RESULT,
     DEFAULT_PHOTO_SHOOT_WAY,
+    GALLERY_PHOTO_NOW_MEDIA_TYPE,
     VOD_SERVICE_IMAGEX,
     UploadAPI,
     _build_photo_create_params,
     _build_video_create_params,
     _build_vod_request_spec,
     apply_creation_source_overrides,
+    build_camera_creation_overrides,
     build_tracking_events,
 )
 from tiktokflow.errors import InvalidRequest
@@ -66,6 +71,11 @@ class TestUploadCameraSourceHelpers(unittest.TestCase):
     def test_android_shim_reexports_helpers_and_constants(self) -> None:
         self.assertIs(android_upload.build_tracking_events, build_tracking_events)
         self.assertIs(android_upload.apply_creation_source_overrides, apply_creation_source_overrides)
+        self.assertIs(android_upload.build_camera_creation_overrides, build_camera_creation_overrides)
+        self.assertEqual(android_upload.CREATION_SOURCES, CREATION_SOURCES)
+        self.assertEqual(android_upload.CAMERA_PHOTO_CONTENT_SOURCE, CAMERA_PHOTO_CONTENT_SOURCE)
+        self.assertEqual(android_upload.CAMERA_PHOTO_NOW_MEDIA_TYPE, CAMERA_PHOTO_NOW_MEDIA_TYPE)
+        self.assertEqual(android_upload.GALLERY_PHOTO_NOW_MEDIA_TYPE, GALLERY_PHOTO_NOW_MEDIA_TYPE)
         self.assertEqual(android_upload.DEFAULT_PHOTO_SHOOT_WAY, DEFAULT_PHOTO_SHOOT_WAY)
         self.assertEqual(android_upload.DEFAULT_PHOTO_CONTENT_SOURCE, DEFAULT_PHOTO_CONTENT_SOURCE)
         self.assertEqual(android_upload.DEFAULT_PHOTO_RECORD_RESULT, DEFAULT_PHOTO_RECORD_RESULT)
@@ -73,6 +83,11 @@ class TestUploadCameraSourceHelpers(unittest.TestCase):
     def test_async_endpoints_reexports_and_signature_parity(self) -> None:
         self.assertIs(async_endpoints.build_tracking_events, build_tracking_events)
         self.assertIs(async_endpoints.apply_creation_source_overrides, apply_creation_source_overrides)
+        self.assertIs(async_endpoints.build_camera_creation_overrides, build_camera_creation_overrides)
+        self.assertEqual(async_endpoints.CREATION_SOURCES, CREATION_SOURCES)
+        self.assertEqual(async_endpoints.CAMERA_PHOTO_CONTENT_SOURCE, CAMERA_PHOTO_CONTENT_SOURCE)
+        self.assertEqual(async_endpoints.CAMERA_PHOTO_NOW_MEDIA_TYPE, CAMERA_PHOTO_NOW_MEDIA_TYPE)
+        self.assertEqual(async_endpoints.GALLERY_PHOTO_NOW_MEDIA_TYPE, GALLERY_PHOTO_NOW_MEDIA_TYPE)
         self.assertEqual(async_endpoints.DEFAULT_PHOTO_SHOOT_WAY, DEFAULT_PHOTO_SHOOT_WAY)
         self.assertEqual(async_endpoints.DEFAULT_PHOTO_CONTENT_SOURCE, DEFAULT_PHOTO_CONTENT_SOURCE)
         self.assertEqual(async_endpoints.DEFAULT_PHOTO_RECORD_RESULT, DEFAULT_PHOTO_RECORD_RESULT)
@@ -83,6 +98,40 @@ class TestUploadCameraSourceHelpers(unittest.TestCase):
         self.assertEqual(
             inspect.signature(UploadAPI.upload_photo),
             inspect.signature(AsyncUploadAPI.upload_photo),
+        )
+
+    def test_build_camera_creation_overrides_matches_capture_diff(self) -> None:
+        self.assertEqual(CREATION_SOURCES, ("gallery", "camera"))
+        self.assertEqual(CAMERA_PHOTO_CONTENT_SOURCE, "shoot")
+        self.assertEqual(CAMERA_PHOTO_NOW_MEDIA_TYPE, "photo")
+        self.assertEqual(GALLERY_PHOTO_NOW_MEDIA_TYPE, "post")
+
+        no_music = build_camera_creation_overrides()
+        self.assertEqual(
+            no_music,
+            {
+                "shoot_way": "direct_shoot",
+                "content_source": "shoot",
+                "extra_fields": {
+                    "original": 1,
+                    "beautify_used": 1,
+                    "all_creation_used_functions": "beautify_used",
+                    "now_media_type": "photo",
+                    "countdown_list": "[0]",
+                    "aigc_info": '{"aigc_label_type":0}',
+                },
+            },
+        )
+        with_music = build_camera_creation_overrides(music_id="777")
+        self.assertEqual(
+            with_music["extra_fields"]["all_creation_used_functions"],
+            "beautify_used,select_music",
+        )
+        for absent in ("is_record", "camera_type", "beautify_info"):
+            self.assertNotIn(absent, with_music["extra_fields"])
+        self.assertEqual(
+            build_camera_creation_overrides(music_id="0")["extra_fields"]["all_creation_used_functions"],
+            "beautify_used",
         )
 
     def test_build_tracking_events_preserves_key_order_and_validates(self) -> None:
@@ -286,6 +335,90 @@ class TestAsyncUploadCameraSourceParity(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
+    async def test_async_upload_photo_creation_source_gallery_camera_and_override_precedence(self) -> None:
+        captured: list[dict] = []
+        authkey_calls = 0
+
+        class _Transport:
+            def __init__(self) -> None:
+                self.device = SimpleNamespace(device_id="12345", device_platform="android")
+                self.base_url = "https://api16-normal-c-useast2a.tiktokv.com"
+
+            async def get(self, path: str, **kw):
+                nonlocal authkey_calls
+                authkey_calls += 1
+                return {"photo_upload_config": {"authorization2": {"space_name": "img-sp"}}}
+
+            async def post(self, path: str, **kw):
+                captured.append(dict(kw["data"]))
+                return {"status_code": 0}
+
+        api = AsyncUploadAPI(_Transport())
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / "img.jpg"
+            img.write_bytes(b"img")
+            with patch.object(
+                api,
+                "_vod_upload_file",
+                new=AsyncMock(return_value=("ref-1", {"Width": 1080, "Height": 1920})),
+            ):
+                for bad in ("unknown", "", None, 123):
+                    with self.subTest(bad=bad):
+                        with self.assertRaises(InvalidRequest):
+                            await api.upload_photo([str(img)], title="p", creation_source=bad)  # type: ignore[arg-type]
+                self.assertEqual(authkey_calls, 0)
+
+                await api.upload_photo([str(img)], title="p")
+                await api.upload_photo([str(img)], title="p", creation_source="gallery")
+                await api.upload_photo([str(img)], title="p", creation_source="camera")
+                await api.upload_photo([str(img)], title="p", music_id="999", creation_source="camera")
+                await api.upload_photo(
+                    [str(img)],
+                    title="p",
+                    music_id="999",
+                    creation_source="camera",
+                    creation_source_overrides={
+                        "shoot_way": "override_way",
+                        "content_source": "override_src",
+                        "extra_fields": {"original": 0, "beautify_info": '[{"name":"Smooth"}]'},
+                    },
+                )
+
+        default_payload, gallery_payload, cam_no_music, cam_music, cam_override = captured
+        default_payload.pop("creation_id")
+        gallery_payload.pop("creation_id")
+        self.assertEqual(gallery_payload, default_payload)
+        self.assertEqual(gallery_payload["shoot_way"], "direct_shoot")
+        self.assertEqual(json.loads(gallery_payload["tracking_events"])["content_source"], "upload")
+        self.assertEqual(gallery_payload["original"], 0)
+        self.assertEqual(gallery_payload["beautify_used"], 0)
+        self.assertEqual(gallery_payload["now_media_type"], "post")
+        self.assertNotIn("content_source", gallery_payload)
+
+        for payload, expected_funcs in (
+            (cam_no_music, "beautify_used"),
+            (cam_music, "beautify_used,select_music"),
+        ):
+            self.assertEqual(payload["shoot_way"], "direct_shoot")
+            self.assertEqual(json.loads(payload["tracking_events"])["content_source"], "shoot")
+            self.assertNotIn("content_source", payload)
+            self.assertEqual(payload["original"], 1)
+            self.assertEqual(payload["beautify_used"], 1)
+            self.assertEqual(payload["all_creation_used_functions"], expected_funcs)
+            self.assertEqual(payload["now_media_type"], "photo")
+            self.assertEqual(payload["countdown_list"], "[0]")
+            self.assertEqual(payload["aigc_info"], '{"aigc_label_type":0}')
+            for absent in ("is_record", "camera_type", "beautify_info"):
+                self.assertNotIn(absent, payload)
+
+        self.assertEqual(cam_override["shoot_way"], "override_way")
+        self.assertEqual(json.loads(cam_override["tracking_events"])["content_source"], "override_src")
+        self.assertEqual(cam_override["original"], 0)
+        self.assertEqual(cam_override["beautify_used"], 1)
+        self.assertEqual(cam_override["beautify_info"], '[{"name":"Smooth"}]')
+        self.assertEqual(cam_override["now_media_type"], "photo")
+        self.assertEqual(cam_override["all_creation_used_functions"], "beautify_used,select_music")
+
 
 class TestSyncUploadCreationSourceOverrides(unittest.TestCase):
     def test_sync_upload_default_none_empty_and_overrides(self) -> None:
@@ -367,6 +500,90 @@ class TestSyncUploadCreationSourceOverrides(unittest.TestCase):
                     "follow_up_last_item_id": "",
                 },
             )
+
+    def test_sync_upload_photo_creation_source_gallery_camera_and_override_precedence(self) -> None:
+        captured: list[dict] = []
+        authkey_calls = 0
+
+        class _Transport:
+            def __init__(self) -> None:
+                self.device = SimpleNamespace(device_id="12345", device_platform="android")
+                self.base_url = "https://api16-normal-c-useast2a.tiktokv.com"
+
+            def get(self, path: str, **kw):
+                nonlocal authkey_calls
+                authkey_calls += 1
+                return {"photo_upload_config": {"authorization2": {"space_name": "img-sp"}}}
+
+            def post(self, path: str, **kw):
+                captured.append(dict(kw["data"]))
+                return {"status_code": 0}
+
+        api = UploadAPI(_Transport())
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / "img.jpg"
+            img.write_bytes(b"img")
+            with patch.object(
+                api,
+                "_vod_upload_file",
+                return_value=("ref-1", {"Width": 1080, "Height": 1920}),
+            ):
+                for bad in ("unknown", "", None, 123):
+                    with self.subTest(bad=bad):
+                        with self.assertRaises(InvalidRequest):
+                            api.upload_photo([str(img)], title="p", creation_source=bad)  # type: ignore[arg-type]
+                self.assertEqual(authkey_calls, 0)
+
+                api.upload_photo([str(img)], title="p")
+                api.upload_photo([str(img)], title="p", creation_source="gallery")
+                api.upload_photo([str(img)], title="p", creation_source="camera")
+                api.upload_photo([str(img)], title="p", music_id="999", creation_source="camera")
+                api.upload_photo(
+                    [str(img)],
+                    title="p",
+                    music_id="999",
+                    creation_source="camera",
+                    creation_source_overrides={
+                        "shoot_way": "override_way",
+                        "content_source": "override_src",
+                        "extra_fields": {"original": 0, "beautify_info": '[{"name":"Smooth"}]'},
+                    },
+                )
+
+        default_payload, gallery_payload, cam_no_music, cam_music, cam_override = captured
+        default_payload.pop("creation_id")
+        gallery_payload.pop("creation_id")
+        self.assertEqual(gallery_payload, default_payload)
+        self.assertEqual(gallery_payload["shoot_way"], "direct_shoot")
+        self.assertEqual(json.loads(gallery_payload["tracking_events"])["content_source"], "upload")
+        self.assertEqual(gallery_payload["original"], 0)
+        self.assertEqual(gallery_payload["beautify_used"], 0)
+        self.assertEqual(gallery_payload["now_media_type"], "post")
+        self.assertNotIn("content_source", gallery_payload)
+
+        for payload, expected_funcs in (
+            (cam_no_music, "beautify_used"),
+            (cam_music, "beautify_used,select_music"),
+        ):
+            self.assertEqual(payload["shoot_way"], "direct_shoot")
+            self.assertEqual(json.loads(payload["tracking_events"])["content_source"], "shoot")
+            self.assertNotIn("content_source", payload)
+            self.assertEqual(payload["original"], 1)
+            self.assertEqual(payload["beautify_used"], 1)
+            self.assertEqual(payload["all_creation_used_functions"], expected_funcs)
+            self.assertEqual(payload["now_media_type"], "photo")
+            self.assertEqual(payload["countdown_list"], "[0]")
+            self.assertEqual(payload["aigc_info"], '{"aigc_label_type":0}')
+            for absent in ("is_record", "camera_type", "beautify_info"):
+                self.assertNotIn(absent, payload)
+
+        self.assertEqual(cam_override["shoot_way"], "override_way")
+        self.assertEqual(json.loads(cam_override["tracking_events"])["content_source"], "override_src")
+        self.assertEqual(cam_override["original"], 0)
+        self.assertEqual(cam_override["beautify_used"], 1)
+        self.assertEqual(cam_override["beautify_info"], '[{"name":"Smooth"}]')
+        self.assertEqual(cam_override["now_media_type"], "photo")
+        self.assertEqual(cam_override["all_creation_used_functions"], "beautify_used,select_music")
 
 
 if __name__ == "__main__":

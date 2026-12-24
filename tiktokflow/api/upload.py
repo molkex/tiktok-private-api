@@ -17,7 +17,7 @@ import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Literal, Mapping
 from urllib.parse import quote, urlparse
 
 from ..core.media import validate_video_file
@@ -235,6 +235,7 @@ class UploadAPI:
         cover_index: int = 0,
         disable_comment: bool = False,
         max_workers: int = 4,
+        creation_source: Literal["gallery", "camera"] = "gallery",
         creation_source_overrides: dict[str, Any] | None = None,
         align_exif: bool = False,
         strip_gps: bool = True,
@@ -245,10 +246,21 @@ class UploadAPI:
         Mirrors the (verified) video flow against the ImageX service; the exact
         ImageX response shape is less battle-tested here.
 
+        Pass ``creation_source="camera"`` to apply the verified Pixel 4
+        (TikTok 48.2.4) camera-vs-gallery photo fields from
+        ``docs/upload_camera_capture_diff.md`` via
+        ``build_camera_creation_overrides(...)`` (``shoot_way="direct_shoot"``,
+        ``tracking_events.content_source="shoot"``, ``original=1``,
+        ``beautify_used=1``, ``all_creation_used_functions="beautify_used[,select_music]"``,
+        ``now_media_type="photo"``, ``countdown_list="[0]"``,
+        ``aigc_info='{"aigc_label_type":0}'``). ``"gallery"`` (default)
+        preserves existing payloads verbatim.
+
         Pass ``creation_source_overrides`` (keys: ``shoot_way``,
         ``content_source``, ``record_result``, ``extra_fields``) to apply
         explicit overrides via ``apply_creation_source_overrides(...)`` to the
-        ``create/aweme`` payload. ``None`` preserves existing defaults verbatim.
+        ``create/aweme`` payload; explicit overrides take precedence over the
+        ``creation_source`` preset. ``None`` leaves preset/default values untouched.
 
         Pass ``align_exif=True`` to sanitize JPEG metadata before upload via
         ``prepare_photo_bytes`` (strips ``APP1``/EXIF & GPS when
@@ -260,6 +272,7 @@ class UploadAPI:
         for p in paths:
             if not os.path.isfile(p):
                 raise InvalidRequest(f"no such file: {p}")
+        source = _validate_creation_source(creation_source)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
 
@@ -302,7 +315,12 @@ class UploadAPI:
             cover_index=cover_index,
             disable_comment=disable_comment,
         )
-        data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
+        data_params = _apply_photo_creation_source(
+            data_params,
+            creation_source=source,
+            music_id=music_id,
+            creation_source_overrides=creation_source_overrides,
+        )
         return self._t.post(CREATE_AWEME, data=data_params, write=True, full_sign=True)
 
     # ------------------------------------------------------------------
@@ -586,13 +604,84 @@ def _build_image_item(ref: str, meta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# Photo-carousel creation source defaults currently sent by the SDK. Exact wire
-# values distinguishing a real camera recording from a gallery upload are NOT
-# yet verified by captures in this repository (see docs/upload_camera_audit.md),
-# so these constants preserve existing payloads without guessing camera values.
+# Photo-carousel creation source defaults and verified camera-vs-gallery
+# constants (paired Pixel 4, Android 13, TikTok 48.2.4 capture — see
+# docs/upload_camera_capture_diff.md). Default upload_photo payloads remain
+# unchanged (creation_source="gallery") for 100% backward compatibility.
 DEFAULT_PHOTO_SHOOT_WAY = "direct_shoot"
 DEFAULT_PHOTO_CONTENT_SOURCE = "upload"
 DEFAULT_PHOTO_RECORD_RESULT = "video"
+CREATION_SOURCES = ("gallery", "camera")
+CAMERA_PHOTO_CONTENT_SOURCE = "shoot"
+CAMERA_PHOTO_NOW_MEDIA_TYPE = "photo"
+GALLERY_PHOTO_NOW_MEDIA_TYPE = "post"
+
+
+def _validate_creation_source(creation_source: str) -> str:
+    """Validate ``creation_source`` (``"gallery"`` or ``"camera"``)."""
+    if not isinstance(creation_source, str) or creation_source not in CREATION_SOURCES:
+        raise InvalidRequest(
+            f"invalid creation_source: {creation_source!r}; "
+            f"expected one of {', '.join(repr(s) for s in CREATION_SOURCES)}"
+        )
+    return creation_source
+
+
+def build_camera_creation_overrides(*, music_id: str = "") -> dict[str, Any]:
+    """Build ``creation_source_overrides`` for a photo captured with the camera.
+
+    Reflects the confirmed Pixel 4 (Android 13, TikTok 48.2.4) diff in
+    ``docs/upload_camera_capture_diff.md``:
+
+    - ``shoot_way="direct_shoot"``
+    - ``tracking_events.content_source="shoot"`` (no top-level ``content_source``)
+    - ``original=1``, ``beautify_used=1``, ``now_media_type="photo"``
+    - ``all_creation_used_functions="beautify_used,select_music"`` (or
+      ``"beautify_used"`` when no ``music_id`` is supplied)
+    - ``countdown_list="[0]"``, ``aigc_info='{"aigc_label_type":0}'``
+
+    ``beautify_info`` is intentionally omitted because only its summary shape
+    (17 presets) was recorded in the capture doc; callers can pass it via
+    ``creation_source_overrides={"extra_fields": {"beautify_info": ...}}``.
+    ``is_record`` and ``camera_type`` are absent in the 48.2.4 photo capture
+    and are not added here.
+    """
+    has_music = bool(_normalize_music_id(music_id))
+    used_functions = "beautify_used,select_music" if has_music else "beautify_used"
+    return {
+        "shoot_way": DEFAULT_PHOTO_SHOOT_WAY,
+        "content_source": CAMERA_PHOTO_CONTENT_SOURCE,
+        "extra_fields": {
+            "original": 1,
+            "beautify_used": 1,
+            "all_creation_used_functions": used_functions,
+            "now_media_type": CAMERA_PHOTO_NOW_MEDIA_TYPE,
+            "countdown_list": "[0]",
+            "aigc_info": '{"aigc_label_type":0}',
+        },
+    }
+
+
+def _apply_photo_creation_source(
+    params: dict[str, Any],
+    *,
+    creation_source: str = "gallery",
+    music_id: str = "",
+    creation_source_overrides: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Apply the ``creation_source`` preset, then explicit ``creation_source_overrides``.
+
+    ``"gallery"`` leaves ``params`` unchanged before applying any explicit
+    overrides. Explicit ``creation_source_overrides`` always take precedence.
+    """
+    source = _validate_creation_source(creation_source)
+    out = params
+    if source == "camera":
+        out = _apply_optional_source_overrides(
+            out,
+            build_camera_creation_overrides(music_id=music_id),
+        )
+    return _apply_optional_source_overrides(out, creation_source_overrides)
 
 
 def build_tracking_events(

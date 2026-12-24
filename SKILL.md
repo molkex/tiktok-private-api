@@ -162,10 +162,14 @@ are also re-exported from `tiktokflow.core`):
   Inspects and losslessly scrubs `udta`, `meta`, GPS (`©xyz`/`loci`/ISO 6709),
   encoder, and XMP boxes in-place with zero-filled `free` boxes of the exact
   same byte length, preserving `moov`/`mdat` offsets (`stco`/`co64`).
-- **Upload hooks (sync & async):** `upload_photo(..., align_exif=False, strip_gps=True)`
-  calls `prepare_photo_bytes(...)` before upload; `upload_video(..., strip_metadata=False)`
-  calls `strip_mp4_metadata(...)` before upload. Defaults preserve uploaded
-  bytes verbatim.
+- **Upload hooks (sync & async):** `upload_photo(..., creation_source="gallery", creation_source_overrides=None, align_exif=False, strip_gps=True)`
+  supports `creation_source="camera"` (verified Pixel 4 / TikTok `48.2.4`
+  fields from `docs/upload_camera_capture_diff.md` via
+  `build_camera_creation_overrides(...)`; explicit `creation_source_overrides`
+  take precedence) and calls `prepare_photo_bytes(...)` before upload when
+  `align_exif=True`; `upload_video(..., creation_source_overrides=None, strip_metadata=False)`
+  calls `strip_mp4_metadata(...)` before upload when `strip_metadata=True`.
+  Defaults preserve existing payloads and uploaded bytes verbatim.
 
 ## 7. Molkex Social Suite
 
