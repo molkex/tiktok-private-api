@@ -29,6 +29,7 @@ from ..api.async_endpoints import (
     AsyncVideoAPI,
 )
 from ..api.mssdk import AsyncMSSDKAPI
+from ..api.shop import AsyncShopAPI
 from ..core.ratelimit import RateLimiter
 from .async_transport import AsyncAndroidTransport
 from .device import Device
@@ -97,6 +98,7 @@ class AsyncAndroidClient:
         self.video = AsyncVideoAPI(self.transport)
         self.upload = AsyncUploadAPI(self.transport)
         self.search = AsyncSearchAPI(self.transport)
+        self.shop = AsyncShopAPI(self.transport)
         self.comment = AsyncCommentAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
         self.social = AsyncSocialAPI(self.transport, oracle=oracle, oracle_account=oracle_account)
         self.music = AsyncMusicAPI(self.transport)
