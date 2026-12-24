@@ -6,7 +6,22 @@ from __future__ import annotations
 
 from typing import Any
 
-from google.protobuf.internal.decoder import _DecodeVarint
+
+def _decode_varint(buf: bytes, pos: int) -> tuple[int, int]:
+    """Pure-Python protobuf varint decoder (no google.protobuf dependency)."""
+    result = 0
+    shift = 0
+    n = len(buf)
+    while pos < n:
+        b = buf[pos]
+        pos += 1
+        result |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return result, pos
+        shift += 7
+        if shift >= 70:
+            raise ValueError("varint too long")
+    raise ValueError("truncated varint")
 
 
 def decode_raw(data: bytes, max_depth: int = 8, _depth: int = 0) -> dict[int, list[Any]]:
@@ -15,7 +30,7 @@ def decode_raw(data: bytes, max_depth: int = 8, _depth: int = 0) -> dict[int, li
     pos = 0
     while pos < len(data):
         try:
-            tag, new_pos = _DecodeVarint(data, pos)
+            tag, new_pos = _decode_varint(data, pos)
         except Exception:
             break
         field_num = tag >> 3
@@ -23,14 +38,14 @@ def decode_raw(data: bytes, max_depth: int = 8, _depth: int = 0) -> dict[int, li
         pos = new_pos
 
         if wire_type == 0:
-            val, pos = _DecodeVarint(data, pos)
+            val, pos = _decode_varint(data, pos)
             result.setdefault(field_num, []).append(val)
         elif wire_type == 1:
             val = int.from_bytes(data[pos:pos + 8], "little")
             pos += 8
             result.setdefault(field_num, []).append(val)
         elif wire_type == 2:
-            length, pos = _DecodeVarint(data, pos)
+            length, pos = _decode_varint(data, pos)
             chunk = data[pos:pos + length]
             pos += length
             try:
