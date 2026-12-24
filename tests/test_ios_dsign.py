@@ -134,8 +134,15 @@ class TestResolveDsignURL(unittest.TestCase):
             "https://custom.example/service/2/dsign/",
         )
 
-    def test_uses_idc_applog_host(self) -> None:
-        dev = _make_gg_device(store_idc="maliva")
+    def test_uses_eu_host_for_eu_regions(self) -> None:
+        dev = _make_gg_device(store_idc="maliva")  # region="DE"
+        self.assertEqual(
+            resolve_dsign_url(dev),
+            "https://log16-normal-no1a.tiktokv.eu/service/2/dsign/",
+        )
+
+    def test_uses_idc_applog_host_for_us(self) -> None:
+        dev = IOSDevice(region="US", store_idc="maliva")
         self.assertEqual(
             resolve_dsign_url(dev),
             "https://log16-normal-useast1a.tiktokv.com/service/2/dsign/",

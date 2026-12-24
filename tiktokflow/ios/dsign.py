@@ -41,7 +41,15 @@ from .register import (
 
 IOS_DSIGN_PATH = "/service/2/dsign/"
 IOS_DSIGN_URL = f"https://log-boot.tiktokv.com{IOS_DSIGN_PATH}"
+IOS_DSIGN_EU_URL = f"https://log16-normal-no1a.tiktokv.eu{IOS_DSIGN_PATH}"
 DEVICE_GUARD_ITERATION_VERSION = "1"
+
+_EU_DSIGN_REGIONS = frozenset({
+    "AT", "BE", "BG", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR",
+    "GB", "GR", "HR", "HU", "IE", "IS", "IT", "LI", "LT", "LU", "LV", "MT",
+    "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK", "UK",
+})
+_EU_DSIGN_IDCS = frozenset({"eu-ttp", "no1a", "useastred", "us-eastred"})
 
 _HEX_CLEAN_RE = re.compile(r"^[0-9a-fA-F]+$")
 _B64_CHARS_RE = re.compile(r"^[A-Za-z0-9+/=_-]+$")
@@ -53,7 +61,13 @@ _HOSTED_HINT = (
 
 
 def resolve_dsign_url(device: IOSDevice, *, dsign_url: str | None = None) -> str:
-    """Resolve the ``/service/2/dsign/`` URL for ``device``."""
+    """Resolve the ``/service/2/dsign/`` URL for ``device``.
+
+    EU/EEA regions (such as ``DE``, ``PL``, ``FR``, ``GB``) and EU IDCs
+    (``eu-ttp``, ``no1a``, ``US-EastRed``) must route to ``log16-normal-no1a.tiktokv.eu``
+    because ``log16-normal-useast1a.tiktokv.com`` rejects EU traffic with
+    ``HTTP 403`` (``tt_block: 2022``).
+    """
     if dsign_url:
         return dsign_url
     dom = getattr(device, "domain_selection", None)
@@ -64,13 +78,24 @@ def resolve_dsign_url(device: IOSDevice, *, dsign_url: str | None = None) -> str
             if isinstance(dom, dict)
             else str(getattr(dom, "applog", "") or "")
         )
-    if not applog:
-        store_idc = str(getattr(device, "store_idc", "") or "")
-        if store_idc:
-            applog = str(resolve_domain_selection(store_idc).get("applog", "") or "")
+    store_idc = str(getattr(device, "store_idc", "") or "").strip()
+    region = str(getattr(device, "region", "") or "").strip().upper()
+    if region in _EU_DSIGN_REGIONS or store_idc.lower() in _EU_DSIGN_IDCS:
+        if applog and ".tiktokv.eu" in applog.lower():
+            return f"{applog.rstrip('/')}{IOS_DSIGN_PATH}"
+        return IOS_DSIGN_EU_URL
+    if not applog and store_idc:
+        applog = str(resolve_domain_selection(store_idc).get("applog", "") or "")
     if applog:
         return f"{applog.rstrip('/')}{IOS_DSIGN_PATH}"
     return IOS_DSIGN_URL
+
+
+def _fallback_dsign_url(primary_url: str) -> str | None:
+    """Return an alternate regional host for one-shot retry after HTTP 403."""
+    if ".tiktokv.eu" in primary_url.lower():
+        return IOS_DSIGN_URL
+    return IOS_DSIGN_EU_URL
 
 
 def _require_cryptography() -> tuple[Any, Any]:
@@ -565,15 +590,31 @@ def refresh_device_guard(
         dsign_url=dsign_url,
         pubkey_b64=pubkey_b64,
     )
-    if client is not None:
-        resp = client.post(url, content=body, headers=headers)
-    else:
+
+    def _post(target_url: str, target_body: bytes, target_headers: dict[str, str]) -> Any:
+        if client is not None:
+            return client.post(target_url, content=target_body, headers=target_headers)
         ckw: dict[str, Any] = {"timeout": timeout}
         sel_proxy = proxy or (random.choice(proxies) if proxies else None)
         if sel_proxy:
             ckw["proxy"] = sel_proxy
         with httpx.Client(**ckw) as c:
-            resp = c.post(url, content=body, headers=headers)
+            return c.post(target_url, content=target_body, headers=target_headers)
+
+    resp = _post(url, body, headers)
+    if dsign_url is None and int(getattr(resp, "status_code", 0) or 0) == 403:
+        alt_url = _fallback_dsign_url(url)
+        if alt_url:
+            url2, body2, headers2, new_priv_hex2 = _prepare_dsign_request(
+                device,
+                signer,
+                dsign_url=alt_url,
+                pubkey_b64=pubkey_b64,
+            )
+            resp2 = _post(url2, body2, headers2)
+            res2 = _apply_dsign_response(resp2, device, new_priv_hex=new_priv_hex2, url=url2)
+            if res2["ok"]:
+                return res2
     return _apply_dsign_response(resp, device, new_priv_hex=new_priv_hex, url=url)
 
 
@@ -605,21 +646,38 @@ async def refresh_device_guard_async(
         dsign_url=dsign_url,
         pubkey_b64=pubkey_b64,
     )
-    if client is not None:
-        resp = await client.post(url, content=body, headers=headers)
-    else:
+
+    async def _post_async(target_url: str, target_body: bytes, target_headers: dict[str, str]) -> Any:
+        if client is not None:
+            return await client.post(target_url, content=target_body, headers=target_headers)
         ckw: dict[str, Any] = {"timeout": timeout}
         sel_proxy = proxy or (random.choice(proxies) if proxies else None)
         if sel_proxy:
             ckw["proxy"] = sel_proxy
         async with httpx.AsyncClient(**ckw) as c:
-            resp = await c.post(url, content=body, headers=headers)
+            return await c.post(target_url, content=target_body, headers=target_headers)
+
+    resp = await _post_async(url, body, headers)
+    if dsign_url is None and int(getattr(resp, "status_code", 0) or 0) == 403:
+        alt_url = _fallback_dsign_url(url)
+        if alt_url:
+            url2, body2, headers2, new_priv_hex2 = await _prepare_dsign_request_async(
+                device,
+                signer,
+                dsign_url=alt_url,
+                pubkey_b64=pubkey_b64,
+            )
+            resp2 = await _post_async(url2, body2, headers2)
+            res2 = _apply_dsign_response(resp2, device, new_priv_hex=new_priv_hex2, url=url2)
+            if res2["ok"]:
+                return res2
     return _apply_dsign_response(resp, device, new_priv_hex=new_priv_hex, url=url)
 
 
 __all__ = [
     "IOS_DSIGN_PATH",
     "IOS_DSIGN_URL",
+    "IOS_DSIGN_EU_URL",
     "DEVICE_GUARD_ITERATION_VERSION",
     "resolve_dsign_url",
     "parse_dsign_response",
