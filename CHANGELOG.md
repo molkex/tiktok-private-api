@@ -4,6 +4,12 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-24
+
+### Fixed
+- **VOD upload `30413` multi-node fallback & strict PUT verification (`UploadAPI` / `AsyncUploadAPI`):** `upload_video` now uses all `UploadNodes` / `UploadHosts` / `StoreInfos` from `ApplyUploadInner` (preferring non-`tos-quic-*` hosts first while preserving server order), retries once (`0.25s`) and falls back across clusters on `30413` (`video not found`), strictly validates data-plane PUT JSON responses (`_parse_put_object_response`), and forwards `uploadRegion` from `authkey` into `ApplyUploadInner` / `CommitUploadInner`.
+- **iOS `TicketGuard` / `guard_priv_d` session import & persistence (`SessionBundle`, `IOSDevice`, `RemoteSigner`):** `extract_guard_fields()` now maps `kTTAccountTokenGuardXTTToken`, `kTTAccountTokenGuardTsSign`, `kTTAccountTokenGuardTicket`, `kTTAccountTokenGuardTSSign`, `kTTAccountTokenGuardPrivD`, `bdtg_priv_d`, and `bytes` `guard_priv_d` across `SessionBundle.from_dict()`, `IOSDevice.from_dict()`, `load_session_env()`, and `save_session_env()` (including syncing `TIKTOK_IOS_GUARD_*` env aliases).
+
 ## [0.8.6] - 2026-12-24
 
 ### Added
