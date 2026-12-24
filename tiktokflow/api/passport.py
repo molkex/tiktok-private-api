@@ -90,14 +90,26 @@ def _transport_proxy(transport: Any) -> str | None:
 
 
 def _solve_bdturing_ticket(
-    transport: MobileTransport, *, detail: str, challenge_code: int | None,
+    transport: MobileTransport,
+    *,
+    detail: str,
+    challenge_code: int | None,
+    use_48: bool = True,
 ) -> str:
     """Run one end-to-end bdturing slide-captcha solve, return the ticket.
 
-    fetch_challenge -> solve_slide -> gen_trajectory -> verify ->
-    extract_ticket. The ticket goes into the `captcha` field of the replayed
-    request. Raises when the challenge descriptor is incomplete or verify
-    yields nothing, in which case `_captcha_retry` returns the blocked
+    Defaults to the live 48.x flow (``use_48=True``): ChaCha20 ``edata``
+    request/response encryption, inline challenge images, 288px H5
+    coordinate scaling, and ``gen_trajectory_48``. On a 48.x server-side
+    pass (``code=200, data=null, msg_sub_code="success"``) there is no wire
+    ticket; the empty string is returned and the caller replays the
+    original request without a ``captcha=`` field.
+
+    With ``use_48=False`` the legacy 2024 plaintext flow is kept unchanged:
+    the returned ticket is always non-empty, otherwise this raises.
+
+    Raises when the challenge descriptor is incomplete or verify fails,
+    in which case `_captcha_retry` gives up and returns the blocked
     response unchanged.
 
     The solver needs numpy + Pillow (extra: `pip install
@@ -105,38 +117,112 @@ def _solve_bdturing_ticket(
     """
     from ..core import bdturing
 
+    def _fetch_images(
+        bg: bytes | None, piece: bytes | None, url1: str | None, url2: str | None,
+    ) -> tuple[bytes, bytes]:
+        need_bg = bg is None
+        need_piece = piece is None
+        if need_bg or need_piece:
+            import httpx as _httpx
+
+            proxy = _transport_proxy(transport)
+            if proxy:
+                with _httpx.Client(timeout=30.0, proxy=proxy) as _http:
+                    if need_bg:
+                        bg = _http.get(url1 or '').content
+                    if need_piece:
+                        piece = _http.get(url2 or '').content
+            else:
+                if need_bg:
+                    bg = _httpx.get(url1 or '', timeout=30.0).content
+                if need_piece:
+                    piece = _httpx.get(url2 or '', timeout=30.0).content
+        return bg, piece  # type: ignore[return-value]
+
+    if not use_48:
+        challenge = bdturing.fetch_challenge(
+            transport, challenge_code=challenge_code, detail=detail or '',
+        )
+        data = challenge.get('data') or {}
+        question = data.get('question') or {}
+        captcha_id = data.get('id', '')
+        url1 = question.get('url1')
+        url2 = question.get('url2')
+        if not (captcha_id and url1 and url2):
+            raise RuntimeError('bdturing: challenge descriptor missing id/url1/url2')
+
+        bg_bytes, piece_bytes = _fetch_images(None, None, url1, url2)
+        offset = bdturing.solve_slide(bg_bytes, piece_bytes)
+        tip_y = int(question.get('tip_y', 0))
+        reply = bdturing.gen_trajectory(offset, tip_y)
+        verify_resp = bdturing.verify(
+            transport, captcha_id=captcha_id, mode='slide', reply=reply,
+            challenge_code=challenge_code, detail=detail or '',
+        )
+        ticket = bdturing.extract_ticket(verify_resp)
+        if not ticket:
+            raise RuntimeError('bdturing: verify did not return a usable ticket')
+        return ticket
+
     challenge = bdturing.fetch_challenge(
         transport, challenge_code=challenge_code, detail=detail or '',
+        use_48=True,
     )
-    data = challenge.get('data') or {}
-    question = data.get('question') or {}
-    captcha_id = data.get('id', '')
+    parsed = bdturing.parse_challenge_response(challenge)
+    captcha_id = parsed.get('captcha_id') or ''
+    question = parsed.get('question') or {}
+    verify_id = parsed.get('verify_id') or ''
+    mode = parsed.get('mode') or 'slide'
+    if mode != 'slide':
+        raise RuntimeError(f'bdturing: unsupported challenge mode {mode!r}')
+    bg_bytes = parsed.get('bg_bytes')
+    piece_bytes = parsed.get('piece_bytes')
     url1 = question.get('url1')
     url2 = question.get('url2')
-    if not (captcha_id and url1 and url2):
+    if not captcha_id or (bg_bytes is None and not url1) or (
+        piece_bytes is None and not url2
+    ):
         raise RuntimeError('bdturing: challenge descriptor missing id/url1/url2')
+    bg_bytes, piece_bytes = _fetch_images(bg_bytes, piece_bytes, url1, url2)
 
-    import httpx as _httpx
-
-    proxy = _transport_proxy(transport)
-    if proxy:
-        with _httpx.Client(timeout=30.0, proxy=proxy) as _http:
-            bg_bytes = _http.get(url1).content
-            piece_bytes = _http.get(url2).content
-    else:
-        bg_bytes = _httpx.get(url1, timeout=30.0).content
-        piece_bytes = _httpx.get(url2, timeout=30.0).content
     offset = bdturing.solve_slide(bg_bytes, piece_bytes)
-    tip_y = int(question.get('tip_y', 0))
-    reply = bdturing.gen_trajectory(offset, tip_y)
+    bg_width = bdturing._image_width(
+        bg_bytes, default=bdturing.NATIVE_SLIDE_IMG_WIDTH,
+    )
+    drag_width = bdturing.H5_SLIDE_CSS_WIDTH
+    scaled_offset = bdturing.scale_slide_offset(
+        offset, bg_width=bg_width, drag_width=drag_width,
+    )
+    tip_y = int(parsed.get('tip_y', question.get('tip_y', 0)) or 0)
+    reply = bdturing.gen_trajectory_48(scaled_offset, tip_y)
     verify_resp = bdturing.verify(
         transport, captcha_id=captcha_id, mode='slide', reply=reply,
         challenge_code=challenge_code, detail=detail or '',
+        modified_img_width=drag_width, use_48=True, verify_id=verify_id,
+        drag_width=drag_width,
     )
-    ticket = bdturing.extract_ticket(verify_resp)
-    if not ticket:
-        raise RuntimeError('bdturing: verify did not return a usable ticket')
-    return ticket
+    outcome = bdturing.parse_verify_response(verify_resp)
+    if not outcome.passed:
+        # Live 48.x pass is `code=200` + `data=null`; accept the minimal
+        # shape even when msg_code/msg_sub_code are absent (errors never 200).
+        raw = outcome.raw if isinstance(outcome.raw, dict) else {}
+        bare_48_pass = (
+            outcome.code == 200
+            and raw.get("data") is None
+            and not outcome.error_msg
+            and outcome.msg_sub_code != "verify_err"
+        )
+        if not bare_48_pass:
+            reason = outcome.error_msg or outcome.msg_sub_code or outcome.message
+            details = f"code={outcome.code}" if outcome.code is not None else "no code"
+            raise RuntimeError(
+                f'bdturing: verify did not pass ({details}: {reason or "unknown"})',
+            )
+    if outcome.ticket:
+        return outcome.ticket
+    if outcome.server_side_pass or outcome.code == 200:
+        return ''
+    raise RuntimeError('bdturing: verify did not return a usable ticket')
 
 
 def _captcha_retry(
@@ -146,6 +232,7 @@ def _captcha_retry(
     label: str,
     initial_captcha: str | None = None,
     max_retries: int = CAPTCHA_MAX_RETRIES,
+    use_48: bool = True,
 ) -> Any:
     """Call `call(captcha_arg)` with auto-captcha retry.
 
@@ -154,7 +241,8 @@ def _captcha_retry(
       2. If the response reads as captcha-blocked (opaque empty/-1 body,
          or bdturing-detected decision_conf/image_captcha), solve the slide
          captcha locally (``tiktokflow.core.bdturing``) and retry with the
-         resulting ticket. Disable with ``TIKTOKFLOW_AUTO_CAPTCHA=0``.
+         resulting ticket (or without a ticket on a 48.x server-side pass).
+         Disable with ``TIKTOKFLOW_AUTO_CAPTCHA=0``.
       3. Up to ``max_retries`` extra attempts, exponential backoff.
 
     Logs retry attempts without ever logging the response body or the
@@ -222,9 +310,11 @@ def _captcha_retry(
             label, attempt + 1, bool(hint),
         )
         try:
-            captcha_arg = _solve_bdturing_ticket(
+            ticket = _solve_bdturing_ticket(
                 transport, detail=detail, challenge_code=challenge_code or 1105,
+                use_48=use_48,
             )
+            captcha_arg = ticket or None
         except Exception as se:
             _logger.warning(
                 "%s: captcha solve failed (%s); giving up",
