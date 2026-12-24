@@ -24,6 +24,7 @@ pip install "tiktok-private-api[captcha]"  # optional local slide-captcha solver
 
 Free API keys (2,500 requests/month, 2 req/s) are issued instantly by `@tiktok_private_api_bot` on Telegram (`/key`).
 Paid tiers (`/upgrade`): Starter ($19/mo · 100k reqs), Pro ($49/mo · 500k reqs), Scale ($149/mo · 2.5M reqs), PAYG ($10 / 25k credits).
+Updates & releases: https://t.me/+A6fmFUKtiDlhMzZi
 
 Environment variables:
 - `TIKTOKFLOW_API_KEY`: API key (`sk_...`)

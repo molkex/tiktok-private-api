@@ -24,6 +24,7 @@ Get a free API key (2,500 requests/month, 2 req/s) from Telegram [`@tiktok_priva
 - Check usage in Telegram: `/usage`
 - Upgrade in Telegram (0%-fee direct USDT on TRC20/BEP20/TON/Solana): `/upgrade` (Starter `$19/mo` 100k, Pro `$49/mo` 500k, Scale `$149/mo` 2.5M, PAYG `$10/25k`)
 - Set in environment: `export TIKTOKFLOW_API_KEY="sk_live_..."`
+- Updates & releases: [Telegram channel](https://t.me/+A6fmFUKtiDlhMzZi)
 
 The SDK reads `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, and `X-Quota-Reset` from signing responses onto `signer.last_quota`, emits a single `UserWarning` at <=20% remaining, and raises `QuotaExceededError` (subclass of `RateLimitError`) on HTTP `402`.
 

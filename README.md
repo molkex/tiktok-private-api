@@ -5,6 +5,7 @@
 [![pypi](https://img.shields.io/pypi/v/tiktok-private-api)](https://pypi.org/project/tiktok-private-api/)
 [![license](https://img.shields.io/badge/license-MIT-green)](https://github.com/molkex/tiktok-private-api/blob/main/LICENSE)
 [![telegram](https://img.shields.io/badge/key%20bot-%40tiktok__private__api__bot-26A5E4?logo=telegram)](https://t.me/tiktok_private_api_bot)
+[![updates](https://img.shields.io/badge/updates-Telegram%20channel-26A5E4?logo=telegram)](https://t.me/+A6fmFUKtiDlhMzZi)
 
 A Python SDK for the private TikTok mobile API — the same endpoints the
 Android and iOS apps use. Pure HTTP from your machine; request signing
@@ -56,6 +57,7 @@ USDT on TRC20/BEP20/TON/Solana) — or check from the terminal with `tiktokflow 
 | **PAYG** | `$10 / 25k` | Non-expiring credits | `15 req/s` (burst `150`) | Spiky or seasonal workloads |
 
 Bot commands: `/key`, `/usage`, `/upgrade`, `/rotate`, `/revoke`, `/stats`.
+Updates & releases — [Telegram channel](https://t.me/+A6fmFUKtiDlhMzZi).
 Custom volume or invoices — ping [`@mxmtkchk`](https://t.me/mxmtkchk).
 
 ## AI Agents (CLI, MCP, SKILL.md, llms.txt)
@@ -568,4 +570,5 @@ Licensed under the MIT License — see [`LICENSE`](https://github.com/molkex/tik
 - Issues — <https://github.com/molkex/tiktok-private-api/issues>
 - Security policy — [`SECURITY.md`](https://github.com/molkex/tiktok-private-api/blob/main/SECURITY.md)
 - Key dispatcher — [`@tiktok_private_api_bot`](https://t.me/tiktok_private_api_bot)
+- Updates & releases — [Telegram channel](https://t.me/+A6fmFUKtiDlhMzZi)
 - Maintainer — [`@mxmtkchk`](https://t.me/mxmtkchk)
