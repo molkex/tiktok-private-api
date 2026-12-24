@@ -175,13 +175,22 @@ Live iOS 48.0.0 capture update (H5 SDK 2.35.11 / bdturing 2.4.4, Spark WebView):
         keyed by verify_id; NO ticket / verify_ticket in body or headers.
       * Failure: {"code": 500, "data": {"msg": "VerifyFailedErr"},
         "msg_code": "500", "msg_sub_code": "verify_err", "message": "..."}.
-  * What STILL needs JS/H5 extraction (not yet in pure Python):
-    - Both request encryption and response decryption of `edata` are
-      executed by H5 JS VM module `56142` (`ht.v` bytecode IDs 49 encrypt /
-      50 decrypt). Raw base64-decoded bytes start with header byte 0x01 and
-      are high-entropy, but the exact cipher / key derivation / bytecode is
-      not yet extracted into Python. Pass `edata_encoder` / `edata_decoder`
-      callables (or pre-encrypted `edata`) when driving 48.x wire calls.
+  * H5 `edata` codec (recovered from the public H5 `goofy-captcha` bundle,
+    webpack module `56142` VM bytecode IDs 49 encrypt / 50 decrypt, with
+    ChaCha20 in module `73172`):
+    - Wire `edata` is standard base64 of:
+        `0x01 || key(32 bytes) || nonce(12 bytes) || ciphertext`
+      where `ciphertext = ChaCha20(key, nonce, counter=0) XOR
+      utf8(JSON.stringify(payload))` (IETF 12-byte nonce, little-endian
+      words, empty AAD/poly1305).
+    - Decode extracts key/nonce from the envelope, updates the browser-equivalent
+      global state (`yt.key`/`yt.nonce`), decrypts and `JSON.parse`s.
+      Encode reuses that state if present (otherwise fresh random key/nonce),
+      prepends `0x01 || key || nonce`, and returns `{"edata": <base64>}`.
+    - `encode_edata_48` / `decode_edata_48` implement this in pure Python;
+      `fetch_challenge(..., use_48=True)`, `verify(..., use_48=True)`,
+      `parse_challenge_response` and `parse_verify_response` use them by
+      default (explicit `edata_encoder`/`edata_decoder`/`edata` still override).
 
 Reuses the transport's existing signing (all requests go through
 `MobileTransport`, which signs everything via the remote signer) — no
@@ -195,7 +204,9 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import random
+import struct
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
@@ -521,6 +532,26 @@ def _captcha_headers(device: Any, host: str, *,
     }
 
 
+def _transport_http_client(transport: Any) -> Any:
+    """Return the transport's httpx client, honoring configured proxies.
+
+    Falls back to ``None`` for minimal fake transports used in tests.
+    """
+    if not hasattr(transport, "_get_client"):
+        return None
+    proxy = None
+    next_proxy = getattr(transport, "_next_proxy", None)
+    if callable(next_proxy):
+        try:
+            proxy = next_proxy()
+        except Exception:
+            proxy = None
+    try:
+        return transport._get_client(proxy)
+    except TypeError:
+        return transport._get_client(None)
+
+
 def encode_edata_payload(
     payload: dict[str, Any],
     *,
@@ -530,21 +561,25 @@ def encode_edata_payload(
     """Wrap a 48.x verify plaintext dict into the wire ``{"edata": "<base64>"}``.
 
     If ``edata`` is passed directly it is validated and wrapped; otherwise
-    ``edata_encoder(payload)`` is invoked. When neither is supplied, raises
-    ``NotImplementedError`` because the H5 VM module ``56142`` bytecode ID
-    ``49`` (``ht.v(49, ...)``) has not yet been extracted from the Spark H5
-    bundle into pure Python.
+    ``edata_encoder(payload)`` is invoked. When neither is supplied, the
+    built-in H5 VM module ``56142`` bytecode ID ``49`` codec is used when its
+    key/nonce state has been seeded by a prior ``decode_edata_48`` /
+    ``GET /captcha/get`` decode; without state it raises ``NotImplementedError``
+    (callers can also pass ``edata_encoder`` or pre-encrypted ``edata``).
     """
     if edata is not None:
         if not isinstance(edata, str) or not edata.strip():
             raise ValueError("edata must be a non-empty base64 string")
         return {"edata": edata.strip()}
     if edata_encoder is None:
-        raise NotImplementedError(
-            "48.x bdturing wire encryption (`edata`) uses H5 JS VM module 56142 "
-            "bytecode ID 49 (`ht.v(49, ...)`), which is not yet extracted into "
-            "pure Python; pass `edata_encoder` or pre-encrypted `edata`."
-        )
+        if _DEFAULT_48_EDATA_STATE.key and _DEFAULT_48_EDATA_STATE.nonce:
+            edata_encoder = encode_edata_48
+        else:
+            raise NotImplementedError(
+                "48.x bdturing wire encryption (`edata`) uses H5 JS VM module 56142 "
+                "bytecode ID 49 (`ht.v(49, ...)`); pass `edata_encoder`, pre-encrypted "
+                "`edata`, or decode a /captcha/get response first to seed key/nonce."
+            )
     encoded = edata_encoder(payload)
     if not isinstance(encoded, str) or not encoded.strip():
         raise ValueError("edata_encoder must return a non-empty base64 string")
@@ -571,12 +606,19 @@ def decode_edata_response(
     if not isinstance(raw_edata, str):
         raise ValueError("response_json['edata'] must be a base64 string")
     if edata_decoder is None:
-        raise NotImplementedError(
-            "48.x bdturing wire decryption (`edata`) uses H5 JS VM module 56142 "
-            "bytecode ID 50 (`ht.v(50, ...)`), which is not yet extracted into "
-            "pure Python; pass `edata_decoder`."
-        )
-    decoded = edata_decoder(raw_edata)
+        # Use the built-in H5 VM module 56142 bytecode ID 50 codec by default
+        # for valid envelopes; preserve the legacy guidance error when the
+        # envelope is not a valid 48.x edata blob.
+        try:
+            decoded = decode_edata_48(raw_edata)
+        except Exception as exc:
+            raise NotImplementedError(
+                "48.x bdturing wire decryption (`edata`) uses H5 JS VM module 56142 "
+                "bytecode ID 50 (`ht.v(50, ...)`); pass `edata_decoder` or a valid "
+                "48.x edata envelope."
+            ) from exc
+    else:
+        decoded = edata_decoder(raw_edata)
     if not isinstance(decoded, dict):
         raise ValueError("edata_decoder must return a dict")
 
@@ -589,6 +631,202 @@ def decode_edata_response(
         merged["data"] = {**decoded["data"], "verify_id": outer_verify_id}
         return merged
     return decoded
+
+
+# ---------------------------------------------------------------------
+# 48.x H5 VM edata codec (module 56142, bytecode IDs 49/50)
+# ---------------------------------------------------------------------
+#
+# Recovered from the public H5 ``goofy-captcha`` / ``ttcaptcha`` bundle
+# (webpack module 56142 = VM interpreter, 73172 = ChaCha20 stream cipher):
+#
+#   edata = base64( 0x01 || key(32 bytes) || nonce(12 bytes) || ciphertext )
+#   ciphertext = ChaCha20(key, nonce, counter=0) XOR utf8(JSON.stringify(data))
+#
+# Bytecode ID 49 (encode) reads ``key``/``nonce`` from VM state (populated by
+# the previous decode / GET response) and emits ``{"edata": <base64>}``;
+# bytecode ID 50 (decode) parses the envelope, updates state.key/state.nonce,
+# decrypts, UTF-8 decodes and JSON.parses the plaintext.  The envelope is
+# self-describing, so decoding any response also seeds the key/nonce for the
+# next request (matching the browser's global ``yt`` state object).
+
+EDATA_48_HEADER = 0x01
+EDATA_48_KEY_LEN = 32
+EDATA_48_NONCE_LEN = 12
+EDATA_48_PREFIX_LEN = 1 + EDATA_48_KEY_LEN + EDATA_48_NONCE_LEN
+
+
+@dataclass
+class EdataState:
+    """Mutable key/nonce state mirroring H5 ``yt`` (func 56/57)."""
+
+    key: bytes | None = None
+    nonce: bytes | None = None
+
+    def reset(self) -> None:
+        self.key = None
+        self.nonce = None
+
+
+_DEFAULT_48_EDATA_STATE = EdataState()
+
+
+def _rotl32(value: int, shift: int) -> int:
+    return ((value << shift) & 0xFFFFFFFF) | (value >> (32 - shift))
+
+
+def _chacha20_qround(state: list[int], a: int, b: int, c: int, d: int) -> None:
+    state[a] = (state[a] + state[b]) & 0xFFFFFFFF
+    state[d] = _rotl32(state[d] ^ state[a], 16)
+    state[c] = (state[c] + state[d]) & 0xFFFFFFFF
+    state[b] = _rotl32(state[b] ^ state[c], 12)
+    state[a] = (state[a] + state[b]) & 0xFFFFFFFF
+    state[d] = _rotl32(state[d] ^ state[a], 8)
+    state[c] = (state[c] + state[d]) & 0xFFFFFFFF
+    state[b] = _rotl32(state[b] ^ state[c], 7)
+
+
+def _chacha20_block(state_words: Sequence[int]) -> bytes:
+    """One 64-byte ChaCha20 block, matching H5 module 73172 exactly."""
+    words = [int(w) & 0xFFFFFFFF for w in state_words]
+    working = list(words)
+    for _ in range(10):
+        _chacha20_qround(working, 0, 4, 8, 12)
+        _chacha20_qround(working, 1, 5, 9, 13)
+        _chacha20_qround(working, 2, 6, 10, 14)
+        _chacha20_qround(working, 3, 7, 11, 15)
+        _chacha20_qround(working, 0, 5, 10, 15)
+        _chacha20_qround(working, 1, 6, 11, 12)
+        _chacha20_qround(working, 2, 7, 8, 13)
+        _chacha20_qround(working, 3, 4, 9, 14)
+    out = [(working[i] + words[i]) & 0xFFFFFFFF for i in range(16)]
+    return struct.pack("<16I", *out)
+
+
+def _chacha20_xor(data: bytes, key: bytes, nonce: bytes, counter: int = 0) -> bytes:
+    """ChaCha20 XOR stream (H5 module 73172: 32-byte key, 8/12-byte nonce).
+
+    The JS implementation increments only ``state[12]`` per 64-byte block;
+    for the 12-byte IETF nonce used by edata this is the standard 32-bit
+    block counter starting at 0.
+    """
+    if len(key) != 32:
+        raise ValueError("edata key must be 32 bytes")
+    if len(nonce) not in (8, 12):
+        raise ValueError("edata nonce must be 8 or 12 bytes")
+    key_words = struct.unpack("<8I", key)
+    if len(nonce) == 12:
+        nw = struct.unpack("<3I", nonce)
+        base = [
+            0x61707865, 0x3320646E, 0x79622D32, 0x6B206574,
+            *key_words,
+            counter & 0xFFFFFFFF, nw[0], nw[1], nw[2],
+        ]
+    else:
+        nw = struct.unpack("<2I", nonce)
+        base = [
+            0x61707865, 0x3320646E, 0x79622D32, 0x6B206574,
+            *key_words,
+            counter & 0xFFFFFFFF, (counter >> 32) & 0xFFFFFFFF,
+            nw[0], nw[1],
+        ]
+
+    out = bytearray(len(data))
+    pos = 0
+    ctr = counter
+    while pos < len(data):
+        state = list(base)
+        state[12] = ctr & 0xFFFFFFFF
+        if len(nonce) == 8:
+            state[13] = (ctr >> 32) & 0xFFFFFFFF
+        keystream = _chacha20_block(state)
+        chunk = data[pos:pos + 64]
+        for i, value in enumerate(chunk):
+            out[pos + i] = value ^ keystream[i]
+        pos += len(chunk)
+        ctr += 1
+    return bytes(out)
+
+
+def encode_edata_48(
+    payload: dict[str, Any],
+    *,
+    key: bytes | None = None,
+    nonce: bytes | None = None,
+    state: EdataState | None = None,
+) -> str:
+    """Encrypt a 48.x bdturing JSON payload into the base64 ``edata`` string.
+
+    Uses explicit ``key``/``nonce`` when given, otherwise the supplied
+    ``state`` (or the module default state populated by ``decode_edata_48``).
+    If neither has a key/nonce yet, generates a fresh random pair and stores
+    it in the state, mirroring the H5 envelope's self-describing design.
+    """
+    st = state if state is not None else _DEFAULT_48_EDATA_STATE
+    eff_key = bytes(key) if key is not None else st.key
+    eff_nonce = bytes(nonce) if nonce is not None else st.nonce
+    if eff_key is None or len(eff_key) != EDATA_48_KEY_LEN:
+        eff_key = os.urandom(EDATA_48_KEY_LEN)
+        st.key = eff_key
+    if eff_nonce is None or len(eff_nonce) not in (8, EDATA_48_NONCE_LEN):
+        eff_nonce = os.urandom(EDATA_48_NONCE_LEN)
+        st.nonce = eff_nonce
+    if key is not None:
+        st.key = eff_key
+    if nonce is not None:
+        st.nonce = eff_nonce
+
+    plaintext = json.dumps(
+        payload, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
+    ciphertext = _chacha20_xor(plaintext, eff_key, eff_nonce, 0)
+    envelope = b"\x01" + eff_key + eff_nonce + ciphertext
+    return base64.b64encode(envelope).decode("ascii")
+
+
+def decode_edata_48(
+    edata: str,
+    *,
+    state: EdataState | None = None,
+) -> dict[str, Any]:
+    """Decrypt a 48.x bdturing base64 ``edata`` string into its JSON dict.
+
+    Parses ``0x01 || key(32) || nonce(12) || ciphertext``, updates the
+    state key/nonce (H5 func 53), decrypts with ChaCha20 and JSON-parses.
+    """
+    if not isinstance(edata, str) or not edata.strip():
+        raise ValueError("edata must be a non-empty base64 string")
+    try:
+        envelope = base64.b64decode(edata.strip(), validate=True)
+    except Exception as exc:
+        raise ValueError("edata is not valid base64") from exc
+    if len(envelope) < EDATA_48_PREFIX_LEN:
+        raise ValueError("edata envelope is too short")
+    if envelope[0] != EDATA_48_HEADER:
+        raise ValueError(
+            f"unsupported edata header byte 0x{envelope[0]:02x} (expected 0x01)"
+        )
+    key = envelope[1:1 + EDATA_48_KEY_LEN]
+    nonce = envelope[1 + EDATA_48_KEY_LEN:EDATA_48_PREFIX_LEN]
+    ciphertext = envelope[EDATA_48_PREFIX_LEN:]
+
+    st = state if state is not None else _DEFAULT_48_EDATA_STATE
+    st.key = key
+    st.nonce = nonce
+
+    plaintext = _chacha20_xor(ciphertext, key, nonce, 0)
+    try:
+        decoded = json.loads(plaintext.decode("utf-8"))
+    except Exception as exc:
+        raise ValueError("decrypted edata payload is not valid UTF-8 JSON") from exc
+    if not isinstance(decoded, dict):
+        raise ValueError("decrypted edata payload must be a JSON object")
+    return decoded
+
+
+def reset_edata_48_state() -> None:
+    """Clear the default encoder/decoder key/nonce state (H5 func 57)."""
+    _DEFAULT_48_EDATA_STATE.reset()
 
 
 def extract_verify_id(response_json: dict[str, Any]) -> str:
@@ -614,6 +852,8 @@ def parse_challenge_response(
     ``data.challenges[0]`` and optional base64 WebP ``question.objects``) and
     legacy (``data.id`` / ``data.question``) shapes.
     """
+    if challenge_response.get("edata") and edata_decoder is None:
+        edata_decoder = decode_edata_48
     decoded = decode_edata_response(challenge_response, edata_decoder=edata_decoder)
     verify_id = extract_verify_id(decoded) or extract_verify_id(challenge_response)
     data = decoded.get("data")
@@ -699,7 +939,7 @@ def fetch_challenge(transport: Any, *, challenge_code: int | None,
         except Exception:
             pass  # not confirmed required on this host; proceed unsigned
 
-    client = transport._get_client(None) if hasattr(transport, "_get_client") else None
+    client = _transport_http_client(transport)
     if client is not None:
         resp = client.request("GET", url, headers=headers)
         wire_json = resp.json()
@@ -708,8 +948,10 @@ def fetch_challenge(transport: Any, *, challenge_code: int | None,
         resp = httpx.get(url, headers=headers, timeout=30.0)
         wire_json = resp.json()
 
-    if use_48 and edata_decoder is not None and isinstance(wire_json, dict) and wire_json.get("edata"):
-        return decode_edata_response(wire_json, edata_decoder=edata_decoder)
+    if use_48 and isinstance(wire_json, dict) and wire_json.get("edata"):
+        return decode_edata_response(
+            wire_json, edata_decoder=edata_decoder or decode_edata_48,
+        )
     return wire_json
 
 
@@ -1078,7 +1320,10 @@ def verify(transport: Any, *, captcha_id: str, mode: str,
             events=events,
             extra_body=extra_body,
         )
-        wire_body = encode_edata_payload(inner, edata_encoder=edata_encoder, edata=edata)
+        eff_encoder = edata_encoder
+        if eff_encoder is None and edata is None:
+            eff_encoder = encode_edata_48
+        wire_body = encode_edata_payload(inner, edata_encoder=eff_encoder, edata=edata)
         body_bytes = json.dumps(wire_body, separators=(",", ":")).encode()
     else:
         eff_width = NATIVE_SLIDE_IMG_WIDTH if modified_img_width is None else modified_img_width
@@ -1107,7 +1352,7 @@ def verify(transport: Any, *, captcha_id: str, mode: str,
         except Exception:
             pass
 
-    client = transport._get_client(None) if hasattr(transport, "_get_client") else None
+    client = _transport_http_client(transport)
     if client is not None:
         resp = client.request("POST", url, headers=headers, content=body_bytes)
         wire_resp = resp.json()
@@ -1116,8 +1361,10 @@ def verify(transport: Any, *, captcha_id: str, mode: str,
         resp = httpx.post(url, headers=headers, content=body_bytes, timeout=30.0)
         wire_resp = resp.json()
 
-    if use_48 and edata_decoder is not None and isinstance(wire_resp, dict) and wire_resp.get("edata"):
-        return decode_edata_response(wire_resp, edata_decoder=edata_decoder)
+    if use_48 and isinstance(wire_resp, dict) and wire_resp.get("edata"):
+        return decode_edata_response(
+            wire_resp, edata_decoder=edata_decoder or decode_edata_48,
+        )
     return wire_resp
 
 
@@ -1176,7 +1423,10 @@ def parse_verify_response(
         return VerifyResult(passed=False)
 
     resp = (
-        decode_edata_response(verify_response, edata_decoder=edata_decoder)
+        decode_edata_response(
+            verify_response,
+            edata_decoder=edata_decoder or decode_edata_48,
+        )
         if verify_response.get("edata")
         else verify_response
     )
