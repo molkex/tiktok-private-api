@@ -1,7 +1,7 @@
 [project]
 name = "tiktok-private-api"
 version = "0.9.0"
-description = "Unofficial TikTok Private API SDK — 13 API modules, Android + iOS + Web, sync & async"
+description = "Unofficial TikTok Private API SDK — 14 API modules, Android + iOS + Web, sync & async"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -27,6 +27,7 @@ dependencies = [
 captcha = ["numpy>=1.26", "Pillow>=10.0"]
 captcha-fast = ["numpy>=1.26", "Pillow>=10.0", "opencv-python-headless>=4.9"]
 mcp = ["mcp>=1.0"]
+live = ["websockets>=12.0"]
 
 [project.scripts]
 tiktokflow = "tiktokflow.cli:main"

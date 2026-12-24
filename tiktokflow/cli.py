@@ -826,6 +826,178 @@ def fetch_hashtag(
         return out
 
 
+def _call_shop(
+    action: str,
+    *,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+    call_kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    if platform == "web":
+        raise InvalidRequest("TikTok Shop endpoints require platform='android' or 'ios'")
+    try:
+        with _open_client(
+            api_key=api_key,
+            signing_server=signing_server,
+            platform=platform,
+            proxy=proxy,
+            region=region,
+        ) as client:
+            shop = getattr(client, "shop", None)
+            if shop is None:
+                from .api.shop import ShopAPI
+
+                shop = ShopAPI(client.transport)
+            return getattr(shop, action)(**call_kwargs)
+    except ValueError as exc:
+        raise InvalidRequest(str(exc)) from exc
+
+
+def fetch_shop_search(
+    keyword: str,
+    *,
+    cursor: int = 0,
+    size: int = 20,
+    sort_type: int = 0,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    """Search TikTok Shop products via ``ShopAPI.search_products``."""
+    return _call_shop(
+        "search_products",
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+        call_kwargs={
+            "keyword": keyword,
+            "cursor": cursor,
+            "size": size,
+            "sort_type": sort_type,
+            "region": region or None,
+        },
+    )
+
+
+def fetch_shop_product(
+    product_id: str,
+    *,
+    source_type: int = 0,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    """Fetch TikTok Shop product detail (PDP) via ``ShopAPI.product_detail``."""
+    return _call_shop(
+        "product_detail",
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+        call_kwargs={
+            "product_id": product_id,
+            "source_type": source_type,
+            "region": region or None,
+        },
+    )
+
+
+def fetch_shop_reviews(
+    product_id: str,
+    *,
+    cursor: int = 0,
+    size: int = 20,
+    sort_type: int = 1,
+    filter_type: int = 0,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    """Fetch paginated TikTok Shop product reviews via ``ShopAPI.product_reviews``."""
+    return _call_shop(
+        "product_reviews",
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+        call_kwargs={
+            "product_id": product_id,
+            "cursor": cursor,
+            "size": size,
+            "sort_type": sort_type,
+            "filter_type": filter_type,
+            "region": region or None,
+        },
+    )
+
+
+def fetch_shop_seller(
+    seller_id: str,
+    *,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    """Fetch TikTok Shop seller/storefront info via ``ShopAPI.seller_info``."""
+    return _call_shop(
+        "seller_info",
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+        call_kwargs={
+            "seller_id": seller_id,
+            "region": region or None,
+        },
+    )
+
+
+def fetch_shop_seller_products(
+    seller_id: str,
+    *,
+    cursor: int = 0,
+    size: int = 20,
+    sort_field: int = 0,
+    api_key: str = "",
+    signing_server: str = "",
+    platform: str = "android",
+    proxy: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    """List paginated products for a TikTok Shop seller via ``ShopAPI.seller_products``."""
+    return _call_shop(
+        "seller_products",
+        api_key=api_key,
+        signing_server=signing_server,
+        platform=platform,
+        proxy=proxy,
+        region=region,
+        call_kwargs={
+            "seller_id": seller_id,
+            "cursor": cursor,
+            "size": size,
+            "sort_field": sort_field,
+            "region": region or None,
+        },
+    )
+
+
 def fetch_quota(
     *,
     api_key: str = "",
@@ -1527,6 +1699,52 @@ def _build_parser() -> argparse.ArgumentParser:
     p_hashtag.add_argument("--cursor", type=int, default=0, help="Pagination cursor")
     p_hashtag.add_argument("--count", type=int, default=10, help="Number of videos")
 
+    p_shop_search = sub.add_parser(
+        "shop-search",
+        parents=[common_sub],
+        help="Search TikTok Shop products (region-dependent: US/UK/SEA)",
+    )
+    p_shop_search.add_argument("keyword", help="Product search keyword")
+    p_shop_search.add_argument("--cursor", type=int, default=0, help="Pagination cursor (default: 0)")
+    p_shop_search.add_argument("--size", type=int, default=20, help="Products per page (1-100, default: 20)")
+    p_shop_search.add_argument("--sort-type", type=int, default=0, help="Sort type (default: 0)")
+
+    p_shop_product = sub.add_parser(
+        "shop-product",
+        parents=[common_sub],
+        help="Fetch TikTok Shop product detail (region-dependent: US/UK/SEA)",
+    )
+    p_shop_product.add_argument("product_id", help="TikTok Shop product ID")
+    p_shop_product.add_argument("--source-type", type=int, default=0, help="Request source type (default: 0)")
+
+    p_shop_reviews = sub.add_parser(
+        "shop-reviews",
+        parents=[common_sub],
+        help="Fetch TikTok Shop product reviews (region-dependent: US/UK/SEA)",
+    )
+    p_shop_reviews.add_argument("product_id", help="TikTok Shop product ID")
+    p_shop_reviews.add_argument("--cursor", type=int, default=0, help="Pagination cursor (default: 0)")
+    p_shop_reviews.add_argument("--size", type=int, default=20, help="Reviews per page (1-100, default: 20)")
+    p_shop_reviews.add_argument("--sort-type", type=int, default=1, help="Sort type (default: 1)")
+    p_shop_reviews.add_argument("--filter-type", type=int, default=0, help="Filter type (default: 0)")
+
+    p_shop_seller = sub.add_parser(
+        "shop-seller",
+        parents=[common_sub],
+        help="Fetch TikTok Shop seller/storefront info (region-dependent: US/UK/SEA)",
+    )
+    p_shop_seller.add_argument("seller_id", help="TikTok Shop seller ID")
+
+    p_shop_seller_products = sub.add_parser(
+        "shop-seller-products",
+        parents=[common_sub],
+        help="List products for a TikTok Shop seller (region-dependent: US/UK/SEA)",
+    )
+    p_shop_seller_products.add_argument("seller_id", help="TikTok Shop seller ID")
+    p_shop_seller_products.add_argument("--cursor", type=int, default=0, help="Pagination cursor (default: 0)")
+    p_shop_seller_products.add_argument("--size", type=int, default=20, help="Products per page (1-100, default: 20)")
+    p_shop_seller_products.add_argument("--sort-field", type=int, default=0, help="Sort field (default: 0)")
+
     sub.add_parser("quota", parents=[common_sub], help="Check API key plan and remaining quota")
 
     p_live_decode = sub.add_parser(
@@ -1756,6 +1974,62 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.hashtag,
                 count=args.count,
                 cursor=args.cursor,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "shop-search":
+            result = fetch_shop_search(
+                args.keyword,
+                cursor=args.cursor,
+                size=args.size,
+                sort_type=args.sort_type,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "shop-product":
+            result = fetch_shop_product(
+                args.product_id,
+                source_type=args.source_type,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "shop-reviews":
+            result = fetch_shop_reviews(
+                args.product_id,
+                cursor=args.cursor,
+                size=args.size,
+                sort_type=args.sort_type,
+                filter_type=args.filter_type,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "shop-seller":
+            result = fetch_shop_seller(
+                args.seller_id,
+                api_key=args.api_key,
+                signing_server=args.signing_server,
+                platform=args.platform,
+                proxy=args.proxy,
+                region=args.region,
+            )
+        elif args.command == "shop-seller-products":
+            result = fetch_shop_seller_products(
+                args.seller_id,
+                cursor=args.cursor,
+                size=args.size,
+                sort_field=args.sort_field,
                 api_key=args.api_key,
                 signing_server=args.signing_server,
                 platform=args.platform,
