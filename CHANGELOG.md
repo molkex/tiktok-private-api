@@ -4,6 +4,15 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-24
+
+### Added
+- **iOS `48.2.0` profile & `iOS 16.7.16` build ID (`20H392`):** added `IOS_BUILDS["48.2.0"]` (`build_number="482000"`, `bdturing_sdk_version="2.4.4"`) and `IOS_OS_BUILD_IDS["16.7.16"] = "20H392"` in `tiktokflow/profiles/ios.py`.
+- **iOS `/service/2/dsign/` bootstrap (`tiktokflow.ios.dsign`):** added `refresh_device_guard` / `refresh_device_guard_async` (also exposed on `IOSClient` / `AsyncIOSClient` and opt-in via `enroll(include_dsign=True)`) to mint `device_token` + `dtoken_sign` via `RemoteSigner` (`ttencrypt` + `sign`) while preserving existing `guard_priv_d` / `ts_sign` credentials.
+
+### Fixed
+- **iOS `.env` guard alias sync:** `IOSDevice.save_session_env()` now keeps `TIKTOK_IOS_GUARD_XTT_TOKEN` and `kTTAccountTokenGuard*` aliases synchronized alongside `TIKTOK_IOS_GUARD_TICKET` / `TIKTOK_IOS_GUARD_TS_SIGN` / `TIKTOK_IOS_GUARD_PRIV_D`.
+
 ## [0.8.7] - 2026-12-24
 
 ### Fixed
