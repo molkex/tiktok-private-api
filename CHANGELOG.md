@@ -4,6 +4,8 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-24
+
 ### Added
 - `ManagedReadUnavailableError` (`ServerError` subclass with `endpoint`, `retry_after`, `charged=False`) exported from `tiktokflow` and raised on HTTP `503` / `managed_read_unavailable` responses from managed-read endpoints (not billed).
 - Handle resolution (`@handle`/username via managed `user_profile`), `max_items`, and cursor-cycle protection on `RemoteSigner.iter_creator_posts` / `AsyncRemoteSigner.iter_creator_posts`.
@@ -20,9 +22,6 @@ All notable changes to `tiktok-private-api` are documented in this file.
 - Optional `align_exif: bool = False` and `strip_gps: bool = True` keyword arguments on `UploadAPI.upload_photo` and `AsyncUploadAPI.upload_photo`, calling `prepare_photo_bytes(...)` before upload (`align_exif=False` preserves uploaded bytes verbatim).
 - Pure-Python MP4/MOV ISO BMFF metadata helpers in `tiktokflow/core/media_meta.py` (zero required third-party dependencies, also re-exported from `tiktokflow.core`): `is_mp4`, `inspect_mp4_metadata`, and `strip_mp4_metadata`. Detects and losslessly scrubs `udta`, `meta`, GPS (`©xyz`/`loci`/ISO 6709), encoder, and XMP boxes in-place with zero-filled `free` boxes of the exact same byte length, preserving `moov`/`mdat` offsets (`stco`/`co64`) without re-encoding.
 - Optional `strip_metadata: bool = False` keyword argument on `UploadAPI.upload_video` and `AsyncUploadAPI.upload_video`, calling `strip_mp4_metadata(...)` before upload (`strip_metadata=False` preserves uploaded bytes verbatim).
-
-### Notes
-- Package version remains `0.8.5` in `pyproject.toml` and `tiktokflow/__init__.py` pending the next patch release tag.
 
 ## [0.8.5]
 
