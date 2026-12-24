@@ -82,13 +82,18 @@ pip install "tiktok-private-api[mcp]"
 TIKTOKFLOW_API_KEY="sk_live_..." tiktokflow-mcp
 ```
 
-Tools exposed by `tiktokflow-mcp`: `get_user`, `get_video`, `search_videos`, `get_feed`,
+Tools exposed by `tiktokflow-mcp` (23 tools): `get_user`, `get_video`, `search_videos`, `get_feed`,
 `get_user_posts`, `get_comments`, `get_transcript`, `get_trending`, `get_music`,
 `get_hashtag`, `get_quota`, `creator_posts`, `managed_profile`, `managed_comments`,
-`managed_video_detail`, `managed_transcript`.
+`managed_video_detail`, `managed_transcript`, `full_profile_with_posts`,
+`all_creator_posts`, `shop_search_products`, `shop_product_detail`,
+`shop_product_reviews`, `shop_seller_info`, `live_decode_frame`.
 The managed tools (`creator_posts`, `managed_profile`, `managed_comments`,
-`managed_video_detail`, `managed_transcript`) run on all plans incl. Free — see
-the managed reads section below for costs and return shapes.
+`managed_video_detail`, `managed_transcript`, `full_profile_with_posts`,
+`all_creator_posts`) run on all plans incl. Free — see the managed reads section
+below for costs and return shapes. `shop_*` tools are region-dependent and use
+offline-verified contract framing (provisional until live-captured).
+`live_decode_frame` runs completely offline (pure Python, no API key or network).
 
 ### Managed reads (creator posts, profiles, comments, video detail, transcript)
 
@@ -276,7 +281,9 @@ tt = TikTokAPI(api_key="sk_live_...", device=d)
 
 TikTok sometimes shows a slide captcha during login, SMS send, or registration.
 The SDK includes a **local slide-captcha solver** (`core/bdturing.py`, enabled by
-default) — install the optional extras to use it:
+default), including the live-verified TikTok 48.x ChaCha20 `edata` codec
+(`encode_edata_48` / `decode_edata_48`, `288px` coordinate scaling, `use_48=True`,
+verified live `code=200, msg_sub_code="success"`) — install the optional extras to use it:
 
 ```bash
 pip install "tiktok-private-api[captcha]"        # numpy + Pillow
@@ -382,14 +389,19 @@ feed = tt_ios.feed.for_you(count=10)
 tt_web = TikTokAPI(api_key="sk_live_...", platform="web")
 ```
 
-Android and iOS share 100% sync/async parity across all 13 API modules.
+Android and iOS share 100% sync/async parity across all 13 API modules, plus
+`client.shop` (`ShopAPI` / `AsyncShopAPI`).
 iOS includes the `48.2.0` (`build_number="482000"`) app profile and
 `iOS 16.7.16` (`20H392`) OS build ID alongside `48.0.0`, `47.9.0`, and `47.1.0`.
 Call `client.refresh_device_guard()` (or pass `enroll(include_dsign=True)`) on
 `IOSClient` / `AsyncIOSClient` to bootstrap or refresh `device_token` /
 `dtoken_sign` via `/service/2/dsign/` while preserving existing `guard_priv_d` /
 `ts_sign` credentials (`save_session_env()` also syncs
-`TIKTOK_IOS_GUARD_XTT_TOKEN` and `kTTAccountTokenGuard*` aliases).
+`TIKTOK_IOS_GUARD_XTT_TOKEN` and `kTTAccountTokenGuard*` aliases). EU/EEA
+regions (`DE`, `PL`, `FR`, `GB`, etc.) and EU IDCs route to
+`https://log16-normal-no1a.tiktokv.eu/service/2/dsign/` with automatic one-shot
+alternate-host retry on `HTTP 403` (verified live on `DE` and `PL`: `HTTP 200`,
+`device_token` + `dtoken_sign` issued).
 
 On Android, `RemoteSigner.sign` / `AsyncRemoteSigner.sign` (and
 `MobileTransport` / `AsyncMobileTransport`) forward optional `aid` and
@@ -405,6 +417,13 @@ a pure-Python `PushFrame` / `WebcastResponse` protobuf decoder (raw and gzip).
 Install `pip install websockets` only when connecting live without a custom
 `ws_connect` callable; offline decoding (`decode_frame_events`,
 `tiktokflow live-decode`) uses only the Python standard library.
+
+For TikTok Shop read endpoints, `ShopAPI` / `AsyncShopAPI`
+(`tiktokflow.api.shop`, wired as `client.shop` on Android and iOS sync/async
+clients) expose `product_detail`, `product_reviews`, `seller_products`,
+`seller_info`, and `search_products`. Endpoint paths target Shop-enabled regions
+(`US`, `GB`/`UK`, `ID`, `MY`, `PH`, `SG`, `TH`, `VN`) and currently use
+offline-verified contract framing (provisional until live-captured).
 
 On `WebClient` / `AsyncWebClient`, pass `raise_on_block=True` (or set the
 `raise_on_block` property) to raise `WebUnavailableError` (a `ServerError`
@@ -565,6 +584,7 @@ Thirteen domain modules on both Android and iOS (sync and async), exposed as
 - `upload` — video upload, photo-carousel upload, creator info
 - `notice` — notifications multi, inbox, count, delete, shield
 - `passport` — email / SMS / username+password / QR / OAuth login, registration, password reset, SMS code, TOTP, token refresh
+- `shop` — TikTok Shop read helpers (`product_detail`, `product_reviews`, `seller_products`, `seller_info`, `search_products`; offline-verified contract framing, provisional for Shop-enabled regions)
 
 ## <a id="donate"></a>Donations
 
