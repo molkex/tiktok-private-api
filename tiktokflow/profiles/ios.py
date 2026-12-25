@@ -42,11 +42,11 @@ IOS_BUILDS: dict[str, IOSBuild] = {
         app_version="48.2.0",
         build_number="482000",
         os_api="18",
-        oec_cs_sdk_version="v10.03.00_V65",
+        oec_cs_sdk_version="v10.03.04_V67",
         oec_vc_sdk_version="3.2.7.i18n",
         bdturing_sdk_version="2.4.4",
         passport_sdk_version="5.12.1",
-        pba_encode="4020",
+        pba_encode="0020",
         impersonate="safari18_0_ios",
         cronet_version="0a4e76a8_2026-11-10",
         ttnet_version="4.2.243.30-tiktok",
@@ -58,11 +58,11 @@ IOS_BUILDS: dict[str, IOSBuild] = {
         app_version="48.0.0",
         build_number="480032",
         os_api="18",
-        oec_cs_sdk_version="v10.03.00_V65",
+        oec_cs_sdk_version="v10.03.04_V67",
         oec_vc_sdk_version="3.2.7.i18n",
         bdturing_sdk_version="2.4.4",
         passport_sdk_version="5.12.1",
-        pba_encode="4020",
+        pba_encode="0020",
         impersonate="safari18_0_ios",
         cronet_version="0a4e76a8_2026-11-10",
         ttnet_version="4.2.243.30-tiktok",
@@ -124,7 +124,7 @@ IPHONE_MODELS: dict[str, tuple[str, int]] = {
     "iPhone9,1": ("750x1334", 326),    # iPhone 7
     "iPhone9,3": ("750x1334", 326),    # iPhone 7
     "iPhone9,2": ("1080x1920", 401),   # iPhone 7 Plus
-    "iPhone9,4": ("1080x1920", 401),   # iPhone 7 Plus
+    "iPhone9,4": ("1242*2208", 401),   # iPhone 7 Plus (live TikTok reported)
     "iPhone10,1": ("750x1334", 326),   # iPhone 8
     "iPhone10,4": ("750x1334", 326),   # iPhone 8
     "iPhone10,2": ("1080x1920", 401),  # iPhone 8 Plus
@@ -351,6 +351,19 @@ def resolve_iphone_hardware(device_type: str) -> tuple[str, int]:
     return IPHONE_MODELS.get(device_type, ("1179x2556", 460))
 
 
+def resolve_ios_os_api(os_version: str, default: str = "18") -> str:
+    """Resolve TikTok's reported ``os_api`` for an iOS version string.
+
+    Live iOS 48.0.0 capture on iOS 15.8.8 reports ``os_api=18`` rather than
+    ``15``. Other numeric majors keep their major version until verified.
+    """
+    fallback = (default or "18").strip() or "18"
+    major = os_version.split(".", 1)[0].strip() if os_version else ""
+    if not major.isdigit() or major == "15":
+        return fallback
+    return major
+
+
 def _parse_wh(resolution: str) -> tuple[int, int]:
     sep = "*" if "*" in resolution else "x"
     if sep in resolution:
@@ -410,9 +423,9 @@ def build_ios_telemetry(
         perf_score=spec["perf_score"],
     )
 
+    build_prof = get_ios_build(app_version)
     build_id = IOS_OS_BUILD_IDS.get(os_version, "22A3354")
-    os_major = os_version.split(".", 1)[0].strip() if os_version else ""
-    os_api = os_major if os_major.isdigit() else "18"
+    os_api = resolve_ios_os_api(os_version, build_prof.os_api or "18")
     sys_prof = SystemProfile(
         os_name="iOS",
         os_version=os_version,
@@ -437,7 +450,6 @@ def build_ios_telemetry(
         carrier_region_v2=mcc_mnc[:3] if len(mcc_mnc) >= 3 else "",
     )
 
-    build_prof = get_ios_build(app_version)
     mssdk = MSSDKState(
         default_version="v04.04.00-alpha.6-ov-iOS",
         version=build_prof.mssdk_version or "v05.03.03-alpha.1-ov-iOS",

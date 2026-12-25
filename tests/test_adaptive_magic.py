@@ -249,9 +249,9 @@ class TestAdaptiveMagic(unittest.TestCase):
             "cookies": {"sessionid": "abc", "store-country-code": "ua", "store-idc": "alisg"},
         }
         c7p = TikTokAPI("sk_test", platform="ios", session=iphone7p_session, strict_audit=True)
-        self.assertEqual(c7p.device.resolution, "1080x1920")
+        self.assertEqual(c7p.device.resolution, "1242*2208")
         self.assertEqual(c7p.device.dpi, 401)
-        self.assertEqual(c7p.device.common_params()["screen_width"], "1080")
+        self.assertEqual(c7p.device.common_params()["screen_width"], "1242")
 
     def test_auto_device_pulls_connected_usb_hardware_and_respects_session_priority(self):
         usb_iphone8 = HardwareInfo(

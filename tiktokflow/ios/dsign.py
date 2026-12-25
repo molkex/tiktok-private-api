@@ -29,7 +29,7 @@ import httpx
 from ..core.constants import TIKTOK_AID, TIKTOK_APP_NAME
 from ..core.region import resolve_domain_selection, resolve_region
 from ..errors import InvalidRequest
-from ..profiles.ios import get_ios_build
+from ..profiles.ios import get_ios_build, resolve_ios_os_api
 from .device import IOSDevice
 from .register import (
     IOS_OS_API,
@@ -250,8 +250,7 @@ def _build_ios_dsign_query(device: IOSDevice) -> dict[str, str]:
     build = get_ios_build(getattr(device, "app_version", None))
     lang = str(device.language or prof.language).lower()
     os_ver = str(device.os_version or "18.0")
-    os_major = os_ver.split(".", 1)[0].strip()
-    os_api = str(getattr(device, "os_api", "") or (os_major if os_major.isdigit() else build.os_api or IOS_OS_API))
+    os_api = str(getattr(device, "os_api", "") or resolve_ios_os_api(os_ver, build.os_api or IOS_OS_API))
     res_str = _ios_resolution(device) or "1179*2556"
     idfv, cdid, idfa = _ensure_ios_identifiers(device)
     tz_offset = _ios_tz_offset(device, prof.tz_offset)
@@ -410,8 +409,8 @@ def parse_dsign_response(resp: Any) -> tuple[bool, dict[str, str]]:
 
     TikTok answers HTTP 200 for both success and rejection (e.g.
     ``{"message":"error"}``). Returns ``(ok, parsed)`` where ``ok`` is ``True``
-    only when HTTP status is 2xx and both ``device_token`` and ``dtoken_sign``
-    are present and non-empty.
+    only when HTTP status is 2xx and both ``device_token`` (or persisted
+    ``dtoken`` alias) and ``dtoken_sign`` are present and non-empty.
     """
     status = int(getattr(resp, "status_code", 0) or 0)
     if not (200 <= status < 300):
@@ -431,7 +430,7 @@ def parse_dsign_response(resp: Any) -> tuple[bool, dict[str, str]]:
         return False, {}
 
     parsed: dict[str, str] = {}
-    device_token = str(obj.get("device_token") or "").strip()
+    device_token = str(obj.get("device_token") or obj.get("dtoken") or "").strip()
     dtoken_sign = str(obj.get("dtoken_sign") or "").strip()
     if device_token:
         parsed["device_token"] = device_token

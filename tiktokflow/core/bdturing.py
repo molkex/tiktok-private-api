@@ -413,6 +413,20 @@ def _default_challenge_code_for_mode(mode: str = "", subtype: str = "") -> int:
     return MODE_CHALLENGE_CODES.get(key, DEFAULT_48_CHALLENGE_CODE)
 
 
+def _resolve_use_48(device: Any, use_48: bool | None) -> bool:
+    """Resolve explicit or auto (``use_48=None``) 48.x bdturing mode.
+
+    When ``use_48`` is ``None``, automatically enables 48.x mode for devices
+    with ``app_version`` major >= 48. Explicit ``True`` / ``False`` values are
+    always honored for backwards compatibility.
+    """
+    if use_48 is not None:
+        return bool(use_48)
+    raw_ver = str(getattr(device, "app_version", "") or "").strip()
+    major = raw_ver.split(".", 1)[0].strip() if raw_ver else ""
+    return major.isdigit() and int(major) >= 48
+
+
 def _captcha_query_params(device: Any, *, challenge_code: int | None,
                            detail: str, subtype: str = "",
                            mode: str = "", verify_id: str = "",
@@ -441,6 +455,23 @@ def _captcha_query_params(device: Any, *, challenge_code: int | None,
             if challenge_code is None
             else challenge_code
         )
+        hw = getattr(device, "hardware_info", None)
+        screen_width = (
+            getattr(device, "screen_width", 0)
+            or getattr(hw, "logical_width", 0)
+            or 414
+        )
+        screen_height = (
+            getattr(device, "screen_height", 0)
+            or getattr(hw, "logical_height", 0)
+            or 736
+        )
+        store_reg = (
+            getattr(device, "store_region", "")
+            or getattr(device, "store_country_code", "")
+            or region
+        )
+        locale_val = getattr(device, "ua_locale", "") or getattr(device, "locale", lang) or lang
         params: dict[str, str] = {
             "aid": str(getattr(device, "aid", "1233") or "1233"),
             "app_name": getattr(device, "app_name", "musical_ly") or "musical_ly",
@@ -466,7 +497,7 @@ def _captcha_query_params(device: Any, *, challenge_code: int | None,
             "iid": getattr(device, "install_id", ""),
             "imagex_domain": "",
             "lang": lang,
-            "locale": getattr(device, "locale", lang) or lang,
+            "locale": locale_val,
             "mobile_container": "spark",
             "mode": eff_mode,
             "orientation": "2",
@@ -476,10 +507,10 @@ def _captcha_query_params(device: Any, *, challenge_code: int | None,
             "platform": "app",
             "region": region,
             "resolution": getattr(device, "resolution_qs", getattr(device, "resolution", "")),
-            "screen_height": str(getattr(device, "screen_height", "736") or "736"),
-            "screen_width": str(getattr(device, "screen_width", "414") or "414"),
+            "screen_height": str(screen_height),
+            "screen_width": str(screen_width),
             "sdk_version": sdk_ver,
-            "store_region": getattr(device, "store_region", "") or region,
+            "store_region": str(store_reg).lower(),
             "subtype": subtype,
             "tmp": str(int(time.time() * 1000)),
             "triggered_region": region,
@@ -955,16 +986,19 @@ def parse_challenge_response(
 def fetch_challenge(transport: Any, *, challenge_code: int | None,
                      detail: str, subtype: str = "",
                      mode: str = "",
-                     use_48: bool = False,
+                     use_48: bool | None = False,
                      edata_decoder: EdataDecoder | None = None) -> dict:
     """GET captcha/get. `detail` is the risk blob from the triggering
     response (decision_conf, or the /passport/ error's verify blob).
 
-    In legacy mode (`use_48=False`), best-effort asks the transport for
-    signing headers via `_sign_and_guard`. In 48.x mode (`use_48=True`),
-    no Argus/Gorgon signing is sent on the BDT host, and if `edata_decoder`
-    is supplied, the `edata` response envelope is decrypted automatically."""
+    In legacy mode (`use_48=False`, default for backwards compatibility),
+    best-effort asks the transport for signing headers via `_sign_and_guard`.
+    Pass `use_48=None` to auto-select 48.x when `device.app_version >= 48`.
+    In 48.x mode (`use_48=True` or auto on >=48), no Argus/Gorgon signing is
+    sent on the BDT host, and the `edata` response envelope is decrypted
+    automatically."""
     device = transport.device
+    eff_use_48 = _resolve_use_48(device, use_48)
     region = (getattr(device, "region", "") or "US").lower()
     host = _verify_host(region)
     params = _captcha_query_params(
@@ -972,16 +1006,16 @@ def fetch_challenge(transport: Any, *, challenge_code: int | None,
         challenge_code=challenge_code,
         detail=detail,
         subtype=subtype,
-        mode=mode or ("unset" if use_48 else ""),
-        use_48=use_48,
+        mode=mode or ("unset" if eff_use_48 else ""),
+        use_48=eff_use_48,
     )
-    headers = _captcha_headers(device, host, use_48=use_48, method="GET")
+    headers = _captcha_headers(device, host, use_48=eff_use_48, method="GET")
 
     from urllib.parse import urlencode
     qs = urlencode(params)
     url = f"https://{host}/captcha/get?{qs}"
 
-    if not use_48:
+    if not eff_use_48:
         try:
             sign_hdrs, _ts = transport._sign_and_guard(
                 query_string=qs, body=None, path="/captcha/get", method="GET",
@@ -1000,7 +1034,7 @@ def fetch_challenge(transport: Any, *, challenge_code: int | None,
         resp = httpx.get(url, headers=headers, timeout=30.0)
         wire_json = resp.json()
 
-    if use_48 and isinstance(wire_json, dict) and wire_json.get("edata"):
+    if eff_use_48 and isinstance(wire_json, dict) and wire_json.get("edata"):
         return decode_edata_response(
             wire_json, edata_decoder=edata_decoder or decode_edata_48,
         )
@@ -1513,7 +1547,7 @@ def verify(transport: Any, *, captcha_id: str, mode: str,
            challenge_code: int | None = None,
            detail: str = "", subtype: str = "",
            modified_img_width: int | None = None,
-           use_48: bool = False,
+           use_48: bool | None = False,
            verify_id: str = "",
            drag_width: int | None = None,
            bg_width: int | None = None,
@@ -1529,17 +1563,19 @@ def verify(transport: Any, *, captcha_id: str, mode: str,
 
     Legacy mode (`use_48=False`, default) sends the 2024 plaintext JSON
     payload (`modified_img_width=552`) and best-effort attaches transport
-    signing headers.
+    signing headers. Pass `use_48=None` to auto-select 48.x when
+    `device.app_version >= 48`.
 
-    48.x mode (`use_48=True`) builds the live-captured iOS 48.0.0 inner
-    payload (`modified_img_width=288`, `drag_width=288`, `version=2`,
-    `verify_id`, `verify_requests`, `events`), wraps it in
+    48.x mode (`use_48=True` or auto on >=48) builds the live-captured iOS
+    48.0.0 inner payload (`modified_img_width=288`, `drag_width=288`,
+    `version=2`, `verify_id`, `verify_requests`, `events`), wraps it in
     ``{"edata": "<base64>"}`` via `edata_encoder` (or pre-encrypted
     `edata`), posts with `Content-Type: application/json; encoding=utf-8`
     and NO Argus/Gorgon signing, and optionally decrypts the response
     via `edata_decoder`.
     """
     device = transport.device
+    eff_use_48 = _resolve_use_48(device, use_48)
     region = (getattr(device, "region", "") or "US").lower()
     host = _verify_host(region)
     params = _captcha_query_params(
@@ -1547,13 +1583,13 @@ def verify(transport: Any, *, captcha_id: str, mode: str,
         challenge_code=challenge_code,
         detail=detail,
         subtype=subtype or mode,
-        mode=mode if use_48 else "",
-        verify_id=verify_id if use_48 else "",
-        use_48=use_48,
+        mode=mode if eff_use_48 else "",
+        verify_id=verify_id if eff_use_48 else "",
+        use_48=eff_use_48,
     )
-    headers = _captcha_headers(device, host, use_48=use_48, method="POST")
+    headers = _captcha_headers(device, host, use_48=eff_use_48, method="POST")
 
-    if use_48:
+    if eff_use_48:
         eff_width = H5_SLIDE_CSS_WIDTH if modified_img_width is None else modified_img_width
         inner = build_verify_payload_48(
             captcha_id=captcha_id,
@@ -1592,7 +1628,7 @@ def verify(transport: Any, *, captcha_id: str, mode: str,
     qs = urlencode(params)
     url = f"https://{host}/captcha/verify?{qs}"
 
-    if not use_48:
+    if not eff_use_48:
         try:
             sign_hdrs, _ts = transport._sign_and_guard(
                 query_string=qs, body=body_bytes, path="/captcha/verify",
@@ -1611,7 +1647,7 @@ def verify(transport: Any, *, captcha_id: str, mode: str,
         resp = httpx.post(url, headers=headers, content=body_bytes, timeout=30.0)
         wire_resp = resp.json()
 
-    if use_48 and isinstance(wire_resp, dict) and wire_resp.get("edata"):
+    if eff_use_48 and isinstance(wire_resp, dict) and wire_resp.get("edata"):
         return decode_edata_response(
             wire_resp, edata_decoder=edata_decoder or decode_edata_48,
         )
@@ -1746,7 +1782,7 @@ def is_verify_success(
 def solve_and_replay(transport: Any, original_request: Callable[..., dict],
                       response_json: dict, url: str = "", *,
                       image_fetcher: Callable[[str], bytes] | None = None,
-                      use_48: bool = False,
+                      use_48: bool | None = False,
                       edata_encoder: EdataEncoder | None = None,
                       edata_decoder: EdataDecoder | None = None,
                       drag_width: int = H5_SLIDE_CSS_WIDTH) -> dict:
@@ -1776,12 +1812,13 @@ def solve_and_replay(transport: Any, original_request: Callable[..., dict],
             "image captcha and is not implemented here."
         )
 
+    eff_use_48 = _resolve_use_48(transport.device, use_48)
     detail = descriptor.decision_conf or descriptor.secondary_decision_conf
     challenge = fetch_challenge(
         transport,
         challenge_code=descriptor.challenge_code,
         detail=detail,
-        use_48=use_48,
+        use_48=eff_use_48,
         edata_decoder=edata_decoder,
     )
     parsed = parse_challenge_response(challenge, edata_decoder=edata_decoder)
@@ -1813,13 +1850,13 @@ def solve_and_replay(transport: Any, original_request: Callable[..., dict],
             modified_img_width=drag_width,
             challenge_code=descriptor.challenge_code,
             detail=detail,
-            use_48=use_48,
-            verify_id=parsed["verify_id"] if use_48 else "",
-            drag_width=drag_width if use_48 else None,
+            use_48=eff_use_48,
+            verify_id=parsed["verify_id"] if eff_use_48 else "",
+            drag_width=drag_width if eff_use_48 else None,
             edata_encoder=edata_encoder,
             edata_decoder=edata_decoder,
         )
-    elif use_48:
+    elif eff_use_48:
         bg_bytes = parsed["bg_bytes"] or image_fetcher(question["url1"])
         piece_bytes = parsed["piece_bytes"] or image_fetcher(question["url2"])
         offset = solve_slide(bg_bytes, piece_bytes)

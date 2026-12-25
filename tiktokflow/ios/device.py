@@ -47,6 +47,7 @@ from ..profiles.ios import (
     OS_VERSIONS,
     build_ios_telemetry,
     get_ios_build,
+    resolve_ios_os_api,
     resolve_iphone_hardware,
 )
 
@@ -85,6 +86,10 @@ class IOSDevice:
     dpi: int = 460
     language: str = ""
     region: str = ""
+    sys_region: str = ""
+    op_region: str = ""
+    residence: str = ""
+    current_region: str = ""
     locale: str = ""
     timezone_name: str = ""
     timezone_offset: str = ""
@@ -105,6 +110,7 @@ class IOSDevice:
     cmpl_token: str = ""
     sid_guard: str = ""
     store_country_code: str = ""
+    store_country_sign: str = ""
     store_idc: str = ""
     dtoken_sign: str = ""
     ts_sign: str = ""
@@ -177,8 +183,7 @@ class IOSDevice:
         if not self.os_version:
             self.os_version = random.choice(OS_VERSIONS)
         if not self.os_api:
-            major = self.os_version.split(".", 1)[0].strip() if self.os_version else ""
-            self.os_api = major if major.isdigit() else (build.os_api or "18")
+            self.os_api = resolve_ios_os_api(self.os_version, build.os_api or "18")
         if not self.resolution:
             res, dpi = resolve_iphone_hardware(self.device_type)
             self.resolution = res
@@ -255,9 +260,8 @@ class IOSDevice:
         if os_version:
             self.os_version = os_version
             if not os_api and not getattr(self, "_os_api_explicit", False):
-                major = os_version.split(".", 1)[0].strip()
-                if major.isdigit():
-                    self.os_api = major
+                build = get_ios_build(self.app_version)
+                self.os_api = resolve_ios_os_api(os_version, build.os_api or "18")
         if os_api:
             self.os_api = os_api
             self._os_api_explicit = True
@@ -273,13 +277,33 @@ class IOSDevice:
         self.system_info = sys_p
 
     @property
+    def ua_locale(self) -> str:
+        loc_region = self.sys_region or self.region
+        if self.language and loc_region:
+            return f"{self.language}_{loc_region}"
+        return self.language or self.locale or loc_region
+
+    @property
+    def store_region(self) -> str:
+        return (self.store_country_code or self.region or "").lower()
+
+    @property
+    def screen_width(self) -> int:
+        hw = self.hardware_info
+        return int(hw.logical_width) if hw and hw.logical_width else 0
+
+    @property
+    def screen_height(self) -> int:
+        hw = self.hardware_info
+        return int(hw.logical_height) if hw and hw.logical_height else 0
+
+    @property
     def user_agent(self) -> str:
         if self.custom_user_agent:
             return self.custom_user_agent
-        locale_tag = f"{self.language}_{self.region}"
         return (
             f"TikTok {self.app_version} rv:{self.build_number} "
-            f"(iPhone; iOS {self.os_version}; {locale_tag}) Cronet"
+            f"(iPhone; iOS {self.os_version}; {self.ua_locale}) Cronet"
         )
 
     def cookie_string(self) -> str:
@@ -313,6 +337,8 @@ class IOSDevice:
         if self.store_country_code:
             parts.append(f"store-country-code={self.store_country_code.lower()}")
             parts.append(f"store-country-code-src={region_src}")
+        if self.store_country_sign:
+            parts.append(f"store-country-sign={self.store_country_sign}")
         if idc:
             parts.append(f"store-idc={idc}")
             parts.append(f"tt-target-idc={idc}")
@@ -352,6 +378,9 @@ class IOSDevice:
             idc = cookies.get("store-idc") or cookies.get("tt-target-idc")
             if idc:
                 self.store_idc = idc.lower()
+            cc_sign = cookies.get("store-country-sign")
+            if cc_sign:
+                self.store_country_sign = cc_sign
             cc = cookies.get("store-country-code")
             if cc:
                 cc_up = cc.upper()
@@ -408,10 +437,10 @@ class IOSDevice:
             "ac": "WIFI",
             "is_pad": "0",
             "app_type": "normal",
-            "residence": self.region,
-            "sys_region": self.region,
-            "op_region": self.region,
-            "current_region": self.region,
+            "residence": self.residence or self.region,
+            "sys_region": self.sys_region or self.region,
+            "op_region": self.op_region or self.region,
+            "current_region": self.current_region or self.region,
             "region": self.region,
             "account_region": self.store_country_code.lower(),
             "carrier_region": self.carrier_region,
@@ -489,6 +518,15 @@ class IOSDevice:
     @classmethod
     def from_dict(cls, data: dict) -> "IOSDevice":
         kwargs = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        extra = data.get("extra_info")
+        if isinstance(extra, dict):
+            for field_name in ("sys_region", "op_region", "residence", "current_region", "store_country_sign"):
+                if not kwargs.get(field_name) and extra.get(field_name):
+                    kwargs[field_name] = str(extra[field_name]).strip()
+        if not kwargs.get("store_country_sign"):
+            raw_ck = data.get("cookies")
+            if isinstance(raw_ck, dict) and raw_ck.get("store-country-sign"):
+                kwargs["store_country_sign"] = str(raw_ck["store-country-sign"]).strip()
         guard_fields = extract_guard_fields(data)
         for field_name, value in guard_fields.items():
             if value and (field_name not in kwargs or not kwargs[field_name] or isinstance(kwargs[field_name], (bytes, bytearray))):
@@ -664,6 +702,7 @@ class IOSDevice:
                 "install_id": "install_id",
                 "ttreq": "ttreq",
                 "store-country-code": "store_country_code",
+                "store-country-sign": "store_country_sign",
                 "store-idc": "store_idc",
             }
             if key == "tt-target-idc" and value and not self.store_idc:
