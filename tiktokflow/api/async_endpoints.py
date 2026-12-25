@@ -34,7 +34,7 @@ from ..transport.base import _parse_aweme_envelope
 from .upload import (
     CAMERA_PHOTO_CONTENT_SOURCE,  # noqa: F401 — public re-export
     CAMERA_PHOTO_NOW_MEDIA_TYPE,  # noqa: F401 — public re-export
-    CREATE_AWEME,
+    CREATE_AWEME,  # noqa: F401 — public re-export
     CREATE_PHOTO,  # noqa: F401 — public re-export
     CREATION_SOURCES,  # noqa: F401 — public re-export
     DEFAULT_PHOTO_CONTENT_SOURCE,  # noqa: F401 — public re-export
@@ -75,6 +75,7 @@ from .upload import (
     _photo_create_endpoint,
     _prepare_still_image_bytes,
     _validate_creation_source,
+    _video_create_endpoint,
     apply_creation_source_overrides,  # noqa: F401 — public re-export
     build_camera_creation_overrides,  # noqa: F401 — public re-export
     build_tracking_events,  # noqa: F401 — public re-export
@@ -914,6 +915,7 @@ class AsyncUploadAPI:
         validate: bool = False,
         creation_source_overrides: dict[str, Any] | None = None,
         strip_metadata: bool = False,
+        create_endpoint: str | None = None,
     ) -> dict[str, Any]:
         """Full async flow: authkey -> VOD ApplyUploadInner -> POST bytes -> CommitUploadInner -> create/aweme.
 
@@ -922,7 +924,10 @@ class AsyncUploadAPI:
         (replacing them in-place with zero-filled ``free`` boxes so
         ``stco``/``co64`` offsets and ``mdat`` stay untouched; non-MP4 or
         malformed streams pass through unchanged). ``False`` (default) uploads
-        file bytes unchanged."""
+        file bytes unchanged.
+
+        Pass ``create_endpoint`` to explicitly override the publish endpoint
+        (defaults to ``/aweme/v1/create/aweme/`` on both iOS and Android)."""
         if not await asyncio.to_thread(os.path.isfile, path):
             raise InvalidRequest(f"no such file: {path}")
         if validate:
@@ -956,7 +961,8 @@ class AsyncUploadAPI:
             cover_ts_ms=cover_ts_ms,
         )
         data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
-        return await self._t.post(CREATE_AWEME, data=data_params, full_sign=True)
+        endpoint = _video_create_endpoint(create_endpoint)
+        return await self._t.post(endpoint, data=data_params, write=True, full_sign=True)
 
     async def upload_photo(
         self,
@@ -1070,7 +1076,7 @@ class AsyncUploadAPI:
             creation_source_overrides=creation_source_overrides,
         )
         endpoint = _photo_create_endpoint(self._t.device, create_endpoint)
-        return await self._t.post(endpoint, data=data_params, full_sign=True)
+        return await self._t.post(endpoint, data=data_params, write=True, full_sign=True)
 
     async def _authkey(self) -> dict[str, Any]:
         return await self._t.get(UPLOAD_AUTHKEY, params={}, bare=True)

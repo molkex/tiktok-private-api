@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -22,6 +22,7 @@ from tiktokflow.api.async_endpoints import (
 from tiktokflow.api.upload import CREATE_AWEME, UPLOAD_AUTHKEY, UploadAPI
 from tiktokflow.core.media import validate_video_file
 from tiktokflow.errors import InvalidRequest
+from tiktokflow.ios.device import IOSDevice
 from tiktokflow.transport.async_base import AsyncMobileTransport
 
 
@@ -171,6 +172,46 @@ class TestMediaValidation(unittest.TestCase):
                 api.upload_video(str(dummy), title="hi", validate=True)
             self.assertEqual(t.calls, 1)
 
+    def test_sync_upload_video_create_endpoint_override_and_default(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            vid = Path(td) / "clip.mp4"
+            vid.write_bytes(b"vid-bytes")
+
+            for dev in (Device(region="US"), IOSDevice(region="DE")):
+                with self.subTest(device=type(dev).__name__):
+                    class _FakeSyncTransport:
+                        device = dev
+                        base_url = "https://api16-normal-c-useast2a.tiktokv.com"
+
+                        def __init__(self):
+                            self.calls: list[tuple[str, str, dict]] = []
+
+                        def get(self, path, **kw):
+                            self.calls.append(("GET", path, kw))
+                            return {"video_config": {"authorization2": {"space_name": "sp"}}}
+
+                        def post(self, path, **kw):
+                            self.calls.append(("POST", path, kw))
+                            return {"status_code": 0}
+
+                    t = _FakeSyncTransport()
+                    api = UploadAPI(t)
+                    with patch.object(api, "_vod_upload_file", return_value=("v1", {"Width": 720, "Height": 1280})):
+                        api.upload_video(str(vid), title="hi")
+                        post_ep, post_kw = [(c[1], c[2]) for c in t.calls if c[0] == "POST"][-1]
+                        self.assertEqual(post_ep, CREATE_AWEME)
+                        self.assertTrue(post_kw["write"])
+                        self.assertTrue(post_kw["full_sign"])
+
+                        api.upload_video(str(vid), title="hi", create_endpoint="/custom/video/create/")
+                        post_ep, post_kw = [(c[1], c[2]) for c in t.calls if c[0] == "POST"][-1]
+                        self.assertEqual(post_ep, "/custom/video/create/")
+                        self.assertTrue(post_kw["write"])
+
+                        api.upload_video(str(vid), title="hi", create_endpoint="   ")
+                        post_ep = [(c[1], c[2]) for c in t.calls if c[0] == "POST"][-1][0]
+                        self.assertEqual(post_ep, CREATE_AWEME)
+
 
 class TestAsyncUploadAndParity(unittest.IsolatedAsyncioTestCase):
     async def test_async_upload_video_vod_flow_and_validate(self) -> None:
@@ -252,7 +293,7 @@ class TestAsyncUploadAndParity(unittest.IsolatedAsyncioTestCase):
             post_calls = [c for c in t.calls if c[0] == "POST" and c[1] == CREATE_AWEME]
             self.assertEqual(len(post_calls), 1)
             post_kw = post_calls[0][2]
-            self.assertNotIn("write", post_kw)
+            self.assertTrue(post_kw["write"])
             self.assertTrue(post_kw["full_sign"])
             self.assertEqual(post_kw["data"]["video_id"], "vid-999")
             self.assertEqual(post_kw["data"]["video_width"], 1080)
@@ -323,7 +364,10 @@ class TestAsyncUploadAndParity(unittest.IsolatedAsyncioTestCase):
                 0, result={"photo_upload_config": {"authorization2": {"space_name": "img-sp"}}}
             )
 
+            post_calls: list[tuple[str, dict]] = []
+
             async def _post(path, kw):
+                post_calls.append((path, kw))
                 return {"status_code": 0, "path": path, "data": kw["data"]}
 
             t.post_handler = _post
@@ -338,12 +382,67 @@ class TestAsyncUploadAndParity(unittest.IsolatedAsyncioTestCase):
                 res = await api.upload_photo(files, title="carousel", hashtags=["art"], music_id="m5", max_workers=2)
 
             self.assertEqual(res["path"], CREATE_AWEME)
+            self.assertEqual(len(post_calls), 1)
+            self.assertTrue(post_calls[0][1]["write"])
             ipc = json.loads(res["data"]["image_post_content"])
             self.assertEqual([img["uri"] for img in ipc["images"]], [f"tos-uri-{i}" for i in range(4)])
             self.assertEqual(res["data"]["music_id"], "m5")
             self.assertEqual(res["data"]["aweme_type"], 150)
             self.assertEqual(res["data"]["photo_mode"], 1)
             self.assertEqual(json.loads(res["data"]["image_post_info"]), ipc)
+
+    async def test_async_upload_create_endpoint_override_and_write_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            vid = Path(td) / "clip.mp4"
+            vid.write_bytes(b"vid-bytes")
+            img = Path(td) / "img.jpg"
+            img.write_bytes(b"img-bytes")
+
+            for dev in (Device(region="US"), IOSDevice(region="DE")):
+                with self.subTest(device=type(dev).__name__):
+                    t = _ScriptedAsyncTransport(dev)
+
+                    async def _get(path, kw, _dev=dev):
+                        return {
+                            "video_config": {"authorization2": {"space_name": "vod-sp"}},
+                            "photo_upload_config": {"authorization2": {"space_name": "img-sp"}},
+                        }
+
+                    async def _post(path, kw):
+                        return {"status_code": 0, "path": path, "data": kw["data"]}
+
+                    t.get_handler = _get
+                    t.post_handler = _post
+                    api = AsyncUploadAPI(t)
+
+                    with patch.object(
+                        api,
+                        "_vod_upload_file",
+                        new=AsyncMock(return_value=("ref-1", {"Width": 1080, "Height": 1920})),
+                    ):
+                        await api.upload_video(str(vid), title="v")
+                        post_ep, post_kw = [(c[1], c[2]) for c in t.calls if c[0] == "POST"][-1]
+                        self.assertEqual(post_ep, CREATE_AWEME)
+                        self.assertTrue(post_kw["write"])
+                        self.assertTrue(post_kw["full_sign"])
+
+                        await api.upload_video(str(vid), title="v", create_endpoint="/custom/video/create/")
+                        post_ep, post_kw = [(c[1], c[2]) for c in t.calls if c[0] == "POST"][-1]
+                        self.assertEqual(post_ep, "/custom/video/create/")
+                        self.assertTrue(post_kw["write"])
+
+                        await api.upload_photo([str(img)], title="p", max_workers=1)
+                        post_ep, post_kw = [(c[1], c[2]) for c in t.calls if c[0] == "POST"][-1]
+                        expected_default = "/aweme/v1/create/photo/" if type(dev).__name__ == "IOSDevice" else CREATE_AWEME
+                        self.assertEqual(post_ep, expected_default)
+                        self.assertTrue(post_kw["write"])
+
+                        await api.upload_photo(
+                            [str(img)], title="p", max_workers=1, create_endpoint="/custom/photo/create/"
+                        )
+                        post_ep, post_kw = [(c[1], c[2]) for c in t.calls if c[0] == "POST"][-1]
+                        self.assertEqual(post_ep, "/custom/photo/create/")
+                        self.assertTrue(post_kw["write"])
 
     async def test_async_transcript_download_and_iterators(self) -> None:
         t = _ScriptedAsyncTransport()

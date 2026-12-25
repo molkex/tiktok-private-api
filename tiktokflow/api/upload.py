@@ -172,6 +172,19 @@ def _photo_create_endpoint(dev: Any, create_endpoint: str | None = None) -> str:
     return CREATE_AWEME
 
 
+def _video_create_endpoint(create_endpoint: str | None = None) -> str:
+    """Resolve the publish endpoint for video posts.
+
+    Explicit ``create_endpoint`` always wins. Otherwise both iOS and Android
+    stay on ``/aweme/v1/create/aweme/`` (current default behavior).
+    """
+    if create_endpoint:
+        ep = str(create_endpoint).strip()
+        if ep:
+            return ep
+    return CREATE_AWEME
+
+
 @dataclass(frozen=True)
 class LivePhotoSlide:
     """A single carousel slide backed by a still image and companion motion video."""
@@ -648,6 +661,7 @@ class UploadAPI:
         validate: bool = False,
         creation_source_overrides: dict[str, Any] | None = None,
         strip_metadata: bool = False,
+        create_endpoint: str | None = None,
     ) -> dict[str, Any]:
         """Full flow: authkey -> VOD ApplyUploadInner -> POST bytes to TOS ->
         VOD CommitUploadInner -> POST /aweme/v1/create/aweme/.
@@ -667,7 +681,10 @@ class UploadAPI:
         (replacing them in-place with zero-filled ``free`` boxes so
         ``stco``/``co64`` offsets and ``mdat`` stay untouched; non-MP4 or
         malformed streams pass through unchanged). ``False`` (default) uploads
-        file bytes unchanged."""
+        file bytes unchanged.
+
+        Pass ``create_endpoint`` to explicitly override the publish endpoint
+        (defaults to ``/aweme/v1/create/aweme/`` on both iOS and Android)."""
         if not os.path.isfile(path):
             raise InvalidRequest(f"no such file: {path}")
         if validate:
@@ -703,7 +720,8 @@ class UploadAPI:
             cover_ts_ms=cover_ts_ms,
         )
         data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
-        return self._t.post(CREATE_AWEME, data=data_params, write=True, full_sign=True)
+        endpoint = _video_create_endpoint(create_endpoint)
+        return self._t.post(endpoint, data=data_params, write=True, full_sign=True)
 
     def upload_photo(
         self,
