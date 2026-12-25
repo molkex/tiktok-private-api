@@ -14,6 +14,7 @@ A :class:`RemoteSigner` is required — pass it via the ``signer=`` kwarg
 """
 from __future__ import annotations
 
+import gzip as _gzip
 import json as _json
 import random
 import threading
@@ -63,6 +64,24 @@ def _scrub_headers(headers: Mapping[str, str]) -> dict[str, str]:
             continue
         out[k] = v
     return out
+
+
+# Headers sent with gzip-compressed form bodies, matching the real app
+# create/aweme capture (application/x-www-form-urlencoded; charset=UTF-8,
+# Content-Encoding: gzip, x-bd-content-encoding: gzip). Signing still happens
+# over the plain form body so X-SS-STUB remains MD5(plain), as observed on wire.
+GZIP_FORM_HEADERS: dict[str, str] = {
+    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    "Content-Encoding": "gzip",
+    "x-bd-content-encoding": "gzip",
+}
+
+
+def _prepare_wire_body(body: bytes | None, gzip_body: bool) -> bytes | None:
+    """Return the bytes actually sent on the wire for ``body``."""
+    if gzip_body and body:
+        return _gzip.compress(body)
+    return body
 
 
 def _merge_headers(base: Mapping[str, str], *overlays: Mapping[str, str] | None) -> dict[str, str]:
@@ -391,6 +410,7 @@ class MobileTransport:
         sign_mode: str = "",
         argus_proto: dict[str, Any] | None = None,
         raw: bool = False,
+        gzip_body: bool = False,
     ) -> Any:
         from curl_cffi.requests import Session as CffiSession
 
@@ -420,18 +440,21 @@ class MobileTransport:
             base_hdrs = dict(self.device.headers(method=method))
             if skip_app_id:
                 base_hdrs.pop("x-ss-dp", None)
+            if gzip_body and body:
+                extra_headers = _merge_headers(extra_headers, GZIP_FORM_HEADERS)
             hdrs = _merge_headers(base_hdrs, sign_hdrs, extra_headers)
             if body is None:
                 for k in list(hdrs.keys()):
                     if k.lower() == "x-ss-stub":
                         hdrs.pop(k, None)
 
+            wire_body = _prepare_wire_body(body, gzip_body)
             _wproxy = self._next_proxy()
             sess = self._get_cffi_session(_wproxy)
             try:
                 write_timeout = min(self._timeout, 15.0)
                 if method.upper() == "POST":
-                    resp = sess.post(full_url, headers=hdrs, content=body, timeout=write_timeout)
+                    resp = sess.post(full_url, headers=hdrs, content=wire_body, timeout=write_timeout)
                 else:
                     resp = sess.get(full_url, headers=hdrs, timeout=write_timeout)
                 last_resp = resp
@@ -486,6 +509,7 @@ class MobileTransport:
         proto_mode: str = "feed",
         sign_mode: str = "",
         argus_proto: dict[str, Any] | None = None,
+        gzip_body: bool = False,
     ) -> Any:
         if self.rate_limiter is not None:
             self.rate_limiter.acquire(path if self.rate_limiter.per_endpoint else None)
@@ -517,6 +541,7 @@ class MobileTransport:
                 sign_mode=sign_mode,
                 argus_proto=argus_proto,
                 raw=raw,
+                gzip_body=gzip_body,
             )
 
         use_full_sign = self.full_sign if full_sign is None else full_sign
@@ -565,6 +590,8 @@ class MobileTransport:
                 base_hdrs = dict(self.device.headers(method=method))
                 if skip_app_id:
                     base_hdrs.pop("x-ss-dp", None)
+                if gzip_body and body_bytes:
+                    headers = _merge_headers(headers, GZIP_FORM_HEADERS)
                 hdrs = _merge_headers(base_hdrs, sign_headers, headers)
                 if body_bytes is None and json is None:
                     for k in list(hdrs.keys()):
@@ -572,7 +599,9 @@ class MobileTransport:
                             hdrs.pop(k, None)
 
             try:
-                resp = self._cffi_read(method, full_url, hdrs, body_bytes, json)
+                resp = self._cffi_read(
+                    method, full_url, hdrs, _prepare_wire_body(body_bytes, gzip_body), json
+                )
             except Exception as e:
                 last_exc = ServerError(f"transport error: {e}")
                 self._sleep(attempt, None)

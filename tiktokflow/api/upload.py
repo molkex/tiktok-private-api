@@ -40,6 +40,34 @@ UPLOAD_AUTHKEY = "/aweme/v1/upload/authkey/"
 CREATE_AWEME = "/aweme/v1/create/aweme/"
 CREATE_PHOTO = "/aweme/v1/create/photo/"
 
+# Verified empty C2PA template shared by the photo builder and the opt-in video
+# parity preset (decompiled CreateAweme builder / 48.2.4 capture).
+_EMPTY_C2PA_INFO = json.dumps({
+    "c2pa_extra_data": '{"aigc_percentage_type":0}',
+    "first_aigc_src": "",
+    "total_err": 0,
+    "total_img": 0,
+    "is_tiktok": False,
+    "upload_dur": 0,
+    "dedup_src": "",
+    "first_src": "",
+    "last_src": "",
+    "dedup_err": "",
+    "last_aigc_src": "",
+    "total_src": 0,
+    "aigc_src": "",
+    "is_capcut": False,
+    "total_vid": 0,
+    "total_audio": 0,
+}, separators=(",", ":"))
+
+# Opt-in video parity preset defaults (Android 48.2.4 capture + decompiled
+# common CreateAweme builder). Default upload_video payloads stay unchanged.
+DEFAULT_VIDEO_SHOOT_WAY = "direct_shoot"
+DEFAULT_VIDEO_CONTENT_SOURCE = "upload"
+DEFAULT_VIDEO_NOW_MEDIA_TYPE = "video"
+DEFAULT_VIDEO_FILE_FPS = "30.00"
+
 # Verified Live Photo constants (TikTok ImagePostData / LivePhotoStruct / PhotoPostContentKt).
 LIVE_PHOTO_TYPE_STATIC = 0
 LIVE_PHOTO_TYPE_LIVE = 1
@@ -662,6 +690,9 @@ class UploadAPI:
         creation_source_overrides: dict[str, Any] | None = None,
         strip_metadata: bool = False,
         create_endpoint: str | None = None,
+        video_parity: bool = False,
+        gzip_body: bool = False,
+        video_cover_uri: str = "",
     ) -> dict[str, Any]:
         """Full flow: authkey -> VOD ApplyUploadInner -> POST bytes to TOS ->
         VOD CommitUploadInner -> POST /aweme/v1/create/aweme/.
@@ -684,7 +715,24 @@ class UploadAPI:
         file bytes unchanged.
 
         Pass ``create_endpoint`` to explicitly override the publish endpoint
-        (defaults to ``/aweme/v1/create/aweme/`` on both iOS and Android)."""
+        (defaults to ``/aweme/v1/create/aweme/`` on both iOS and Android).
+
+        Pass ``video_parity=True`` to opt into the 48.2.4 skeleton parity preset
+        for the create/aweme payload: ``shoot_way``, 48.2.4-format
+        ``tracking_events`` (no ``record_result``), ``duration`` (``%.3f``),
+        ``video_cnt=1`` / ``pic_cnt=0`` / ``is_multi_content=0``, ``is_draft`` /
+        ``retry_type`` / ``mixed_type``, ``aigc_info``, ``c2pa_info``,
+        ``all_creation_used_functions``, ``all_editor_pro_used_functions``,
+        ``now_media_type``, ``file_fps``, ``video_cover_uri``, always-present
+        ``music_id``, and on iPhone the iOS ``creation_id = {did}{ts}`` format.
+        Unverified values (``content_type`` / ``aweme_type``) are NOT guessed;
+        pass them via ``creation_source_overrides["extra_fields"]``.
+
+        Pass ``gzip_body=True`` to send the form body gzip-compressed with
+        ``Content-Encoding: gzip``, ``x-bd-content-encoding: gzip`` and
+        ``Content-Type: application/x-www-form-urlencoded; charset=UTF-8``;
+        signing still uses the plain body (matching the wire ``X-SS-STUB``).
+        ``False`` (default) keeps the legacy plain body."""
         if not os.path.isfile(path):
             raise InvalidRequest(f"no such file: {path}")
         if validate:
@@ -718,9 +766,20 @@ class UploadAPI:
             disable_duet=disable_duet,
             disable_stitch=disable_stitch,
             cover_ts_ms=cover_ts_ms,
+            dev=self._t.device if video_parity else None,
+            video_parity=video_parity,
+            duration=(
+                _extract_video_duration_seconds(meta, fallback_bytes=data)
+                if video_parity else None
+            ),
+            video_cover_uri=video_cover_uri,
         )
         data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
         endpoint = _video_create_endpoint(create_endpoint)
+        if gzip_body:
+            return self._t.post(
+                endpoint, data=data_params, write=True, full_sign=True, gzip_body=True,
+            )
         return self._t.post(endpoint, data=data_params, write=True, full_sign=True)
 
     def upload_photo(
@@ -1300,6 +1359,34 @@ def build_tracking_events(
     }, separators=(",", ":"))
 
 
+def build_video_tracking_events(
+    *,
+    content_source: str = DEFAULT_VIDEO_CONTENT_SOURCE,
+    music_id: str = "",
+    prop_selected_from: str = "",
+    last_group_id: str = "",
+    from_item_id: str = "-1",
+    follow_up_last_item_id: str = "",
+) -> str:
+    """Serialize the 48.2.4 ``tracking_events`` JSON shape for video posts.
+
+    Matches the live Android 48.2.4 ``create/aweme`` capture: no
+    ``record_result`` key; keys are ``content_source``, ``music_id``,
+    ``prop_selected_from``, ``last_group_id``, ``from_item_id``,
+    ``follow_up_last_item_id``.
+    """
+    if not isinstance(content_source, str) or not content_source.strip():
+        raise InvalidRequest(f"invalid content_source: {content_source!r}")
+    return json.dumps({
+        "content_source": content_source.strip(),
+        "music_id": str(music_id or ""),
+        "prop_selected_from": str(prop_selected_from or ""),
+        "last_group_id": str(last_group_id or ""),
+        "from_item_id": str(from_item_id),
+        "follow_up_last_item_id": str(follow_up_last_item_id),
+    }, separators=(",", ":"))
+
+
 def apply_creation_source_overrides(
     params: Mapping[str, Any],
     *,
@@ -1387,6 +1474,26 @@ def _apply_optional_source_overrides(
     )
 
 
+def _video_creation_id(
+    dev: Any | None,
+    *,
+    ios_format: bool = False,
+    explicit: str | None = None,
+) -> str:
+    """Return ``creation_id``: explicit override, iOS ``{did}{ts}``, or uuid4."""
+    if explicit is not None:
+        value = str(explicit).strip()
+        if not value:
+            raise InvalidRequest("creation_id must be non-empty")
+        return value
+    if ios_format and dev is not None:
+        did = str(getattr(dev, "device_id", "") or "")
+        platform = str(getattr(dev, "device_platform", "") or "").strip().lower()
+        if platform == "iphone" and did.isdigit():
+            return f"{did}{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    return str(uuid.uuid4())
+
+
 def _build_video_create_params(
     vid: str,
     meta: dict[str, Any],
@@ -1399,6 +1506,13 @@ def _build_video_create_params(
     disable_duet: bool = False,
     disable_stitch: bool = False,
     cover_ts_ms: int = 0,
+    dev: Any | None = None,
+    video_parity: bool = False,
+    creation_id: str | None = None,
+    duration: float | None = None,
+    video_cover_uri: str = "",
+    content_source: str = DEFAULT_VIDEO_CONTENT_SOURCE,
+    extra_fields: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     # Field names verified against decompiled CreateAwemeApi (v46.4.3):
     # POST /aweme/v1/create/aweme/ form-urlencoded @FieldMap. item_* are
@@ -1406,6 +1520,15 @@ def _build_video_create_params(
     # privacy enum (0=public, 1=private, 2=friends, 4=subscribers) and
     # cover_tsp is float seconds. Android 46.7.3 create builder (X.C18Fg)
     # always sends cover_tsp and initial_privacy_status too.
+    #
+    # video_parity=True is opt-in and adds the 48.2.4 skeleton superset from
+    # docs/upload_camera_capture_diff.md / decompiled C1HPK: shoot_way,
+    # 48.2.4 tracking_events, duration, video_cnt/pic_cnt/is_multi_content,
+    # is_draft/retry_type/mixed_type, aigc_info, c2pa_info,
+    # all_creation_used_functions, now_media_type, file_fps, video_cover_uri
+    # and (on iPhone) the iOS {did}{ts} creation_id format. Unverified
+    # content_type/aweme_type values are intentionally not guessed and can be
+    # supplied via ``extra_fields`` (or creation_source_overrides).
     caption, text_extra, markup_text = _build_caption_entities(title, hashtags)
     is_private, initial_privacy_status = _resolve_privacy(privacy)
     music_id = _normalize_music_id(music_id)
@@ -1425,7 +1548,9 @@ def _build_video_create_params(
         "item_duet": int(not disable_duet),
         "item_stitch": int(not disable_stitch),
         "item_react": 1,
-        "creation_id": str(uuid.uuid4()),
+        "creation_id": _video_creation_id(
+            dev, ios_format=video_parity, explicit=creation_id,
+        ),
         "new_sdk": 1,
         "cover_tsp": _cover_tsp_seconds(cover_ts_ms),
     }
@@ -1436,8 +1561,42 @@ def _build_video_create_params(
         data_params["video_height"] = height
     if music_id:
         data_params["music_id"] = music_id
+    if video_parity:
+        dur = duration if duration is not None else _extract_video_duration_seconds(meta)
+        try:
+            dur_val = max(float(dur or 0.0), 0.0)
+        except (TypeError, ValueError) as exc:
+            raise InvalidRequest(f"invalid video duration: {dur!r}") from exc
+        has_music = bool(music_id)
+        data_params.update({
+            "all_creation_used_functions": (
+                "select_music,high_quality_upload" if has_music else "high_quality_upload"
+            ),
+            "all_editor_pro_used_functions": "",
+            "aigc_info": '{"aigc_label_type":0}',
+            "c2pa_info": _EMPTY_C2PA_INFO,
+            "duration": f"{dur_val:.3f}",
+            "file_fps": DEFAULT_VIDEO_FILE_FPS,
+            "is_draft": 0,
+            "is_multi_content": 0,
+            "mixed_type": 0,
+            "music_id": music_id,
+            "now_media_type": DEFAULT_VIDEO_NOW_MEDIA_TYPE,
+            "pic_cnt": 0,
+            "retry_type": 0,
+            "shoot_way": DEFAULT_VIDEO_SHOOT_WAY,
+            "tracking_events": build_video_tracking_events(
+                content_source=content_source,
+                music_id=music_id,
+            ),
+            "video_cnt": 1,
+            "video_cover_uri": video_cover_uri or "null",
+        })
+    if extra_fields is not None:
+        if not isinstance(extra_fields, Mapping):
+            raise InvalidRequest("extra_fields must be a mapping")
+        data_params.update(dict(extra_fields))
     return data_params
-
 
 def _build_photo_create_params(
     dev: Any,
@@ -1481,24 +1640,7 @@ def _build_photo_create_params(
     cover_item = image_items[cover_idx]
     video_width = int(cover_item.get("width_px") or image_items[0].get("width_px") or 0) or 1080
     video_height = int(cover_item.get("height_px") or image_items[0].get("height_px") or 0) or 1920
-    c2pa_info = json.dumps({
-        "c2pa_extra_data": '{"aigc_percentage_type":0}',
-        "first_aigc_src": "",
-        "total_err": 0,
-        "total_img": 0,
-        "is_tiktok": False,
-        "upload_dur": 0,
-        "dedup_src": "",
-        "first_src": "",
-        "last_src": "",
-        "dedup_err": "",
-        "last_aigc_src": "",
-        "total_src": 0,
-        "aigc_src": "",
-        "is_capcut": False,
-        "total_vid": 0,
-        "total_audio": 0,
-    }, separators=(",", ":"))
+    c2pa_info = _EMPTY_C2PA_INFO
     tracking_events = build_tracking_events()
     data_params: dict[str, Any] = {
         "add_yours_info": "{}",

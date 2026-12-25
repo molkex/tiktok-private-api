@@ -17,7 +17,14 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .mssdk import AsyncMSSDKAPI, MSSDKAPI, _is_android_48_device
+from .mssdk import (
+    IOS_MSSDK_SKIP_STATUS,
+    IOS_MSSDK_UNSUPPORTED_REASON,
+    AsyncMSSDKAPI,
+    MSSDKAPI,
+    _is_android_48_device,
+    _is_ios_device,
+)
 
 
 @dataclass
@@ -36,10 +43,21 @@ class EnrollmentReport:
     dtoken_sign_ok: bool = False
     ts_sign_ok: bool = False
     steps: dict[str, str] = field(default_factory=dict)
+    platform: str = ""
+    mssdk_supported: bool = True
+    diagnostics: dict[str, str] = field(default_factory=dict)
 
     @property
     def ready(self) -> bool:
-        """Enough of the chain completed to attempt a write."""
+        """Enough of the chain completed to attempt a write.
+
+        Android uses the MSSDK seed/token/report chain. iOS cannot use the
+        hosted Android-only ``/v1/mssdk/build`` builder, so its supported
+        enrollment is the ``/service/2/dsign/`` device-guard pair
+        (``device_token`` + ``dtoken_sign``).
+        """
+        if self.platform == "ios":
+            return self.dtoken_sign_ok
         return self.seed_ok and self.token_ok and self.ri_report_ok
 
     @property
@@ -72,6 +90,21 @@ def _ok(resp: Any) -> bool:
     if "status_code" in resp and resp["status_code"] not in (0, None):
         return False
     return True
+
+
+def _step_failure_detail(resp: Any) -> str:
+    """Extract a safe diagnostic from a non-successful step response."""
+    if not isinstance(resp, dict):
+        return ""
+    status = resp.get("status_code")
+    if isinstance(status, int) and not isinstance(status, bool) and status != 0:
+        return f"status_code={status}"
+    err = resp.get("error_code")
+    if isinstance(err, int) and not isinstance(err, bool) and err != 0:
+        return f"error_code={err}"
+    if resp.get("_empty"):
+        return "empty_response"
+    return ""
 
 
 def _format_step_error(exc: Exception) -> str:
@@ -122,21 +155,38 @@ class Enrollment:
     ) -> EnrollmentReport:
         """Execute the cold-start chain once and report per-step status."""
         device = self._t.device
+        is_ios = _is_ios_device(device)
         report = EnrollmentReport(
             device_id=str(getattr(device, "device_id", "") or ""),
             install_id=str(getattr(device, "install_id", "") or ""),
+            platform="ios" if is_ios else "android",
+            mssdk_supported=not is_ios,
         )
 
         def step(name: str, fn) -> Any:
             try:
                 resp = fn()
-                report.steps[name] = "ok" if _ok(resp) else "failed"
+                ok = _ok(resp)
+                report.steps[name] = "ok" if ok else "failed"
+                if not ok:
+                    detail = _step_failure_detail(resp)
+                    if detail:
+                        report.diagnostics[name] = detail
                 return resp
             except Exception as exc:  # network, auth, signing
                 report.steps[name] = _format_step_error(exc)
                 return None
 
-        if _is_android_48_device(device):
+        if is_ios:
+            # /v1/mssdk/build only produces Android 48.x bodies; sending one to
+            # the iOS MSSDK host yields envelope status_code=9 / AuthError.
+            report.diagnostics["mssdk"] = IOS_MSSDK_UNSUPPORTED_REASON
+            for name in ("get_seed", "dyn_task", "dyn_report", "get_token", "ri_report"):
+                report.steps[name] = IOS_MSSDK_SKIP_STATUS
+            if include_dc:
+                for name in ("get_dctoken", "dc_at"):
+                    report.steps[name] = IOS_MSSDK_SKIP_STATUS
+        elif _is_android_48_device(device):
             report.dyn_ok = _ok(step("dyn_task", self.mssdk.dyn_task))
             seed_resp = step("get_seed", self.mssdk.get_seed)
             if isinstance(seed_resp, dict) and seed_resp.get("status_code") == 13:
@@ -145,6 +195,9 @@ class Enrollment:
             report.seed_ok = _ok(seed_resp)
             report.ri_report_ok = _ok(step("ri_report", self.mssdk.ri_report))
             report.token_ok = _ok(step("get_token", self.mssdk.get_token))
+            if include_dc:
+                report.dctoken_ok = _ok(step("get_dctoken", self.mssdk.get_dctoken))
+                report.dc_at_ok = _ok(step("dc_at", self.mssdk.dc_at))
         else:
             report.seed_ok = _ok(step("get_seed", self.mssdk.get_seed))
             dyn_task = step("dyn_task", self.mssdk.dyn_task)
@@ -152,9 +205,9 @@ class Enrollment:
             report.dyn_ok = _ok(dyn_task) or _ok(dyn_report)
             report.token_ok = _ok(step("get_token", self.mssdk.get_token))
             report.ri_report_ok = _ok(step("ri_report", self.mssdk.ri_report))
-        if include_dc:
-            report.dctoken_ok = _ok(step("get_dctoken", self.mssdk.get_dctoken))
-            report.dc_at_ok = _ok(step("dc_at", self.mssdk.dc_at))
+            if include_dc:
+                report.dctoken_ok = _ok(step("get_dctoken", self.mssdk.get_dctoken))
+                report.dc_at_ok = _ok(step("dc_at", self.mssdk.dc_at))
         if include_did_cert:
             report.did_cert_ok = _ok(step("did_cert", self.mssdk.did_cert))
         report.dtoken_sign_ok = bool(getattr(device, "dtoken_sign", "") or "")
@@ -183,21 +236,36 @@ class AsyncEnrollment:
     ) -> EnrollmentReport:
         """Execute the cold-start chain once asynchronously and report per-step status."""
         device = self._t.device
+        is_ios = _is_ios_device(device)
         report = EnrollmentReport(
             device_id=str(getattr(device, "device_id", "") or ""),
             install_id=str(getattr(device, "install_id", "") or ""),
+            platform="ios" if is_ios else "android",
+            mssdk_supported=not is_ios,
         )
 
         async def step(name: str, fn) -> Any:
             try:
                 resp = await fn()
-                report.steps[name] = "ok" if _ok(resp) else "failed"
+                ok = _ok(resp)
+                report.steps[name] = "ok" if ok else "failed"
+                if not ok:
+                    detail = _step_failure_detail(resp)
+                    if detail:
+                        report.diagnostics[name] = detail
                 return resp
             except Exception as exc:
                 report.steps[name] = _format_step_error(exc)
                 return None
 
-        if _is_android_48_device(device):
+        if is_ios:
+            report.diagnostics["mssdk"] = IOS_MSSDK_UNSUPPORTED_REASON
+            for name in ("get_seed", "dyn_task", "dyn_report", "get_token", "ri_report"):
+                report.steps[name] = IOS_MSSDK_SKIP_STATUS
+            if include_dc:
+                for name in ("get_dctoken", "dc_at"):
+                    report.steps[name] = IOS_MSSDK_SKIP_STATUS
+        elif _is_android_48_device(device):
             report.dyn_ok = _ok(await step("dyn_task", self.mssdk.dyn_task))
             seed_resp = await step("get_seed", self.mssdk.get_seed)
             if isinstance(seed_resp, dict) and seed_resp.get("status_code") == 13:
@@ -206,6 +274,9 @@ class AsyncEnrollment:
             report.seed_ok = _ok(seed_resp)
             report.ri_report_ok = _ok(await step("ri_report", self.mssdk.ri_report))
             report.token_ok = _ok(await step("get_token", self.mssdk.get_token))
+            if include_dc:
+                report.dctoken_ok = _ok(await step("get_dctoken", self.mssdk.get_dctoken))
+                report.dc_at_ok = _ok(await step("dc_at", self.mssdk.dc_at))
         else:
             report.seed_ok = _ok(await step("get_seed", self.mssdk.get_seed))
             dyn_task = await step("dyn_task", self.mssdk.dyn_task)
@@ -213,9 +284,9 @@ class AsyncEnrollment:
             report.dyn_ok = _ok(dyn_task) or _ok(dyn_report)
             report.token_ok = _ok(await step("get_token", self.mssdk.get_token))
             report.ri_report_ok = _ok(await step("ri_report", self.mssdk.ri_report))
-        if include_dc:
-            report.dctoken_ok = _ok(await step("get_dctoken", self.mssdk.get_dctoken))
-            report.dc_at_ok = _ok(await step("dc_at", self.mssdk.dc_at))
+            if include_dc:
+                report.dctoken_ok = _ok(await step("get_dctoken", self.mssdk.get_dctoken))
+                report.dc_at_ok = _ok(await step("dc_at", self.mssdk.dc_at))
         if include_did_cert:
             report.did_cert_ok = _ok(await step("did_cert", self.mssdk.did_cert))
         report.dtoken_sign_ok = bool(getattr(device, "dtoken_sign", "") or "")

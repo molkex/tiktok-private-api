@@ -14,11 +14,13 @@ from ..errors import RateLimitError, ServerError, TikTokError
 from ..profiles.ios import get_ios_build
 from ..transport.base import (
     DEFAULT_TIMEOUT,
+    GZIP_FORM_HEADERS,
     MAX_RETRIES,
     WRITE_MAX_RETRIES,
     _merge_headers,
     _parse_aweme_envelope_raw,
     _parse_retry_after,
+    _prepare_wire_body,
     _raw_http_error,
 )
 from .device import API_BASE, IOSDevice
@@ -243,6 +245,7 @@ class AsyncIOSTransport:
         proto_mode: str = "feed",
         sign_mode: str | None = None,
         argus_proto: dict[str, Any] | None = None,
+        gzip_body: bool = False,
     ) -> Any:
         if self.rate_limiter is not None:
             await asyncio.to_thread(
@@ -312,6 +315,8 @@ class AsyncIOSTransport:
                 extra = dict(headers) if headers else {}
                 if json is not None and content is None and data is None:
                     extra.setdefault("Content-Type", "application/json")
+                if gzip_body and body_bytes:
+                    extra = _merge_headers(extra, GZIP_FORM_HEADERS)
                 hdrs = _merge_headers(base_hdrs, sign_hdrs, extra)
                 if body_bytes is None:
                     for k in list(hdrs.keys()):
@@ -323,7 +328,8 @@ class AsyncIOSTransport:
             try:
                 req_timeout = min(self._timeout, 15.0) if write else self._timeout
                 resp = await sess.request(
-                    method, full_url, headers=hdrs, content=body_bytes, timeout=req_timeout,
+                    method, full_url, headers=hdrs,
+                    content=_prepare_wire_body(body_bytes, gzip_body), timeout=req_timeout,
                 )
                 last_resp = resp
                 self._harvest_cookies(resp.headers)

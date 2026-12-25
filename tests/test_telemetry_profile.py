@@ -213,7 +213,7 @@ class TestTelemetryProfile(unittest.TestCase):
 
     def test_mssdk_dc_and_cold_start_order(self) -> None:
         """dctoken/dc_at land on the device state; bootstrap keeps app order."""
-        dev = IOSDevice(device_type="iPhone16,2", region="US", store_idc="maliva")
+        dev = Device(app_version="47.0.0", device_type="Pixel 4", region="US", store_idc="maliva")
         seen: list[str] = []
 
         class _T:
@@ -248,8 +248,14 @@ class TestTelemetryProfile(unittest.TestCase):
         )
 
     def test_mssdk_lifecycle_sync_and_async(self) -> None:
-        dev = IOSDevice(device_type="iPhone16,2", region="US", store_idc="maliva")
-        client = IOSClient(dev, signer=_DummySigner())
+        # iOS still exposes the MSSDKAPI attribute, but hosted MSSDK lifecycle
+        # calls run on Android (iOS uses /service/2/dsign/ instead).
+        ios_wiring = IOSClient(IOSDevice(device_type="iPhone16,2", region="US"), signer=_DummySigner())
+        self.assertIsInstance(ios_wiring.mssdk, MSSDKAPI)
+        ios_wiring.close()
+
+        dev = Device(app_version="47.0.0", device_type="Pixel 4", region="US", store_idc="maliva")
+        client = AndroidClient(dev, signer=_DummySigner())
         self.assertIsInstance(client.mssdk, MSSDKAPI)
 
         calls: list[tuple[str, str]] = []
@@ -310,9 +316,10 @@ class TestTelemetryProfile(unittest.TestCase):
                 return {"status_code": 0}
 
         async def _check_async_mssdk() -> None:
-            a_dev = IOSDevice(device_type="iPhone15,2", region="UA", store_idc="alisg")
-            a_client = AsyncIOSClient(a_dev, signer=_DummySigner())
+            a_dev = Device(app_version="47.0.0", device_type="Pixel 4", region="UA", store_idc="alisg")
+            a_client = AsyncIOSClient(IOSDevice(device_type="iPhone15,2", region="UA", store_idc="alisg"), signer=_DummySigner())
             self.assertIsInstance(a_client.mssdk, AsyncMSSDKAPI)
+            await a_client.close()
             a_api = AsyncMSSDKAPI(_AsyncMockTransport(a_dev))
             await a_api.bootstrap(include_did_cert=True)
             self.assertEqual(a_dev.mssdk.dynamic_seed, "async_seed")
@@ -320,7 +327,6 @@ class TestTelemetryProfile(unittest.TestCase):
             self.assertEqual(a_dev.record.setting_count, 2)
             self.assertEqual(a_dev.record.report_success_count, 1)
             self.assertEqual(a_dev.record.action_incremental, 1)
-            await a_client.close()
 
         asyncio.run(_check_async_mssdk())
 

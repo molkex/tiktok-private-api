@@ -78,6 +78,7 @@ from .upload import (
     _video_create_endpoint,
     apply_creation_source_overrides,  # noqa: F401 — public re-export
     build_camera_creation_overrides,  # noqa: F401 — public re-export
+    build_video_tracking_events,  # noqa: F401 — public re-export
     build_tracking_events,  # noqa: F401 — public re-export
     inspect_live_photo_aweme,  # noqa: F401 — public re-export
     parse_pvt_bundle,  # noqa: F401 — public re-export
@@ -916,6 +917,9 @@ class AsyncUploadAPI:
         creation_source_overrides: dict[str, Any] | None = None,
         strip_metadata: bool = False,
         create_endpoint: str | None = None,
+        video_parity: bool = False,
+        gzip_body: bool = False,
+        video_cover_uri: str = "",
     ) -> dict[str, Any]:
         """Full async flow: authkey -> VOD ApplyUploadInner -> POST bytes -> CommitUploadInner -> create/aweme.
 
@@ -927,7 +931,12 @@ class AsyncUploadAPI:
         file bytes unchanged.
 
         Pass ``create_endpoint`` to explicitly override the publish endpoint
-        (defaults to ``/aweme/v1/create/aweme/`` on both iOS and Android)."""
+        (defaults to ``/aweme/v1/create/aweme/`` on both iOS and Android).
+
+        ``video_parity=True`` opts into the 48.2.4 skeleton payload superset
+        (see :meth:`UploadAPI.upload_video`). ``gzip_body=True`` sends a
+        gzip-compressed form body with the app's gzip headers while signing
+        the plain body."""
         if not await asyncio.to_thread(os.path.isfile, path):
             raise InvalidRequest(f"no such file: {path}")
         if validate:
@@ -959,9 +968,20 @@ class AsyncUploadAPI:
             disable_duet=disable_duet,
             disable_stitch=disable_stitch,
             cover_ts_ms=cover_ts_ms,
+            dev=self._t.device if video_parity else None,
+            video_parity=video_parity,
+            duration=(
+                _extract_video_duration_seconds(meta, fallback_bytes=data)
+                if video_parity else None
+            ),
+            video_cover_uri=video_cover_uri,
         )
         data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
         endpoint = _video_create_endpoint(create_endpoint)
+        if gzip_body:
+            return await self._t.post(
+                endpoint, data=data_params, write=True, full_sign=True, gzip_body=True,
+            )
         return await self._t.post(endpoint, data=data_params, write=True, full_sign=True)
 
     async def upload_photo(

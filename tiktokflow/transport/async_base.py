@@ -22,9 +22,11 @@ from ..core.constants import API_BASE, YCRU_BASE
 from ..core.ratelimit import RateLimiter
 from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
 from .base import (
+    GZIP_FORM_HEADERS,
     _device_signing_id_kwargs,
     _merge_headers,
     _parse_aweme_envelope,
+    _prepare_wire_body,
     _parse_retry_after,
     _raw_http_error,
 )
@@ -252,6 +254,7 @@ class AsyncMobileTransport:
         proto_mode: str = "feed",
         sign_mode: str | None = None,
         argus_proto: dict[str, Any] | None = None,
+        gzip_body: bool = False,
     ) -> Any:
         if self.rate_limiter is not None:
             await self.rate_limiter.async_acquire(
@@ -314,6 +317,8 @@ class AsyncMobileTransport:
             base_hdrs = dict(self.device.headers(method=method))
             if skip_app_id:
                 base_hdrs.pop("x-ss-dp", None)
+            if gzip_body and body_bytes:
+                headers = _merge_headers(headers, GZIP_FORM_HEADERS)
             hdrs = _merge_headers(base_hdrs, sign_headers, headers)
             if body_bytes is None and json is None:
                 for k in list(hdrs.keys()):
@@ -331,7 +336,7 @@ class AsyncMobileTransport:
                     resp = await client.request(
                         method, full_url,
                         json=json if body_bytes is None and json is not None else None,
-                        content=body_bytes,
+                        content=_prepare_wire_body(body_bytes, gzip_body),
                         headers=hdrs,
                     )
                     break

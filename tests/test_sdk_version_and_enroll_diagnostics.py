@@ -11,8 +11,13 @@ import httpx
 
 import tiktokflow
 from tiktokflow.api.enrollment import AsyncEnrollment, _format_step_error
-from tiktokflow.api.mssdk import MSSDKAPI, _device_snapshot
-from tiktokflow.errors import AuthError
+from tiktokflow.android.device import Device
+from tiktokflow.api.mssdk import (
+    IOS_MSSDK_SKIP_STATUS,
+    MSSDKAPI,
+    _device_snapshot,
+)
+from tiktokflow.errors import AuthError, InvalidRequest
 from tiktokflow.ios.async_client import AsyncIOSClient
 from tiktokflow.ios.async_transport import AsyncIOSTransport
 from tiktokflow.ios.client import IOSClient
@@ -182,7 +187,7 @@ class TestIOSEnrollmentErrorDiagnostics(unittest.TestCase):
         self.assertEqual(_format_step_error(RuntimeError("network down")), "error:RuntimeError: network down")
         self.assertEqual(_format_step_error(AuthError("")), "error:AuthError")
 
-    def test_ios_client_enroll_preserves_mssdk_403_context_when_signer_ok(self) -> None:
+    def test_ios_client_enroll_skips_mssdk_and_ready_tracks_dsign_guard(self) -> None:
         signer = MagicMock()
         signer.build_mssdk.return_value = {"body_b64": base64.b64encode(b"ENC").decode()}
         signer.sign.return_value = ({"X-Argus": "a"}, 1700000000)
@@ -196,8 +201,89 @@ class TestIOSEnrollmentErrorDiagnostics(unittest.TestCase):
         )
         dev.device_token = "dt_ok"
         dev.dtoken_sign = "ds_ok"
+        dev.ts_sign = "ts_ok"
 
         client = IOSClient(dev, signer=signer)
+        fake_session = MagicMock()
+        fake_session.request.side_effect = AssertionError("iOS enroll must not call mssdk HTTP")
+        try:
+            with patch.object(client.transport, "_get_cffi_session", return_value=fake_session):
+                report = client.enroll(include_dc=True, include_dsign=True)
+        finally:
+            client.close()
+
+        self.assertTrue(report.ready)
+        self.assertTrue(report.attested)
+        self.assertEqual(report.platform, "ios")
+        self.assertFalse(report.mssdk_supported)
+        self.assertIn("mssdk", report.diagnostics)
+        self.assertEqual(report.steps["dsign"], "skipped")
+        for step_name in (
+            "get_seed",
+            "dyn_task",
+            "dyn_report",
+            "get_token",
+            "ri_report",
+            "get_dctoken",
+            "dc_at",
+        ):
+            self.assertEqual(report.steps[step_name], IOS_MSSDK_SKIP_STATUS)
+        fake_session.request.assert_not_called()
+        signer.build_mssdk.assert_not_called()
+
+        # Missing device guard -> not ready and clear diagnostic, still no HTTP.
+        dev2 = IOSDevice(
+            region="DE",
+            store_idc="maliva",
+            device_id="7700112233445566888",
+            install_id="7700112233445566889",
+        )
+        dev2._registered = True  # avoid device_register; exercise MSSDK skip only
+        client2 = IOSClient(dev2, signer=signer)
+        fake2 = MagicMock()
+        fake2.request.side_effect = AssertionError("iOS enroll must not call mssdk HTTP")
+        try:
+            with patch.object(client2.transport, "_get_cffi_session", return_value=fake2):
+                report2 = client2.enroll(include_dc=False, include_dsign=False)
+        finally:
+            client2.close()
+        self.assertFalse(report2.ready)
+        self.assertFalse(report2.attested)
+        self.assertEqual(report2.steps["get_seed"], IOS_MSSDK_SKIP_STATUS)
+        self.assertFalse(report2.dtoken_sign_ok)
+        fake2.request.assert_not_called()
+
+    def test_mssdk_api_rejects_ios_build_based_endpoints_without_http(self) -> None:
+        signer = MagicMock()
+        signer.build_mssdk.return_value = {"body_b64": base64.b64encode(b"ENC").decode()}
+        transport = MagicMock()
+        transport.device = IOSDevice(region="DE", store_idc="maliva")
+        transport.signer = signer
+        api = MSSDKAPI(transport)
+        for method_name in ("get_seed", "get_token", "ri_report", "dyn_task", "dyn_report"):
+            with self.subTest(method=method_name):
+                with self.assertRaises(InvalidRequest) as ctx:
+                    getattr(api, method_name)()
+                self.assertIn("iOS MSSDK request bodies are not supported", str(ctx.exception))
+        transport.post.assert_not_called()
+        signer.build_mssdk.assert_not_called()
+
+    def test_android_client_enroll_preserves_mssdk_403_context_when_signer_ok(self) -> None:
+        signer = MagicMock()
+        signer.build_mssdk.return_value = {"body_b64": base64.b64encode(b"ENC").decode()}
+        signer.sign.return_value = ({"X-Argus": "a"}, 1700000000)
+
+        dev = Device(
+            app_version="47.0.0",
+            device_type="Pixel 4",
+            region="DE",
+            device_id="7700112233445566778",
+            install_id="7700112233445566779",
+        )
+        dev.device_token = "dt_ok"
+        dev.dtoken_sign = "ds_ok"
+
+        client = IOSClient(dev, signer=signer)  # IOSClient accepts duck-typed device
         fake_session = MagicMock()
 
         def _fake_request(method, url, headers=None, content=None, timeout=None):
@@ -211,12 +297,13 @@ class TestIOSEnrollmentErrorDiagnostics(unittest.TestCase):
         fake_session.request.side_effect = _fake_request
         try:
             with patch.object(client.transport, "_get_cffi_session", return_value=fake_session):
-                report = client.enroll(include_dc=True, include_dsign=True)
+                report = client.enroll(include_dc=True, include_dsign=False)
         finally:
             client.close()
 
         self.assertFalse(report.ready)
-        self.assertEqual(report.steps["dsign"], "skipped")
+        self.assertEqual(report.platform, "android")
+        self.assertTrue(report.mssdk_supported)
         for step_name, expected_path in (
             ("get_seed", "/ms/get_seed"),
             ("dyn_task", "/ms/dyn/task"),
@@ -264,10 +351,11 @@ class TestIOSEnrollmentErrorDiagnostics(unittest.TestCase):
             finally:
                 await client.close()
 
-            self.assertFalse(report.ready)
-            self.assertIn("error:AuthError[403]:", report.steps["get_seed"])
-            self.assertIn("mssdk16-normal-useast1a.tiktokv.com/ms/get_seed", report.steps["get_seed"])
-            self.assertIn("forbidden", report.steps["get_seed"])
+            # iOS MSSDK is skipped (Android-only builder); guard present -> ready.
+            self.assertTrue(report.ready)
+            self.assertEqual(report.platform, "ios")
+            self.assertEqual(report.steps["get_seed"], IOS_MSSDK_SKIP_STATUS)
+            fake_session.request.assert_not_awaited()
 
             # Verify AsyncIOSTransport direct raw=True call raises rich AuthError.
             at_ios = AsyncIOSTransport(dev, signer=signer)
@@ -297,7 +385,14 @@ class TestIOSEnrollmentErrorDiagnostics(unittest.TestCase):
                 )
             )
             http_client.aclose = AsyncMock()
-            at_mob = AsyncMobileTransport(dev, signer=signer, client=http_client)
+            android_dev = Device(
+                app_version="48.0.4",
+                device_type="Pixel 4",
+                region="DE",
+                device_id="7700112233445566990",
+                install_id="7700112233445566991",
+            )
+            at_mob = AsyncMobileTransport(android_dev, signer=signer, client=http_client)
             try:
                 with self.assertRaises(AuthError) as ctx2:
                     await at_mob.post(
@@ -330,7 +425,7 @@ class TestIOSEnrollmentErrorDiagnostics(unittest.TestCase):
         self.assertEqual(snap["manifest_version_code"], "480032")
 
     def test_mssdk_logs_warning_when_signer_build_or_parse_fails(self) -> None:
-        dev = IOSDevice(region="US")
+        dev = Device(app_version="48.0.4", device_type="Pixel 4", region="US")
         signer = MagicMock()
         signer.build_mssdk.side_effect = AuthError("signing server: invalid API key", http_status=401)
         signer.parse_mssdk.side_effect = AuthError("signing server: parse failed", http_status=403)
@@ -348,7 +443,7 @@ class TestIOSEnrollmentErrorDiagnostics(unittest.TestCase):
 
     def test_async_enrollment_preserves_step_error_details(self) -> None:
         transport = MagicMock()
-        transport.device = IOSDevice(region="US")
+        transport.device = Device(app_version="47.0.0", device_type="Pixel 4", region="US")
         mssdk = MagicMock()
         mssdk.get_seed = AsyncMock(side_effect=AuthError("HTTP 403 from mssdk/get_seed", http_status=403))
         mssdk.dyn_task = AsyncMock(return_value={"status_code": 0})

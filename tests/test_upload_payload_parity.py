@@ -31,6 +31,7 @@ from tiktokflow.api.upload import (
     _normalize_music_id,
     _parse_put_object_response,
     _resolve_privacy,
+    build_video_tracking_events,
 )
 from tiktokflow.errors import InvalidRequest
 from tiktokflow.ios.device import IOSDevice
@@ -384,6 +385,34 @@ class TestAsyncUploadPayloads(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(ipc["images"][1]["uri"], "uri-1")
                     self.assertEqual(json.loads(data["image_post_info"]), ipc)
                     self.assertNotIn("visibility_type", data)
+
+
+    async def test_async_video_parity_and_gzip_options(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+            dev = IOSDevice(region="US")
+            t = _AsyncTransport(dev)
+            api = AsyncUploadAPI(t)
+            with patch.object(
+                api, "_vod_upload_file",
+                new=AsyncMock(return_value=("vid-async-parity", {"width": 720, "height": 1280, "duration": 2.0})),
+            ):
+                res = await api.upload_video(
+                    video, title="async parity", video_parity=True,
+                    gzip_body=True, video_cover_uri="cover-async",
+                )
+            self.assertEqual(res["status_code"], 0)
+            post_kw = _post_call(t, CREATE_AWEME)
+            self.assertTrue(post_kw["write"])
+            self.assertTrue(post_kw["full_sign"])
+            self.assertTrue(post_kw["gzip_body"])
+            data = post_kw["data"]
+            self.assertTrue(data["creation_id"].startswith(str(dev.device_id)))
+            self.assertEqual(data["duration"], "2.000")
+            self.assertEqual(data["video_cover_uri"], "cover-async")
+            self.assertEqual(data["shoot_way"], "direct_shoot")
+            self.assertEqual(data["video_cnt"], 1)
+            self.assertEqual(json.loads(data["tracking_events"]), json.loads(build_video_tracking_events()))
 
 
 def _authkey_bundle(
@@ -948,6 +977,144 @@ class TestAsyncAuthkeyHostAndRetry(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(apply_calls, 2)
             apply_urls = [u for u in t.requests if "Action=ApplyUploadInner" in u]
             self.assertTrue(all(u.startswith("https://vod-eu.tiktokv.com/") for u in apply_urls))
+
+
+class TestVideoParityPayload(unittest.TestCase):
+    def test_default_video_payload_stays_legacy_minimal_both_platforms(self) -> None:
+        for dev in (None, IOSDevice(region="US"), Device(region="US")):
+            with self.subTest(device=type(dev).__name__ if dev else "none"):
+                data = _build_video_create_params(
+                    "vid-1", {"Width": 1080, "Height": 1920}, title="hello",
+                    music_id="m1", dev=dev,
+                )
+                for absent in (
+                    "shoot_way", "tracking_events", "duration", "video_cnt",
+                    "pic_cnt", "is_multi_content", "is_draft", "retry_type",
+                    "mixed_type", "aigc_info", "c2pa_info",
+                    "all_creation_used_functions", "now_media_type",
+                    "file_fps", "video_cover_uri", "content_type", "aweme_type",
+                ):
+                    self.assertNotIn(absent, data)
+                self.assertEqual(str(uuid.UUID(data["creation_id"])), data["creation_id"])
+                self.assertEqual(data["text"], "hello")
+                self.assertEqual(data["video_width"], 1080)
+
+    def test_video_tracking_events_48_2_4_shape_and_validation(self) -> None:
+        self.assertEqual(
+            build_video_tracking_events(),
+            '{"content_source":"upload","music_id":"","prop_selected_from":"",'
+            '"last_group_id":"","from_item_id":"-1","follow_up_last_item_id":""}',
+        )
+        custom = build_video_tracking_events(
+            content_source=" shoot ", music_id="m9", prop_selected_from="prop",
+            last_group_id="g1", from_item_id="42", follow_up_last_item_id="7",
+        )
+        parsed = json.loads(custom)
+        self.assertEqual(list(parsed), [
+            "content_source", "music_id", "prop_selected_from",
+            "last_group_id", "from_item_id", "follow_up_last_item_id",
+        ])
+        self.assertEqual(parsed["content_source"], "shoot")
+        self.assertNotIn("record_result", parsed)
+        for bad in ("", "   ", None):
+            with self.subTest(bad=bad), self.assertRaises(InvalidRequest):
+                build_video_tracking_events(content_source=bad)  # type: ignore[arg-type]
+
+    def test_video_parity_preset_ios_and_android(self) -> None:
+        ios_dev = IOSDevice(region="US")
+        ios = _build_video_create_params(
+            "vid-ios", {"Width": 720, "Height": 1280, "duration": 4.25},
+            title="parity", hashtags=["fyp"], music_id="music-1",
+            privacy=2, cover_ts_ms=1500, dev=ios_dev, video_parity=True,
+            video_cover_uri="cover-uri",
+        )
+        self.assertTrue(ios["creation_id"].startswith(str(ios_dev.device_id)))
+        suffix = ios["creation_id"][len(str(ios_dev.device_id)):]
+        self.assertEqual(len(suffix), 14)
+        self.assertTrue(suffix.isdigit())
+        self.assertEqual(ios["shoot_way"], "direct_shoot")
+        self.assertEqual(ios["tracking_events"], build_video_tracking_events(music_id="music-1"))
+        self.assertEqual(ios["duration"], "4.250")
+        self.assertEqual(ios["video_cnt"], 1)
+        self.assertEqual(ios["pic_cnt"], 0)
+        self.assertEqual(ios["is_multi_content"], 0)
+        self.assertEqual(ios["is_draft"], 0)
+        self.assertEqual(ios["retry_type"], 0)
+        self.assertEqual(ios["mixed_type"], 0)
+        self.assertEqual(ios["aigc_info"], '{"aigc_label_type":0}')
+        self.assertEqual(json.loads(ios["c2pa_info"])["aigc_src"], "")
+        self.assertEqual(ios["all_creation_used_functions"], "select_music,high_quality_upload")
+        self.assertEqual(ios["all_editor_pro_used_functions"], "")
+        self.assertEqual(ios["now_media_type"], "video")
+        self.assertEqual(ios["file_fps"], "30.00")
+        self.assertEqual(ios["video_cover_uri"], "cover-uri")
+        self.assertEqual(ios["music_id"], "music-1")
+        self.assertEqual(ios["is_private"], 2)
+        self.assertEqual(ios["initial_privacy_status"], "friend")
+        # unverified values are not guessed
+        self.assertNotIn("content_type", ios)
+        self.assertNotIn("aweme_type", ios)
+
+        android_dev = Device(region="US")
+        android = _build_video_create_params(
+            "vid-android", {}, title="parity", dev=android_dev, video_parity=True,
+        )
+        self.assertEqual(str(uuid.UUID(android["creation_id"])), android["creation_id"])
+        self.assertEqual(android["video_cover_uri"], "null")
+        self.assertEqual(android["music_id"], "")
+        self.assertEqual(android["tracking_events"], build_video_tracking_events())
+        self.assertEqual(android["duration"], "0.000")
+        self.assertEqual(android["all_creation_used_functions"], "high_quality_upload")
+
+    def test_video_parity_explicit_creation_id_and_extra_fields(self) -> None:
+        data = _build_video_create_params(
+            "vid-2", {}, title="x", video_parity=True,
+            creation_id="283093586729535944820261225120000",
+            extra_fields={"content_type": "video", "aweme_type": 0},
+        )
+        self.assertEqual(data["creation_id"], "283093586729535944820261225120000")
+        self.assertEqual(data["content_type"], "video")
+        self.assertEqual(data["aweme_type"], 0)
+        with self.assertRaises(InvalidRequest):
+            _build_video_create_params("vid-2", {}, title="x", creation_id="   ")
+        with self.assertRaises(InvalidRequest):
+            _build_video_create_params(
+                "vid-2", {}, title="x", video_parity=True, extra_fields=["bad"],  # type: ignore[arg-type]
+            )
+
+    def test_sync_upload_video_parity_and_gzip_options(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            video = _write_media(td, ["clip.mp4"])[0]
+            dev = IOSDevice(region="US")
+            t = _SyncTransport(dev)
+            api = UploadAPI(t)
+            with patch.object(
+                api, "_vod_upload_file",
+                return_value=("vid-sync", {"Width": 1080, "Height": 1920, "duration": 3.5}),
+            ):
+                res = api.upload_video(
+                    video, title="sync parity", video_parity=True,
+                    gzip_body=True, video_cover_uri="cover-sync",
+                )
+            self.assertEqual(res["status_code"], 0)
+            post_kw = _post_call(t, CREATE_AWEME)
+            self.assertTrue(post_kw["write"])
+            self.assertTrue(post_kw["full_sign"])
+            self.assertTrue(post_kw["gzip_body"])
+            data = post_kw["data"]
+            self.assertTrue(data["creation_id"].startswith(str(dev.device_id)))
+            self.assertEqual(data["duration"], "3.500")
+            self.assertEqual(data["video_cover_uri"], "cover-sync")
+            self.assertEqual(data["video_cnt"], 1)
+            self.assertEqual(json.loads(data["tracking_events"])["content_source"], "upload")
+
+            # default call keeps legacy kwargs (no gzip_body passed)
+            t.calls.clear()
+            with patch.object(api, "_vod_upload_file", return_value=("vid-legacy", {})):
+                api.upload_video(video, title="legacy")
+            legacy_kw = _post_call(t, CREATE_AWEME)
+            self.assertNotIn("gzip_body", legacy_kw)
+            self.assertNotIn("shoot_way", legacy_kw["data"])
 
 
 if __name__ == "__main__":

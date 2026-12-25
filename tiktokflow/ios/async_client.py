@@ -166,11 +166,15 @@ class AsyncIOSClient:
         include_did_cert: bool = False,
         include_dsign: bool = False,
     ):
-        """Mint a fresh iOS device (if needed) and run the MSSDK cold start asynchronously.
+        """Mint a fresh iOS device (if needed) and run supported iOS enrollment asynchronously.
 
-        Set ``include_dsign=True`` to also attempt ``/service/2/dsign/`` when
-        ``device_token`` or ``dtoken_sign`` is missing and ``device_id``/
-        ``install_id`` exist (safe for authenticated imported sessions).
+        The hosted ``/v1/mssdk/build`` builder only produces Android 48.x MSSDK
+        bodies, so iOS MSSDK steps (``get_seed``/``get_token``/``ri_report``)
+        are reported as skipped instead of being sent to the iOS host. Set
+        ``include_dsign=True`` to bootstrap ``device_token``/``dtoken_sign``
+        via ``/service/2/dsign/`` when missing and ``device_id``/``install_id``
+        exist (safe for authenticated imported sessions). For iOS,
+        ``report.ready`` reflects the device-guard pair (``dtoken_sign_ok``).
         """
         from ..api.enrollment import AsyncEnrollment
         from ..errors import InvalidRequest

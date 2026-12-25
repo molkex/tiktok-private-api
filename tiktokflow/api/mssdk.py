@@ -17,7 +17,7 @@ import logging
 from typing import Any
 
 from ..core.region import resolve_domain_selection
-from ..errors import ServerError
+from ..errors import InvalidRequest, ServerError
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,32 @@ MSSDK_LEGACY_VERSION_CODE = "84019488"
 MSSDK_LC_ID = "2142840551"
 IOS_MSSDK_VERSION = "v05.03.03-alpha.1-ov-iOS"
 IOS_MSSDK_LC_ID = "466012054"
+IOS_MSSDK_UNSUPPORTED_REASON = (
+    "iOS MSSDK request bodies are not supported by the hosted /v1/mssdk/build "
+    "builder (Android 48.0.4 wire format only); use iOS /service/2/dsign/ "
+    "(IOSClient.refresh_device_guard) for device-guard enrollment, or pass an "
+    "explicit payload bytes"
+)
+IOS_MSSDK_SKIP_STATUS = "skipped:ios_mssdk_unsupported"
+
+
+def _is_ios_device(device: Any) -> bool:
+    """True when ``device`` identifies as an iOS/iPhone client."""
+    plat = str(getattr(device, "device_platform", "") or "").strip().lower()
+    return plat in ("iphone", "ios")
+
+
+def _reject_ios_mssdk(device: Any, endpoint: str, payload: Any = None) -> None:
+    """Refuse to send Android-built MSSDK bodies to iOS endpoints.
+
+    ``/v1/mssdk/build`` only implements the Android 48.0.4 MSSDK wire format.
+    Pairing that body with iOS query parameters makes TikTok's iOS MSSDK host
+    answer envelope ``status_code=9`` (and sometimes HTTP 403/AuthError), so
+    fail fast with a clear diagnostic instead. An explicit ``payload`` is
+    treated as an advanced caller-supplied escape hatch.
+    """
+    if payload is None and _is_ios_device(device):
+        raise InvalidRequest(f"{endpoint}: {IOS_MSSDK_UNSUPPORTED_REASON}")
 
 
 def _resolve_mssdk_base(device: Any) -> str:
@@ -236,6 +262,7 @@ def _resolve_signer(transport: Any) -> Any:
 def _build_body_sync(transport: Any, endpoint: str, payload: bytes | dict[str, Any] | None) -> tuple[bytes, dict[str, str] | None]:
     if payload is not None:
         return _payload_bytes(payload), ({"Content-Type": "application/octet-stream"} if isinstance(payload, (bytes, bytearray)) else None)
+    _reject_ios_mssdk(getattr(transport, "device", None), endpoint, payload)
     signer = _resolve_signer(transport)
     builder = getattr(signer, "build_mssdk", None) if signer is not None else None
     if callable(builder):
@@ -252,6 +279,7 @@ def _build_body_sync(transport: Any, endpoint: str, payload: bytes | dict[str, A
 async def _build_body_async(transport: Any, endpoint: str, payload: bytes | dict[str, Any] | None) -> tuple[bytes, dict[str, str] | None]:
     if payload is not None:
         return _payload_bytes(payload), ({"Content-Type": "application/octet-stream"} if isinstance(payload, (bytes, bytearray)) else None)
+    _reject_ios_mssdk(getattr(transport, "device", None), endpoint, payload)
     signer = _resolve_signer(transport)
     builder = getattr(signer, "build_mssdk", None) if signer is not None else None
     if callable(builder):
