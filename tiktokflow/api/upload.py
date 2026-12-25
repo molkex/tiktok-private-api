@@ -798,6 +798,7 @@ class UploadAPI:
         align_exif: bool = False,
         strip_gps: bool = True,
         create_endpoint: str | None = None,
+        photo_payload_mode: Literal["default", "v084"] = "default",
     ) -> dict[str, Any]:
         """Photo & iOS Live Photo carousel: authkey -> ImageX ApplyImageUpload ->
         POST bytes -> ImageX CommitImageUpload per still (plus VOD upload per
@@ -838,12 +839,19 @@ class UploadAPI:
 
         Pass ``create_endpoint`` to explicitly override the publish endpoint
         (defaults to ``/aweme/v1/create/photo/`` on iOS and
-        ``/aweme/v1/create/aweme/`` on Android)."""
+        ``/aweme/v1/create/aweme/`` on Android).
+
+        Pass ``photo_payload_mode="v084"`` to opt into the pre-v0.8.5 photo
+        create payload shape: it omits ``image_post_info``, ``photo_mode`` and
+        an empty ``music_id`` key from the create request (all other fields,
+        including Live Photo metadata and carousel fields, are unchanged).
+        ``"default"`` keeps the current payload verbatim."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
         slides = [_normalize_photo_slide(entry) for entry in paths]
         has_live_photo = any(isinstance(s, LivePhotoSlide) for s in slides)
         source = _validate_creation_source(creation_source)
+        payload_mode = _validate_photo_payload_mode(photo_payload_mode)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
 
@@ -921,6 +929,7 @@ class UploadAPI:
             privacy=privacy,
             cover_index=cover_index,
             disable_comment=disable_comment,
+            photo_payload_mode=payload_mode,
         )
         data_params = _apply_photo_creation_source(
             data_params,
@@ -1263,6 +1272,7 @@ DEFAULT_PHOTO_SHOOT_WAY = "direct_shoot"
 DEFAULT_PHOTO_CONTENT_SOURCE = "upload"
 DEFAULT_PHOTO_RECORD_RESULT = "video"
 CREATION_SOURCES = ("gallery", "camera")
+PHOTO_PAYLOAD_MODES = ("default", "v084")
 CAMERA_PHOTO_CONTENT_SOURCE = "shoot"
 CAMERA_PHOTO_NOW_MEDIA_TYPE = "photo"
 GALLERY_PHOTO_NOW_MEDIA_TYPE = "post"
@@ -1276,6 +1286,19 @@ def _validate_creation_source(creation_source: str) -> str:
             f"expected one of {', '.join(repr(s) for s in CREATION_SOURCES)}"
         )
     return creation_source
+
+
+def _validate_photo_payload_mode(photo_payload_mode: str) -> str:
+    """Validate ``photo_payload_mode`` (``"default"`` or ``"v084"``)."""
+    if (
+        not isinstance(photo_payload_mode, str)
+        or photo_payload_mode not in PHOTO_PAYLOAD_MODES
+    ):
+        raise InvalidRequest(
+            f"invalid photo_payload_mode: {photo_payload_mode!r}; "
+            f"expected one of {', '.join(repr(m) for m in PHOTO_PAYLOAD_MODES)}"
+        )
+    return photo_payload_mode
 
 
 def build_camera_creation_overrides(*, music_id: str = "") -> dict[str, Any]:
@@ -1608,7 +1631,9 @@ def _build_photo_create_params(
     privacy: int = 0,
     cover_index: int = 0,
     disable_comment: bool = False,
+    photo_payload_mode: str = "default",
 ) -> dict[str, Any]:
+    payload_mode = _validate_photo_payload_mode(photo_payload_mode)
     cover_idx = min(max(int(cover_index), 0), len(image_items) - 1)
     cover_payload = dict(image_items[cover_idx])
     if isinstance(cover_payload.get("live_photo"), dict):
@@ -1729,6 +1754,13 @@ def _build_photo_create_params(
             "music_end_time": 500,
             "is_upload_audio_track": 1,
         })
+    if payload_mode == "v084":
+        # Pre-v0.8.5 wire shape: these three fields were added in v0.8.5
+        # (c1d12a9) and are the only create/photo body diff vs v0.8.4.
+        data_params.pop("image_post_info", None)
+        data_params.pop("photo_mode", None)
+        if not music_id:
+            data_params.pop("music_id", None)
     return data_params
 
 

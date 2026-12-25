@@ -46,6 +46,7 @@ from .upload import (
     LIVE_PHOTO_TYPE_LIVE,  # noqa: F401 — public re-export
     LIVE_PHOTO_TYPE_LOOP,  # noqa: F401 — public re-export
     LIVE_PHOTO_TYPE_STATIC,  # noqa: F401 — public re-export
+    PHOTO_PAYLOAD_MODES,  # noqa: F401 — public re-export
     UPLOAD_AUTHKEY,
     VOD_SERVICE_IMAGEX,
     VOD_SERVICE_VOD,
@@ -75,6 +76,7 @@ from .upload import (
     _photo_create_endpoint,
     _prepare_still_image_bytes,
     _validate_creation_source,
+    _validate_photo_payload_mode,
     _video_create_endpoint,
     apply_creation_source_overrides,  # noqa: F401 — public re-export
     build_camera_creation_overrides,  # noqa: F401 — public re-export
@@ -1000,6 +1002,7 @@ class AsyncUploadAPI:
         align_exif: bool = False,
         strip_gps: bool = True,
         create_endpoint: str | None = None,
+        photo_payload_mode: Literal["default", "v084"] = "default",
     ) -> dict[str, Any]:
         """Photo & iOS Live Photo carousel: authkey -> ImageX ApplyImageUpload ->
         POST bytes -> CommitImageUpload per still (plus VOD upload per companion
@@ -1009,12 +1012,17 @@ class AsyncUploadAPI:
         Accepts regular image paths, ``.pvt`` Live Photo bundle directories,
         :class:`LivePhotoSlide`, ``(still, motion)`` tuples, or mappings with
         ``"still"`` and ``"motion"`` keys. Does not require ``enroll()`` or
-        ``refresh_device_guard()``."""
+        ``refresh_device_guard()``.
+
+        Pass ``photo_payload_mode="v084"`` to opt into the pre-v0.8.5 photo
+        create payload shape (omit ``image_post_info``, ``photo_mode`` and an
+        empty ``music_id`` key; see :meth:`UploadAPI.upload_photo`)."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
         slides = [await asyncio.to_thread(_normalize_photo_slide, entry) for entry in paths]
         has_live_photo = any(isinstance(s, LivePhotoSlide) for s in slides)
         source = _validate_creation_source(creation_source)
+        payload_mode = _validate_photo_payload_mode(photo_payload_mode)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
 
@@ -1088,6 +1096,7 @@ class AsyncUploadAPI:
             privacy=privacy,
             cover_index=cover_index,
             disable_comment=disable_comment,
+            photo_payload_mode=payload_mode,
         )
         data_params = _apply_photo_creation_source(
             data_params,
