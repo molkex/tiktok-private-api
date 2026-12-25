@@ -70,14 +70,21 @@ class _FakeTransport:
 
 class TestIOS48ProfileParity(unittest.TestCase):
     def test_48_builds_use_live_pba_encode_and_oec_cs_sdk_version(self) -> None:
-        for ver in ("48.0.0", "48.2.0", "48.3.0"):
+        expected = {
+            "48.0.0": ("0020", "2.4.4"),
+            "48.2.0": ("0020", "2.4.4"),
+            "48.3.0": ("4020", "2.4.5"),
+        }
+        for ver, (exp_pba, exp_bdt) in expected.items():
             build = IOS_BUILDS[ver]
-            self.assertEqual(build.pba_encode, "0020")
+            self.assertEqual(build.pba_encode, exp_pba)
+            self.assertEqual(build.bdturing_sdk_version, exp_bdt)
             self.assertEqual(build.oec_cs_sdk_version, "v10.03.04_V67")
 
             dev = IOSDevice(app_version=ver, region="PL")
             hdrs = dev.headers()
-            self.assertEqual(hdrs["x-tt-pba-encode"], "0020")
+            self.assertEqual(hdrs["x-tt-pba-encode"], exp_pba)
+            self.assertEqual(hdrs["x-vc-bdturing-sdk-version"], exp_bdt)
             self.assertEqual(hdrs["oec-cs-sdk-version"], "v10.03.04_V67")
 
     def test_ios_4830_build_profile_and_device(self) -> None:
@@ -88,13 +95,13 @@ class TestIOS48ProfileParity(unittest.TestCase):
         b4820 = get_ios_build("48.2.0")
         self.assertEqual(b4830.app_version, "48.3.0")
         self.assertEqual(b4830.build_number, "483034")
+        self.assertEqual(b4830.bdturing_sdk_version, "2.4.5")
+        self.assertEqual(b4830.pba_encode, "4020")
         for field in (
             "os_api",
             "oec_cs_sdk_version",
             "oec_vc_sdk_version",
-            "bdturing_sdk_version",
             "passport_sdk_version",
-            "pba_encode",
             "impersonate",
             "cronet_version",
             "ttnet_version",
