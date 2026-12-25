@@ -4,6 +4,12 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-26
+
+### Added
+- **Multi-account OAuth DirectPost publisher (`api/direct_post_oauth.py`):** refresh-token flow (sync/async), JSON token store (`0600` + secret masking), account selection/auto-refresh with rotation, publish retries, status polling, and `DirectPostQueue` / `AsyncDirectPostQueue`; CLI `direct-post-accounts` + `--account`/`--accounts-file`; MCP `account`/`accounts_file` on direct-post tools.
+- **iOS `48.3.0` live wire parity:** live common params (32 keys, search-stream 28), RU PNS `RU|2017370|524894`, `content_language`, `tt-request-time`, `X-SS-Cookie`, `x-ttnet-request-api-type`, `x-metasec-*`, `pns-att-enable=""`, `x-tt-request-tag: n=0`; `SearchAPI.general_stream()` / `general(endpoint="auto"|"legacy"|"stream")` using `POST /aweme/v2/search/general/stream/` with legacy fallback.
+
 ## [0.9.4] - 2026-12-26
 
 ### Added

@@ -49,7 +49,7 @@ from .errors import (
     WebUnavailableError,
 )
 
-__version__ = "0.9.4"
+__version__ = "0.9.5"
 
 SIGNING_SERVER_ENV = "TIKTOKFLOW_SIGNING_SERVER"
 WEB_SIGNING_ENV = "TIKTOKFLOW_WEB_SIGNING"
