@@ -15,12 +15,53 @@ Soft-blocked (need MetaSec/login):
 """
 from __future__ import annotations
 
-from typing import Any
+import random
+from typing import Any, Mapping
 
 from ..core.constants import SEARCH_BASE, USDS_BASE
 from ..core.region import resolve_search_base_url
 from ..errors import AuthError, InvalidRequest, ServerError
 from ..transport.base import MobileTransport
+
+
+def _new_search_session_id() -> str:
+    """Return a 19-digit numeric search session id for stream search."""
+    return str(random.randint(10**18, 10**19 - 1))
+
+
+def _build_general_stream_fields(
+    keyword: str,
+    *,
+    offset: int = 0,
+    count: int = 10,
+    search_source: str = "unknown",
+    query_correct_type: int = 1,
+    is_filter_search: int = 0,
+    search_session_id: str = "",
+    extra_fields: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "keyword": keyword,
+        "offset": offset,
+        "count": count,
+        "search_source": search_source,
+        "search_session_id": search_session_id or _new_search_session_id(),
+        "query_correct_type": query_correct_type,
+        "is_filter_search": is_filter_search,
+    }
+    if extra_fields:
+        fields.update({k: v for k, v in extra_fields.items() if v is not None})
+    return fields
+
+
+_GENERAL_STREAM_PATH = "/aweme/v2/search/general/stream/"
+_GENERAL_STREAM_HEADERS = {
+    "Content-Type": "application/x-www-form-urlencoded",
+    "x-ttnet-request-api-type": "request_api_type_stream",
+    "x-metasec-event-source": "native",
+    "x-metasec-tspk-non-native": "1",
+    "pns-att-enable": "",
+}
 
 
 class SearchAPI:
@@ -49,6 +90,59 @@ class SearchAPI:
             fallback = SEARCH_BASE if primary != SEARCH_BASE else USDS_BASE
             return self._t.get(f"{fallback}{path}", params=params)
 
+    def _search_post(
+        self,
+        path: str,
+        *,
+        data: dict[str, Any],
+        headers: dict[str, str],
+    ) -> dict[str, Any]:
+        primary = self._search_base()
+        try:
+            return self._t.post(
+                f"{primary}{path}",
+                data=data,
+                headers=headers,
+                common_variant="search_stream",
+            )
+        except (AuthError, ServerError):
+            fallback = SEARCH_BASE if primary != SEARCH_BASE else USDS_BASE
+            return self._t.post(
+                f"{fallback}{path}",
+                data=data,
+                headers=headers,
+                common_variant="search_stream",
+            )
+
+    def general_stream(
+        self,
+        keyword: str,
+        *,
+        offset: int = 0,
+        count: int = 10,
+        search_source: str = "unknown",
+        query_correct_type: int = 1,
+        is_filter_search: int = 0,
+        search_session_id: str = "",
+        extra_fields: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """POST /aweme/v2/search/general/stream/ — iOS 48.3.0 search stream."""
+        fields = _build_general_stream_fields(
+            keyword,
+            offset=offset,
+            count=count,
+            search_source=search_source,
+            query_correct_type=query_correct_type,
+            is_filter_search=is_filter_search,
+            search_session_id=search_session_id,
+            extra_fields=extra_fields,
+        )
+        return self._search_post(
+            _GENERAL_STREAM_PATH,
+            data=fields,
+            headers=dict(_GENERAL_STREAM_HEADERS),
+        )
+
     def general(
         self,
         keyword: str,
@@ -58,8 +152,36 @@ class SearchAPI:
         search_source: str = "normal_search",
         query_type: int = 0,
         is_filter_search: int = 0,
+        endpoint: str = "auto",
+        fallback: bool = True,
     ) -> dict[str, Any]:
-        """/aweme/v1/general/search/single/ — universal search."""
+        """Universal search.
+
+        ``endpoint="auto"`` uses the live iOS 48.3.0 stream endpoint and falls
+        back to the legacy ``/aweme/v1/general/search/single/`` GET on failure.
+        ``endpoint="legacy"`` / ``endpoint="stream"`` force one path.
+        """
+        if endpoint not in ("auto", "legacy", "stream"):
+            raise InvalidRequest(f"unknown search endpoint: {endpoint!r}")
+        dev = getattr(self._t, "device", None)
+        use_stream = endpoint == "stream" or (
+            endpoint == "auto" and str(getattr(dev, "app_version", "") or "") == "48.3.0"
+        )
+        if use_stream:
+            try:
+                return self.general_stream(
+                    keyword,
+                    offset=offset,
+                    count=count,
+                    search_source=(
+                        "unknown" if search_source == "normal_search" else search_source
+                    ),
+                    query_correct_type=query_type or 1,
+                    is_filter_search=is_filter_search,
+                )
+            except (AuthError, InvalidRequest, ServerError):
+                if not fallback:
+                    raise
         return self._search_get("/aweme/v1/general/search/single/", params={
             "keyword": keyword,
             "offset": offset,

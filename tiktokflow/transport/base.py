@@ -101,6 +101,16 @@ def _merge_headers(base: Mapping[str, str], *overlays: Mapping[str, str] | None)
     return merged
 
 
+def _device_common_params(device: Any, variant: str = "") -> dict[str, str]:
+    """Return common params, allowing endpoint-specific variants on newer devices."""
+    if variant:
+        try:
+            return device.common_params(variant=variant)
+        except TypeError:
+            pass
+    return device.common_params()
+
+
 def _device_signing_id_kwargs(device: Any) -> dict[str, Any]:
     """Return optional ``aid`` / ``license_id`` kwargs when set on ``device``.
 
@@ -411,6 +421,7 @@ class MobileTransport:
         argus_proto: dict[str, Any] | None = None,
         raw: bool = False,
         gzip_body: bool = False,
+        common_variant: str = "",
     ) -> Any:
         from curl_cffi.requests import Session as CffiSession
 
@@ -424,7 +435,7 @@ class MobileTransport:
 
         last_resp = None
         for attempt in range(retries):
-            merged = dict(self.device.common_params())
+            merged = _device_common_params(self.device, common_variant)
             if skip_app_id:
                 merged.pop("aid", None)
                 merged.pop("app_name", None)
@@ -510,6 +521,7 @@ class MobileTransport:
         sign_mode: str = "",
         argus_proto: dict[str, Any] | None = None,
         gzip_body: bool = False,
+        common_variant: str = "",
     ) -> Any:
         if self.rate_limiter is not None:
             self.rate_limiter.acquire(path if self.rate_limiter.per_endpoint else None)
@@ -542,6 +554,7 @@ class MobileTransport:
                 argus_proto=argus_proto,
                 raw=raw,
                 gzip_body=gzip_body,
+                common_variant=common_variant,
             )
 
         use_full_sign = self.full_sign if full_sign is None else full_sign
@@ -567,7 +580,7 @@ class MobileTransport:
                     base_hdrs["Cookie"] = cookie
                 hdrs = _merge_headers(base_hdrs, headers)
             else:
-                merged_params = dict(self.device.common_params())
+                merged_params = _device_common_params(self.device, common_variant)
                 if skip_app_id:
                     merged_params.pop("aid", None)
                     merged_params.pop("app_name", None)

@@ -85,6 +85,7 @@ class IOSDevice:
     resolution: str = ""
     dpi: int = 460
     language: str = ""
+    content_language: str = ""
     region: str = ""
     sys_region: str = ""
     op_region: str = ""
@@ -112,6 +113,11 @@ class IOSDevice:
     store_country_code: str = ""
     store_country_sign: str = ""
     store_idc: str = ""
+    pns_region: str = ""
+    buyer_token: str = ""
+    passport_csrf_token: str = ""
+    passport_csrf_token_default: str = ""
+    tt_session_tlb_tag: str = ""
     dtoken_sign: str = ""
     ts_sign: str = ""
     guard_priv_d: str = ""
@@ -156,6 +162,8 @@ class IOSDevice:
 
     def __post_init__(self):
         self._os_api_explicit = bool(self.os_api)
+        self._carrier_region_explicit = bool(self.carrier_region)
+        self._mcc_mnc_explicit = bool(self.mcc_mnc)
         self._registered = bool(self.device_token)
         if not self.device_id:
             self.device_id = _random_digits(19)
@@ -332,6 +340,14 @@ class IOSDevice:
             parts.append(f"cmpl_token={self.cmpl_token}")
         if self.msToken:
             parts.append(f"msToken={self.msToken}")
+        if self.buyer_token:
+            parts.append(f"BUYER_TOKEN={self.buyer_token}")
+        if self.passport_csrf_token:
+            parts.append(f"passport_csrf_token={self.passport_csrf_token}")
+        if self.passport_csrf_token_default:
+            parts.append(f"passport_csrf_token_default={self.passport_csrf_token_default}")
+        if self.tt_session_tlb_tag:
+            parts.append(f"tt_session_tlb_tag={self.tt_session_tlb_tag}")
         idc = self.store_idc or (resolve_region(self.region).default_idc if self.region else "")
         region_src = "uid" if self.is_authenticated else "did"
         if self.store_country_code:
@@ -347,6 +363,11 @@ class IOSDevice:
     @property
     def is_authenticated(self) -> bool:
         return bool(self.session_id)
+
+    @property
+    def uses_live_483_wire(self) -> bool:
+        """True for the live-captured iOS 48.3.0 wire shape."""
+        return str(self.app_version or "") == "48.3.0"
 
     def update_session(
         self,
@@ -375,6 +396,14 @@ class IOSDevice:
                 self.cmpl_token = cookies["cmpl_token"]
             if cookies.get("sid_guard"):
                 self.sid_guard = cookies["sid_guard"]
+            if cookies.get("BUYER_TOKEN"):
+                self.buyer_token = cookies["BUYER_TOKEN"]
+            if cookies.get("passport_csrf_token"):
+                self.passport_csrf_token = cookies["passport_csrf_token"]
+            if cookies.get("passport_csrf_token_default"):
+                self.passport_csrf_token_default = cookies["passport_csrf_token_default"]
+            if cookies.get("tt_session_tlb_tag"):
+                self.tt_session_tlb_tag = cookies["tt_session_tlb_tag"]
             idc = cookies.get("store-idc") or cookies.get("tt-target-idc")
             if idc:
                 self.store_idc = idc.lower()
@@ -400,7 +429,9 @@ class IOSDevice:
             if response_data.get("token"):
                 self.token = response_data["token"]
 
-    def common_params(self) -> dict[str, str]:
+    def common_params(self, *, variant: str = "") -> dict[str, str]:
+        if self.uses_live_483_wire:
+            return self._common_params_483(variant=variant)
         now = time.time()
         ts_ms = str(int(now * 1000))
         ts_s = str(int(now))
@@ -467,7 +498,66 @@ class IOSDevice:
             params["ttnet_version"] = build.ttnet_version
         return params
 
+    def _common_params_483(self, *, variant: str = "") -> dict[str, str]:
+        """Exact 32-key live iOS 48.3.0 common block (28 on search stream)."""
+        if "x" in self.resolution:
+            screen_width = self.resolution.split("x")[0]
+        elif "*" in self.resolution:
+            screen_width = self.resolution.split("*")[0]
+        else:
+            screen_width = "1179"
+        prof = resolve_region(self.region)
+        content_language = self.content_language or prof.content_language or self.language
+        params = {
+            "version_code": self.version_code or self.app_version,
+            "language": self.language,
+            "app_name": TIKTOK_APP_NAME,
+            "app_version": self.app_version,
+            "op_region": self.op_region or self.region,
+            "carrier_region": (
+                self.carrier_region
+                if getattr(self, "_carrier_region_explicit", bool(self.carrier_region))
+                else ""
+            ),
+            "residence": self.residence or self.region,
+            "channel": self.channel,
+            "mcc_mnc": (
+                self.mcc_mnc
+                if getattr(self, "_mcc_mnc_explicit", bool(self.mcc_mnc))
+                else ""
+            ),
+            "tz_offset": self.timezone_offset,
+            "device_id": self.device_id,
+            "account_region": (self.store_country_code or self.region).lower(),
+            "sys_region": self.sys_region or self.region,
+            "aid": TIKTOK_AID,
+            "locale": self.locale,
+            "screen_width": screen_width,
+            "uoo": "1",
+            "openudid": self.openudid,
+            "cdid": self.cdid,
+            "os_api": self.os_api or "18",
+            "idfv": self.idfv,
+            "ac": "WIFI",
+            "os_version": self.os_version,
+            "app_language": self.language,
+            "content_language": content_language,
+            "tz_name": self.timezone_name,
+            "current_region": self.current_region or self.region,
+            "device_platform": "iphone",
+            "build_number": self.build_number or IOS_BUILD_NUMBER,
+            "device_type": self.device_type,
+            "iid": self.iid,
+            "idfa": self.idfa,
+        }
+        if variant == "search_stream":
+            for key in ("openudid", "cdid", "idfv", "idfa"):
+                params.pop(key, None)
+        return params
+
     def headers(self, *, method: str = "GET") -> dict[str, str]:
+        if self.uses_live_483_wire:
+            return self._headers_483(method=method)
         ts_ms = str(int(time.time() * 1000))
         build = get_ios_build(self.app_version)
         prof = resolve_region(self.region)
@@ -495,7 +585,7 @@ class IOSDevice:
         if method == "POST":
             hdrs["content-type"] = "application/x-www-form-urlencoded"
 
-        pns_region = prof.pns_region
+        pns_region = self.pns_region or prof.pns_region
         if pns_region:
             hdrs["rpc-persist-pns-region-1"] = pns_region
             hdrs["rpc-persist-pns-region-2"] = pns_region
@@ -512,6 +602,45 @@ class IOSDevice:
             hdrs["Cookie"] = cookie
         return hdrs
 
+    def _headers_483(self, *, method: str = "GET") -> dict[str, str]:
+        """Live-captured iOS 48.3.0 signed-request header set."""
+        ts_ms = str(int(time.time() * 1000))
+        build = get_ios_build(self.app_version)
+        prof = resolve_region(self.region)
+        hdrs = {
+            "User-Agent": self.user_agent,
+            "x-tt-pba-encode": build.pba_encode,
+            "x-vc-bdturing-sdk-version": build.bdturing_sdk_version,
+            "oec-cs-sdk-version": build.oec_cs_sdk_version,
+            "oec-vc-sdk-version": build.oec_vc_sdk_version,
+            "passport-sdk-version": build.passport_sdk_version,
+            "sdk-version": "2",
+            "tt-request-time": ts_ms,
+            "pns-att-enable": "",
+            "x-tt-request-tag": "n=0",
+            "x-ttnet-request-api-type": "request_api_type_json",
+            "x-metasec-event-source": "native",
+            "x-metasec-tspk-original-url": "",
+            "x-metasec-tspk-task-id": str(random.randint(100000, 999999999)),
+            "x-metasec-tspk-non-native": "1",
+        }
+        if method == "POST":
+            hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+        pns_region = self.pns_region or prof.pns_region
+        if pns_region:
+            hdrs["rpc-persist-pns-region-1"] = pns_region
+            hdrs["rpc-persist-pns-region-2"] = pns_region
+            hdrs["rpc-persist-pns-region-3"] = pns_region
+        if self.opti_ut:
+            hdrs["x-opti-ut"] = self.opti_ut
+        if self.token:
+            hdrs["x-tt-token"] = self.token
+        cookie = self.cookie_string()
+        if cookie:
+            hdrs["Cookie"] = cookie
+            hdrs["X-SS-Cookie"] = cookie
+        return hdrs
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -520,7 +649,10 @@ class IOSDevice:
         kwargs = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         extra = data.get("extra_info")
         if isinstance(extra, dict):
-            for field_name in ("sys_region", "op_region", "residence", "current_region", "store_country_sign"):
+            for field_name in (
+                "sys_region", "op_region", "residence", "current_region",
+                "store_country_sign", "content_language", "pns_region",
+            ):
                 if not kwargs.get(field_name) and extra.get(field_name):
                     kwargs[field_name] = str(extra[field_name]).strip()
         if not kwargs.get("store_country_sign"):
@@ -616,12 +748,20 @@ class IOSDevice:
                 "ttreq": secrets.get("TIKTOK_IOS_TTREQ"),
                 "cmpl_token": secrets.get("TIKTOK_IOS_CMPL_TOKEN"),
                 "msToken": secrets.get("TIKTOK_IOS_MSTOKEN"),
+                "BUYER_TOKEN": secrets.get("TIKTOK_IOS_BUYER_TOKEN"),
+                "passport_csrf_token": secrets.get("TIKTOK_IOS_PASSPORT_CSRF_TOKEN"),
+                "passport_csrf_token_default": secrets.get("TIKTOK_IOS_PASSPORT_CSRF_TOKEN_DEFAULT"),
+                "tt_session_tlb_tag": secrets.get("TIKTOK_IOS_SESSION_TLB_TAG"),
             }
             cookie = "; ".join(f"{k}={v}" for k, v in _ck.items() if v)
         if not cookie:
             cookie = secrets.get("TIKTOK_COOKIE_STRING", "")  # Android fallback
         if cookie:
             self.import_cookies(cookie)
+        if secrets.get("TIKTOK_IOS_CONTENT_LANGUAGE"):
+            self.content_language = secrets["TIKTOK_IOS_CONTENT_LANGUAGE"]
+        if secrets.get("TIKTOK_IOS_PNS_REGION"):
+            self.pns_region = secrets["TIKTOK_IOS_PNS_REGION"]
 
         # For token/signing params, never fall back to Android TIKTOK_*/TK_* keys
         # when an iOS session is present — a stale Android X-Tt-Token would be
@@ -699,6 +839,10 @@ class IOSDevice:
                 "cmpl_token": "cmpl_token",
                 "sid_guard": "sid_guard",
                 "multi_sids": "multi_sids",
+                "BUYER_TOKEN": "buyer_token",
+                "passport_csrf_token": "passport_csrf_token",
+                "passport_csrf_token_default": "passport_csrf_token_default",
+                "tt_session_tlb_tag": "tt_session_tlb_tag",
                 "install_id": "install_id",
                 "ttreq": "ttreq",
                 "store-country-code": "store_country_code",

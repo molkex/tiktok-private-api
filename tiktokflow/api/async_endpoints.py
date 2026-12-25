@@ -31,6 +31,11 @@ from ..core.media_meta import prepare_photo_bytes, strip_mp4_metadata
 from ..errors import AuthError, InvalidRequest, ServerError, TikTokError
 from ..transport.async_base import AsyncMobileTransport
 from ..transport.base import _parse_aweme_envelope
+from .search import (
+    _GENERAL_STREAM_HEADERS,
+    _GENERAL_STREAM_PATH,
+    _build_general_stream_fields,
+)
 from .upload import (
     CAMERA_PHOTO_CONTENT_SOURCE,  # noqa: F401 — public re-export
     CAMERA_PHOTO_NOW_MEDIA_TYPE,  # noqa: F401 — public re-export
@@ -133,13 +138,17 @@ class AsyncFeedAPI:
         pull_type: int = 0,
     ) -> dict[str, Any]:
         """/aweme/v2/feed/ — For You page (protobuf response)."""
+        headers = {
+            "Content-Type": "application/x-protobuf",
+            "get-svc": "1",
+        }
+        dev = getattr(self._t, "device", None)
+        if str(getattr(dev, "app_version", "") or "") == "48.3.0":
+            headers["x-ttnet-request-api-type"] = "request_api_type_binary"
         return await self._t.post("/aweme/v2/feed/", params={
             "count": count,
             "pull_type": pull_type,
-        }, headers={
-            "Content-Type": "application/x-protobuf",
-            "get-svc": "1",
-        })
+        }, headers=headers)
 
     async def following(
         self,
@@ -1260,11 +1269,86 @@ class AsyncSearchAPI:
             fallback = SEARCH_BASE if primary != SEARCH_BASE else USDS_BASE
             return await self._t.get(f"{fallback}{path}", params=params)
 
+    async def _search_post(
+        self,
+        path: str,
+        *,
+        data: dict[str, Any],
+        headers: dict[str, str],
+    ) -> dict[str, Any]:
+        primary = self._search_base()
+        try:
+            return await self._t.post(
+                f"{primary}{path}",
+                data=data,
+                headers=headers,
+                common_variant="search_stream",
+            )
+        except (AuthError, ServerError):
+            fallback = SEARCH_BASE if primary != SEARCH_BASE else USDS_BASE
+            return await self._t.post(
+                f"{fallback}{path}",
+                data=data,
+                headers=headers,
+                common_variant="search_stream",
+            )
+
+    async def general_stream(
+        self,
+        keyword: str,
+        *,
+        offset: int = 0,
+        count: int = 10,
+        search_source: str = "unknown",
+        query_correct_type: int = 1,
+        is_filter_search: int = 0,
+        search_session_id: str = "",
+        extra_fields: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """POST /aweme/v2/search/general/stream/ — iOS 48.3.0 search stream."""
+        fields = _build_general_stream_fields(
+            keyword,
+            offset=offset,
+            count=count,
+            search_source=search_source,
+            query_correct_type=query_correct_type,
+            is_filter_search=is_filter_search,
+            search_session_id=search_session_id,
+            extra_fields=extra_fields,
+        )
+        return await self._search_post(
+            _GENERAL_STREAM_PATH,
+            data=fields,
+            headers=dict(_GENERAL_STREAM_HEADERS),
+        )
+
     async def general(
         self, keyword: str, *, offset: int = 0, count: int = 10,
         search_source: str = "normal_search", query_type: int = 0,
-        is_filter_search: int = 0,
+        is_filter_search: int = 0, endpoint: str = "auto",
+        fallback: bool = True,
     ) -> dict[str, Any]:
+        if endpoint not in ("auto", "legacy", "stream"):
+            raise InvalidRequest(f"unknown search endpoint: {endpoint!r}")
+        dev = getattr(self._t, "device", None)
+        use_stream = endpoint == "stream" or (
+            endpoint == "auto" and str(getattr(dev, "app_version", "") or "") == "48.3.0"
+        )
+        if use_stream:
+            try:
+                return await self.general_stream(
+                    keyword,
+                    offset=offset,
+                    count=count,
+                    search_source=(
+                        "unknown" if search_source == "normal_search" else search_source
+                    ),
+                    query_correct_type=query_type or 1,
+                    is_filter_search=is_filter_search,
+                )
+            except (AuthError, InvalidRequest, ServerError):
+                if not fallback:
+                    raise
         return await self._search_get("/aweme/v1/general/search/single/", params={
             "keyword": keyword, "offset": offset, "count": count,
             "search_source": search_source, "query_type": query_type,

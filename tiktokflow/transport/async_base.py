@@ -23,6 +23,7 @@ from ..core.ratelimit import RateLimiter
 from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
 from .base import (
     GZIP_FORM_HEADERS,
+    _device_common_params,
     _device_signing_id_kwargs,
     _merge_headers,
     _parse_aweme_envelope,
@@ -255,6 +256,7 @@ class AsyncMobileTransport:
         sign_mode: str | None = None,
         argus_proto: dict[str, Any] | None = None,
         gzip_body: bool = False,
+        common_variant: str = "",
     ) -> Any:
         if self.rate_limiter is not None:
             await self.rate_limiter.async_acquire(
@@ -289,7 +291,7 @@ class AsyncMobileTransport:
                 base_hdrs["Cookie"] = cookie
             hdrs = _merge_headers(base_hdrs, headers)
         else:
-            merged_params = dict(self.device.common_params())
+            merged_params = _device_common_params(self.device, common_variant)
             if skip_app_id:
                 merged_params.pop("aid", None)
                 merged_params.pop("app_name", None)

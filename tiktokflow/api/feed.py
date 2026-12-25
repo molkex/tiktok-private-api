@@ -23,13 +23,17 @@ class FeedAPI:
         pull_type: int = 0,
     ) -> dict[str, Any]:
         """/aweme/v2/feed/ — For You page (protobuf response)."""
+        headers = {
+            "Content-Type": "application/x-protobuf",
+            "get-svc": "1",
+        }
+        dev = getattr(self._t, "device", None)
+        if str(getattr(dev, "app_version", "") or "") == "48.3.0":
+            headers["x-ttnet-request-api-type"] = "request_api_type_binary"
         return self._t.post("/aweme/v2/feed/", params={
             "count": count,
             "pull_type": pull_type,
-        }, headers={
-            "Content-Type": "application/x-protobuf",
-            "get-svc": "1",
-        })
+        }, headers=headers)
 
     def following(
         self,

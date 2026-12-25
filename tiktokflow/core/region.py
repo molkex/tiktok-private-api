@@ -20,6 +20,7 @@ class RegionProfile:
     default_idc: str
     carrier: str = ""
     mcc_mnc: str = ""
+    content_language: str = ""
 
 
 IDC_BASE_URLS: dict[str, str] = {
@@ -132,7 +133,7 @@ DEFAULT_CARRIERS: dict[str, tuple[str, str]] = {
 REGION_TABLE: dict[str, RegionProfile] = {
     "US": RegionProfile("US", "en", "en-US", "en-US,en;q=0.9", "America/New_York", "-18000", "US|6252001", "useast2a"),
     "UA": RegionProfile("UA", "uk", "uk-UA", "uk-UA,uk;q=0.9,en;q=0.8", "Europe/Kyiv", "7200", "UA|690791|703446", "alisg"),
-    "RU": RegionProfile("RU", "ru", "ru-RU", "ru-RU,ru;q=0.9,en;q=0.8", "Europe/Moscow", "10800", "RU|2017370", "alisg"),
+    "RU": RegionProfile("RU", "ru", "ru-RU", "ru-RU,ru;q=0.9,en;q=0.8", "Europe/Moscow", "10800", "RU|2017370|524894", "alisg", content_language="ru,uk"),
     "GB": RegionProfile("GB", "en", "en-GB", "en-GB,en;q=0.9", "Europe/London", "0", "GB|2635167", "maliva"),
     "DE": RegionProfile("DE", "de", "de-DE", "de-DE,de;q=0.9,en;q=0.8", "Europe/Berlin", "3600", "DE|2921044", "maliva"),
     "PL": RegionProfile("PL", "pl", "pl-PL", "pl-PL,pl;q=0.9,en;q=0.8", "Europe/Warsaw", "3600", "PL|798544", "maliva"),
@@ -226,6 +227,7 @@ def resolve_region(
             tz_offset=eff_offset,
             pns_region="",
             default_idc="",
+            content_language="",
         )
     base = REGION_TABLE.get(c) or RegionProfile(
         code=c,
@@ -260,6 +262,7 @@ def resolve_region(
         default_idc=base.default_idc,
         carrier=eff_carrier,
         mcc_mnc=eff_mcc_mnc,
+        content_language=base.content_language,
     )
 
 

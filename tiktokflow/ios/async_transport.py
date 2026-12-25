@@ -17,6 +17,7 @@ from ..transport.base import (
     GZIP_FORM_HEADERS,
     MAX_RETRIES,
     WRITE_MAX_RETRIES,
+    _device_common_params,
     _merge_headers,
     _parse_aweme_envelope_raw,
     _parse_retry_after,
@@ -246,6 +247,7 @@ class AsyncIOSTransport:
         sign_mode: str | None = None,
         argus_proto: dict[str, Any] | None = None,
         gzip_body: bool = False,
+        common_variant: str = "",
     ) -> Any:
         if self.rate_limiter is not None:
             await asyncio.to_thread(
@@ -290,7 +292,7 @@ class AsyncIOSTransport:
                     base_hdrs["Cookie"] = cookie
                 hdrs = _merge_headers(base_hdrs, headers)
             else:
-                merged_params = dict(self.device.common_params())
+                merged_params = _device_common_params(self.device, common_variant)
                 if skip_app_id:
                     merged_params.pop("aid", None)
                     merged_params.pop("app_name", None)

@@ -20,6 +20,11 @@ from .errors import (
     TikTokError,
 )
 from .api.direct_post import DirectPostAPI, VideoPost, VideoTransferError
+from .api.direct_post_oauth import (
+    OAuthTokenStore,
+    resolve_accounts_file,
+    resolve_direct_post_token as _resolve_oauth_token,
+)
 from .transport.signer import RemoteSigner
 
 DIRECT_POST_PRIVACY_LEVELS = (
@@ -1010,37 +1015,56 @@ def _resolve_direct_post_token(
     *,
     token_env: str = "TIKTOK_ACCESS_TOKEN",
     access_token_file: str = "",
+    accounts_file: str = "",
+    account: str = "",
 ) -> str:
-    """Read the OAuth user token from a file or env var without logging its value."""
-    if access_token_file:
-        try:
-            token = Path(access_token_file).expanduser().read_text(encoding="utf-8").strip()
-        except OSError:
-            raise AuthError(
-                "Could not read --access-token-file", http_status=401,
-            ) from None
-    else:
-        token = os.environ.get(token_env, "").strip()
-    if not token:
-        raise AuthError(
-            f"Missing OAuth access token: set {token_env} or pass --access-token-file",
-            http_status=401,
-        )
-    return token
+    """Read the OAuth user token from a file/env or owner-only account store.
+
+    The token value is never logged. When an accounts file/account is selected, an
+    expired access token is refreshed with the stored refresh_token using the
+    ``TIKTOK_CLIENT_KEY`` / ``TIKTOK_CLIENT_SECRET`` env vars (and the refreshed
+    token is persisted back to the store).
+    """
+    return _resolve_oauth_token(
+        token_env=token_env,
+        access_token_file=access_token_file,
+        accounts_file=accounts_file,
+        account=account,
+    )
 
 
 def _open_direct_post(
     *,
     token_env: str = "TIKTOK_ACCESS_TOKEN",
     access_token_file: str = "",
+    accounts_file: str = "",
+    account: str = "",
     timeout: float = 60.0,
 ) -> DirectPostAPI:
     token = _resolve_direct_post_token(
-        token_env=token_env, access_token_file=access_token_file,
+        token_env=token_env,
+        access_token_file=access_token_file,
+        accounts_file=accounts_file,
+        account=account,
     )
     if timeout <= 0:
         raise InvalidRequest("--timeout must be > 0")
     return DirectPostAPI(token, timeout=timeout)
+
+
+def list_direct_post_accounts(
+    *,
+    accounts_file: str = "",
+    now: float | None = None,
+) -> dict[str, Any]:
+    """List stored OAuth Direct Post accounts with masked tokens only."""
+    path = resolve_accounts_file(accounts_file)
+    if not path:
+        raise InvalidRequest(
+            "Missing accounts file: pass --accounts-file or set TIKTOK_DIRECT_POST_ACCOUNTS_FILE"
+        )
+    store = OAuthTokenStore(path)
+    return {"accounts_file": str(store.path), "accounts": store.summary(now=now)}
 
 
 def fetch_direct_post_creator_info(
@@ -1048,10 +1072,16 @@ def fetch_direct_post_creator_info(
     token_env: str = "TIKTOK_ACCESS_TOKEN",
     access_token_file: str = "",
     timeout: float = 60.0,
+    account: str = "",
+    accounts_file: str = "",
 ) -> dict[str, Any]:
     """Fetch the authorized creator's Direct Post info (privacy options, limits)."""
     with _open_direct_post(
-        token_env=token_env, access_token_file=access_token_file, timeout=timeout,
+        token_env=token_env,
+        access_token_file=access_token_file,
+        accounts_file=accounts_file,
+        account=account,
+        timeout=timeout,
     ) as api:
         return api.creator_info()
 
@@ -1062,10 +1092,16 @@ def fetch_direct_post_status(
     token_env: str = "TIKTOK_ACCESS_TOKEN",
     access_token_file: str = "",
     timeout: float = 60.0,
+    account: str = "",
+    accounts_file: str = "",
 ) -> dict[str, Any]:
     """Fetch the current status for an existing Direct Post publish_id."""
     with _open_direct_post(
-        token_env=token_env, access_token_file=access_token_file, timeout=timeout,
+        token_env=token_env,
+        access_token_file=access_token_file,
+        accounts_file=accounts_file,
+        account=account,
+        timeout=timeout,
     ) as api:
         status = api.get_status(publish_id)
     return {
@@ -1094,13 +1130,19 @@ def publish_direct_post_video(
     token_env: str = "TIKTOK_ACCESS_TOKEN",
     access_token_file: str = "",
     timeout: float = 60.0,
+    account: str = "",
+    accounts_file: str = "",
 ) -> dict[str, Any]:
     """Submit one creator-approved video via OAuth Direct Post and return its publish_id."""
     if consent is not True:
         raise InvalidRequest("Explicit creator consent is required")
     path = Path(video_path).expanduser()
     with _open_direct_post(
-        token_env=token_env, access_token_file=access_token_file, timeout=timeout,
+        token_env=token_env,
+        access_token_file=access_token_file,
+        accounts_file=accounts_file,
+        account=account,
+        timeout=timeout,
     ) as api:
         username = creator_username.strip() if isinstance(creator_username, str) else ""
         if not username:
@@ -1929,6 +1971,21 @@ def _build_parser() -> argparse.ArgumentParser:
             help="Read the OAuth user token from a file (takes precedence over the env var)",
         )
         p.add_argument(
+            "--account",
+            default="",
+            metavar="ACCOUNT",
+            help="Account id or username from --accounts-file (env: TIKTOK_DIRECT_POST_ACCOUNT)",
+        )
+        p.add_argument(
+            "--accounts-file",
+            default="",
+            metavar="PATH",
+            help=(
+                "Owner-only (chmod 600) JSON OAuth account/token store "
+                "(env: TIKTOK_DIRECT_POST_ACCOUNTS_FILE); refreshes expired tokens"
+            ),
+        )
+        p.add_argument(
             "--timeout",
             type=float,
             default=60.0,
@@ -1941,6 +1998,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Query authorized creator info for OAuth Direct Post (creator_info/query)",
     )
     _add_direct_post_flags(p_dp_info)
+
+    p_dp_accounts = sub.add_parser(
+        "direct-post-accounts",
+        help="List stored OAuth Direct Post accounts (masked tokens, no network)",
+    )
+    p_dp_accounts.add_argument(
+        "--accounts-file",
+        default="",
+        metavar="PATH",
+        help="Owner-only (chmod 600) JSON OAuth account/token store",
+    )
 
     p_dp_status = sub.add_parser(
         "direct-post-status",
@@ -2265,11 +2333,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 is_hex=args.is_hex,
                 room_id=args.room_id,
             )
+        elif args.command == "direct-post-accounts":
+            result = list_direct_post_accounts(accounts_file=args.accounts_file)
         elif args.command == "direct-post-creator-info":
             result = fetch_direct_post_creator_info(
                 token_env=args.token_env,
                 access_token_file=args.access_token_file,
                 timeout=args.timeout,
+                account=args.account,
+                accounts_file=args.accounts_file,
             )
         elif args.command == "direct-post-status":
             result = fetch_direct_post_status(
@@ -2277,6 +2349,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 token_env=args.token_env,
                 access_token_file=args.access_token_file,
                 timeout=args.timeout,
+                account=args.account,
+                accounts_file=args.accounts_file,
             )
         elif args.command == "direct-post-publish":
             result = publish_direct_post_video(
@@ -2295,6 +2369,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 token_env=args.token_env,
                 access_token_file=args.access_token_file,
                 timeout=args.timeout,
+                account=args.account,
+                accounts_file=args.accounts_file,
             )
         elif args.command == "quota":
             result = fetch_quota(

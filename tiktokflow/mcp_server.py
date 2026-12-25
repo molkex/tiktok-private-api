@@ -538,20 +538,27 @@ def direct_post_creator_info(
     token_env: str = "TIKTOK_ACCESS_TOKEN",
     access_token_file: str = "",
     timeout: float = 60.0,
+    account: str = "",
+    accounts_file: str = "",
 ) -> dict[str, Any]:
     """Query the authorized creator's OAuth Direct Post info (privacy options, limits).
 
     Uses the official Content Posting API (``creator_info/query``) independently
     of mobile sessions, cookies, proxy or signing keys. The OAuth user token
     (``video.publish`` scope) is read from ``token_env`` (default
-    ``TIKTOK_ACCESS_TOKEN``) or ``access_token_file``; its value is never
-    returned or logged. Returns the creator_info payload or an error payload.
+    ``TIKTOK_ACCESS_TOKEN``), ``access_token_file``, or an account selected with
+    ``account`` from the owner-only (chmod 600) JSON ``accounts_file`` (expired
+    tokens are refreshed via the stored refresh_token using
+    ``TIKTOK_CLIENT_KEY``/``TIKTOK_CLIENT_SECRET`` env vars). Token values are
+    never returned or logged. Returns the creator_info payload or an error payload.
     """
     try:
         return fetch_direct_post_creator_info(
             token_env=token_env,
             access_token_file=access_token_file,
             timeout=timeout,
+            account=account,
+            accounts_file=accounts_file,
         )
     except TikTokError as exc:
         return _error_payload(exc)
@@ -562,11 +569,16 @@ def direct_post_status(
     token_env: str = "TIKTOK_ACCESS_TOKEN",
     access_token_file: str = "",
     timeout: float = 60.0,
+    account: str = "",
+    accounts_file: str = "",
 ) -> dict[str, Any]:
     """Fetch status for an existing OAuth Direct Post publish_id (``status/fetch``).
 
     Never resubmits the video. The OAuth user token is read from ``token_env``
-    (default ``TIKTOK_ACCESS_TOKEN``) or ``access_token_file``. Returns
+    (default ``TIKTOK_ACCESS_TOKEN``), ``access_token_file``, or an account
+    selected with ``account`` from the owner-only (chmod 600) JSON
+    ``accounts_file`` (expired tokens auto-refresh from the stored refresh_token).
+    Token values are never returned or logged. Returns
     ``{publish_id, status, published, public_post_ids, fail_reason}`` or an
     error payload.
     """
@@ -576,6 +588,8 @@ def direct_post_status(
             token_env=token_env,
             access_token_file=access_token_file,
             timeout=timeout,
+            account=account,
+            accounts_file=accounts_file,
         )
     except TikTokError as exc:
         return _error_payload(exc)
@@ -597,14 +611,19 @@ def direct_post_publish(
     token_env: str = "TIKTOK_ACCESS_TOKEN",
     access_token_file: str = "",
     timeout: float = 60.0,
+    account: str = "",
+    accounts_file: str = "",
 ) -> dict[str, Any]:
     """Submit one creator-approved video via OAuth Direct Post (``video/init`` + upload).
 
     Requires explicit ``consent=True``; the SDK refuses to publish without it.
     The OAuth user token (``video.publish`` scope) is read from ``token_env``
-    (default ``TIKTOK_ACCESS_TOKEN``) or ``access_token_file`` and is never
-    logged. Submits once and does not replay on transfer failure: if the
-    transfer is unconfirmed, the error payload carries the existing
+    (default ``TIKTOK_ACCESS_TOKEN``), ``access_token_file``, or an account
+    selected with ``account`` from the owner-only (chmod 600) JSON
+    ``accounts_file`` (expired tokens auto-refresh from the stored refresh_token
+    using ``TIKTOK_CLIENT_KEY``/``TIKTOK_CLIENT_SECRET``). Token values are never
+    logged or returned. Submits once and does not replay on transfer failure: if
+    the transfer is unconfirmed, the error payload carries the existing
     ``publish_id`` to poll with ``direct_post_status``. Returns
     ``{publish_id, creator_username, privacy_level, duration_sec, title}`` or an
     error payload.
@@ -626,6 +645,8 @@ def direct_post_publish(
             token_env=token_env,
             access_token_file=access_token_file,
             timeout=timeout,
+            account=account,
+            accounts_file=accounts_file,
         )
     except TikTokError as exc:
         return _error_payload(exc)
