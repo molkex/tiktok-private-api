@@ -1146,11 +1146,29 @@ class AsyncSearchAPI:
     def __init__(self, transport: AsyncMobileTransport):
         self._t = transport
 
+    def _search_base(self) -> str:
+        from ..core.region import resolve_search_base_url
+
+        dev = getattr(self._t, "device", None)
+        store_idc = getattr(dev, "store_idc", "") if dev is not None else ""
+        region = getattr(dev, "region", "") if dev is not None else ""
+        if not isinstance(store_idc, str):
+            store_idc = ""
+        if not isinstance(region, str):
+            region = ""
+        return resolve_search_base_url(store_idc, region=region, default=SEARCH_BASE)
+
+    def _proxy(self) -> str | None:
+        p = getattr(self._t, "proxy", None)
+        return p if isinstance(p, str) and p else None
+
     async def _search_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        primary = self._search_base()
         try:
-            return await self._t.get(f"{SEARCH_BASE}{path}", params=params)
+            return await self._t.get(f"{primary}{path}", params=params)
         except (AuthError, ServerError):
-            return await self._t.get(f"{USDS_BASE}{path}", params=params)
+            fallback = SEARCH_BASE if primary != SEARCH_BASE else USDS_BASE
+            return await self._t.get(f"{fallback}{path}", params=params)
 
     async def general(
         self, keyword: str, *, offset: int = 0, count: int = 10,
@@ -1205,7 +1223,9 @@ class AsyncSearchAPI:
                 "offset": offset,
                 "count": count,
             })
-            web = await asyncio.to_thread(_get_json, f"https://www.tiktok.com/api/search/item/full/?{qs}")
+            web = await asyncio.to_thread(
+                _get_json, f"https://www.tiktok.com/api/search/item/full/?{qs}", proxy=self._proxy()
+            )
             if isinstance(web, dict) and (web.get("item_list") or web.get("data")):
                 web["_source"] = "web_api"
                 return web
@@ -1240,7 +1260,7 @@ class AsyncSearchAPI:
 
             tag = keyword.lstrip("#").strip()
             if tag:
-                html = await asyncio.to_thread(_get_page, f"https://www.tiktok.com/tag/{tag}")
+                html = await asyncio.to_thread(_get_page, f"https://www.tiktok.com/tag/{tag}", proxy=self._proxy())
                 if html:
                     scope = _extract_universal(html)
                     cd = scope.get("webapp.challenge-detail") or {}

@@ -4,6 +4,17 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-25
+
+### Fixed
+- **Zero-dependency protobuf decoding (`proto_decode.py`):** replaced `google.protobuf.internal.decoder._DecodeVarint` with a pure-Python `_decode_varint` decoder so fresh `pip install tiktok-private-api` installations work without `protobuf` installed.
+- **EU/EEA & regional Search host routing (`region.py`, `search.py`, `async_endpoints.py`):** added `resolve_search_base_url()` and regional `search` hosts (`eu-ttp` / EU countries → `https://search16-normal-no1a.tiktokv.eu`, `alisg` → `https://search16-normal-c-alisg.tiktokv.com`) so EU devices no longer receive HTTP 403 from `search.tiktokv.com` (live-verified `search.suggestions` on `DE`, and real login-gate `code=2483` on `general/search/single`). Also forwarded the client `proxy` into web fallbacks in `search.videos` / `search.hashtag_search`.
+- **`RemoteWebSigner` default endpoint (`web/signer.py`):** switched default `endpoint` from legacy `/algorithm/signature` (404) to `/v1/web/sign` (live-verified) and added `X-SDK-Version` header.
+- **`DMAPI` / `AsyncDMAPI` response parsing (`dm.py`, `async_endpoints.py`):** unwrapped `decode_generic()["_raw"]` list values in `send()` (fixing `conversation_short_id` & `ticket` extraction), checked inner `SendMessageResponseBody.status` in `ok`, and passed `proto_mode="generic"` in `cloud_token()`.
+
+### Added
+- **Zero-device OAuth Direct Post example:** added `examples/direct_post_publish.py` with offline unit tests and synchronized `README.md` / `SKILL.md` / `llms.txt` / `STATUS.md`.
+
 ## [0.9.1] - 2026-12-25
 
 ### Added

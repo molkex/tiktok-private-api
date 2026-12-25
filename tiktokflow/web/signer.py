@@ -39,14 +39,14 @@ def _handle_error(resp: httpx.Response) -> None:
 
 
 class RemoteWebSigner:
-    """Calls a remote web signing endpoint (e.g. /algorithm/signature) for X-Bogus & X-Gnarly."""
+    """Calls a remote web signing endpoint (default: ``/v1/web/sign``) for X-Bogus & X-Gnarly."""
 
     def __init__(
         self,
         server_url: str,
         api_key: str | None = None,
         *,
-        endpoint: str = "/algorithm/signature",
+        endpoint: str = "/v1/web/sign",
         timeout: float = 10.0,
     ) -> None:
         self._url = server_url.rstrip("/")
@@ -54,7 +54,12 @@ class RemoteWebSigner:
         self._api_key = api_key
         self.last_quota: QuotaStatus | None = None
         self._quota_warned: set[str] = set()
-        headers = {"Content-Type": "application/json"}
+        from .. import __version__ as _sdk_version
+
+        headers = {
+            "Content-Type": "application/json",
+            "X-SDK-Version": _sdk_version,
+        }
         if api_key:
             headers["x-api-key"] = api_key
         self._client = httpx.Client(timeout=timeout, headers=headers)

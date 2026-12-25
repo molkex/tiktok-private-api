@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..core.constants import SEARCH_BASE, USDS_BASE
+from ..core.region import resolve_search_base_url
 from ..errors import AuthError, InvalidRequest, ServerError
 from ..transport.base import MobileTransport
 
@@ -26,11 +27,27 @@ class SearchAPI:
     def __init__(self, transport: MobileTransport):
         self._t = transport
 
+    def _search_base(self) -> str:
+        dev = getattr(self._t, "device", None)
+        store_idc = getattr(dev, "store_idc", "") if dev is not None else ""
+        region = getattr(dev, "region", "") if dev is not None else ""
+        if not isinstance(store_idc, str):
+            store_idc = ""
+        if not isinstance(region, str):
+            region = ""
+        return resolve_search_base_url(store_idc, region=region, default=SEARCH_BASE)
+
+    def _proxy(self) -> str | None:
+        p = getattr(self._t, "proxy", None)
+        return p if isinstance(p, str) and p else None
+
     def _search_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        primary = self._search_base()
         try:
-            return self._t.get(f"{SEARCH_BASE}{path}", params=params)
+            return self._t.get(f"{primary}{path}", params=params)
         except (AuthError, ServerError):
-            return self._t.get(f"{USDS_BASE}{path}", params=params)
+            fallback = SEARCH_BASE if primary != SEARCH_BASE else USDS_BASE
+            return self._t.get(f"{fallback}{path}", params=params)
 
     def general(
         self,
@@ -107,7 +124,7 @@ class SearchAPI:
                 "offset": offset,
                 "count": count,
             })
-            web = _get_json(f"https://www.tiktok.com/api/search/item/full/?{qs}")
+            web = _get_json(f"https://www.tiktok.com/api/search/item/full/?{qs}", proxy=self._proxy())
             if isinstance(web, dict) and (web.get("item_list") or web.get("data")):
                 web["_source"] = "web_api"
                 return web
@@ -152,7 +169,7 @@ class SearchAPI:
 
             tag = keyword.lstrip("#").strip()
             if tag:
-                html = _get_page(f"https://www.tiktok.com/tag/{tag}")
+                html = _get_page(f"https://www.tiktok.com/tag/{tag}", proxy=self._proxy())
                 if html:
                     scope = _extract_universal(html)
                     cd = scope.get("webapp.challenge-detail") or {}

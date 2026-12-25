@@ -37,36 +37,42 @@ IDC_DOMAIN_SELECTION: dict[str, dict[str, str]] = {
         "applog": "https://log16-normal-alisg.tiktokv.com",
         "mssdk": "https://mssdk16-normal-alisg.tiktokv.com",
         "webcast": "https://webcast19-normal-c-alisg.tiktokv.com",
+        "search": "https://search16-normal-c-alisg.tiktokv.com",
     },
     "maliva": {
         "normal": "https://api16-normal-c-useast2a.tiktokv.com",
         "applog": "https://log16-normal-useast1a.tiktokv.com",
         "mssdk": "https://mssdk16-normal-useast1a.tiktokv.com",
         "webcast": "https://webcast16-normal-c-useast1a.tiktokv.com",
+        "search": "https://search.tiktokv.com",
     },
     "useast2a": {
         "normal": "https://api16-normal-c-useast2a.tiktokv.com",
         "applog": "https://log16-normal-useast2a.tiktokv.com",
         "mssdk": "https://mssdk16-normal-useast2a.tiktokv.com",
         "webcast": "https://webcast16-normal-c-useast2a.tiktokv.com",
+        "search": "https://search.tiktokv.com",
     },
     "useast5": {
         "normal": "https://api16-normal-useast5.us.tiktokv.com",
         "applog": "https://log16-normal-useast5.tiktokv.com",
         "mssdk": "https://mssdk16-normal-useast5.tiktokv.com",
         "webcast": "https://webcast-va.tiktokv.com",
+        "search": "https://search.tiktokv.com",
     },
     "eu-ttp": {
         "normal": "https://api16-normal-c-useast2a.tiktokv.com",
         "applog": "https://log16-normal-useast1a.tiktokv.com",
         "mssdk": "https://mssdk16-normal-no1a.tiktokv.eu",
         "webcast": "https://webcast16-normal-c-useast1a.tiktokv.com",
+        "search": "https://search16-normal-no1a.tiktokv.eu",
     },
     "ycru": {
         "normal": "https://api16-normal-ycru.tiktokv.com",
         "applog": "https://log16-normal-alisg.tiktokv.com",
         "mssdk": "https://mssdk16-normal-alisg.tiktokv.com",
         "webcast": "https://webcast19-normal-c-alisg.tiktokv.com",
+        "search": "https://search16-normal-c-alisg.tiktokv.com",
     },
 }
 
@@ -266,8 +272,43 @@ def resolve_idc_base_url(store_idc: str, *, default: str) -> str:
 
 
 def resolve_domain_selection(store_idc: str) -> dict[str, str]:
-    """Return consistent regional endpoints (normal/applog/mssdk/webcast) for an IDC."""
+    """Return consistent regional endpoints (normal/applog/mssdk/webcast/search) for an IDC."""
     idc = (store_idc or "").strip().lower()
     if idc in IDC_DOMAIN_SELECTION:
         return dict(IDC_DOMAIN_SELECTION[idc])
     return {}
+
+
+EU_EEA_REGIONS: frozenset[str] = frozenset({
+    "AT", "BE", "BG", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR",
+    "GB", "GR", "HR", "HU", "IE", "IS", "IT", "LI", "LT", "LU", "LV", "MT",
+    "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK", "UK",
+})
+EU_IDCS: frozenset[str] = frozenset({"eu-ttp", "no1a", "useastred", "us-eastred"})
+
+
+def resolve_search_base_url(
+    store_idc: str = "",
+    *,
+    region: str = "",
+    default: str = "https://search.tiktokv.com",
+) -> str:
+    """Resolve the regional TikTok search host for a device's IDC or region.
+
+    EU/EEA devices (``eu-ttp`` or EU/EEA country codes such as ``DE``/``PL``/``GB``)
+    receive HTTP 403 from ``search.tiktokv.com`` and must route through
+    ``https://search16-normal-no1a.tiktokv.eu``.
+    """
+    idc = (store_idc or "").strip().lower()
+    reg = (region or "").strip().upper()
+    if idc in EU_IDCS:
+        return IDC_DOMAIN_SELECTION["eu-ttp"]["search"]
+    if reg in EU_EEA_REGIONS and idc in ("", "maliva", "useast2a"):
+        return IDC_DOMAIN_SELECTION["eu-ttp"]["search"]
+    if idc in IDC_DOMAIN_SELECTION and IDC_DOMAIN_SELECTION[idc].get("search"):
+        return IDC_DOMAIN_SELECTION[idc]["search"]
+    if reg:
+        prof = resolve_region(reg)
+        if prof.default_idc in IDC_DOMAIN_SELECTION and IDC_DOMAIN_SELECTION[prof.default_idc].get("search"):
+            return IDC_DOMAIN_SELECTION[prof.default_idc]["search"]
+    return default
