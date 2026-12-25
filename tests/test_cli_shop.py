@@ -394,7 +394,7 @@ class TestPyprojectLiveExtra(unittest.TestCase):
     def test_pyproject_metadata_and_live_extra(self) -> None:
         data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         project = data["project"]
-        self.assertEqual(project["version"], "0.9.2")
+        self.assertEqual(project["version"], "0.9.3")
         self.assertIn("14 API modules", project["description"])
         self.assertNotIn("13 API modules", project["description"])
         self.assertEqual(project["optional-dependencies"]["live"], ["websockets>=12.0"])

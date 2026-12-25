@@ -4,6 +4,15 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-25
+
+### Added
+- **iOS Live Photo carousels (`upload.py`, `async_endpoints.py`, `api/__init__.py`):** `UploadAPI.upload_photo()` and `AsyncUploadAPI.upload_photo()` now accept Apple `.pvt` bundles (`HEIC` + `MOV` + `metadata.plist`), `(still, motion)` tuples, `LivePhotoSlide` objects, or mappings with `still`/`motion` alongside normal static slides — including mixed carousels (e.g., 2 static photos + Live Photo slide 3) while preserving `music_id` and keeping static slides unchanged (zero VOD calls). Added pure-Python ISO BMFF `moov/mvhd` duration parsing, HEIC conversion fallback (`pillow_heif`+`PIL` → `sips` → `ffmpeg`), `live_photo_authorization2` VOD credential selection (with `authorization2` fallback and `100029` retry preservation), `LIVE_PHOTO_TYPE_{STATIC,LIVE,LOOP}`, `LIVE_PHOTO_ORIGINAL_{UPLOAD,SHOOT}`, `parse_pvt_bundle`, `inspect_live_photo_aweme`, and `verify_live_photo_slide`.
+- **iOS Live Photo carousel example:** added `examples/ios_live_photo_carousel.py` demonstrating pure-HTTP `IOSClient.from_session(...)` / `AsyncIOSClient.from_session(...)` usage without `enroll()` or `refresh_device_guard()`, plus post-publish `verify_live_photo_slide` verification.
+
+### Fixed
+- **Restored `/aweme/v1/create/photo/` default for iOS (`upload.py`, `async_endpoints.py`):** restored `CREATE_PHOTO = "/aweme/v1/create/photo/"` as the default iOS photo publish endpoint (fixing `tt_orcas_res: 1` / `_write_bypass_failed` after aliasing to `CREATE_AWEME`). Android remains on `/aweme/v1/create/aweme/`, and explicit `create_endpoint` overrides are supported. Cover `LivePhotoStruct` omits `live_photo_type` to match app payloads.
+
 ## [0.9.2] - 2026-12-25
 
 ### Fixed
