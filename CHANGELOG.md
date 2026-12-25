@@ -2,7 +2,18 @@
 
 All notable changes to `tiktok-private-api` are documented in this file.
 
-## [Unreleased]
+## [0.9.4] - Unreleased
+
+### Added
+- **iOS `48.3.0` build profile (`profiles/ios.py`):** added `IOS_BUILDS["48.3.0"]` (`build_number="483034"`) sharing the verified 48.x SDK/telemetry constants (`os_api="18"`, `oec_cs_sdk_version="v10.03.04_V67"`, `oec_vc_sdk_version="3.2.7.i18n"`, `bdturing_sdk_version="2.4.4"`, `passport_sdk_version="5.12.1"`, `pba_encode="0020"`, `impersonate="safari18_0_ios"`, `cronet_version`, `ttnet_version`, `mssdk_version`, `h5_sdk_version`, `release_build`). `IOS_APP_VERSION` stays `"48.0.0"` for backwards compatibility; `get_ios_build("48.3.0")` and `IOSDevice(app_version="48.3.0")` work seamlessly.
+- **Opt-in `video_parity` & `gzip_body` for uploads (`upload.py`, `async_endpoints.py`, `transport/`):** added opt-in video payload parity options and gzip-compressed upload transport support (`0c14482`).
+- **Opt-in `photo_payload_mode="v084"` for iOS `/aweme/v1/create/photo/` (`upload.py`, `async_endpoints.py`):** enables A/B comparison against pre-v0.8.5 iOS photo publish payloads (`9bb5e36`).
+- **`create_endpoint` override for `upload_video` (`upload.py`, `async_endpoints.py`):** added explicit `create_endpoint` override support for video creation requests (`d905473`).
+
+### Fixed
+- **Async upload write routing (`async_endpoints.py`):** passed `write=True` in `AsyncUploadAPI.upload_video` and `AsyncUploadAPI.upload_photo` (`d905473`).
+- **iOS `enroll()` MSSDK skip (`enrollment.py`, `mssdk.py`, `ios/`):** iOS enrollment now cleanly skips Android-only MSSDK steps (`0c14482`).
+- **iOS 48.x live-capture parity (`profiles/ios.py`, `ios/device.py`, `ios/dsign.py`, `core/bdturing.py`):** aligned `pba_encode="0020"` and `oec-cs-sdk-version="v10.03.04_V67"`, fixed `iPhone9,4` resolution to `"1242*2208"`, added `resolve_ios_os_api()` (mapping iOS 15 to `os_api="18"`), split region fields (`sys_region`, `op_region`, `residence`, `current_region`), `store-country-sign` preservation across import/update/round-trip, `dtoken` alias fallback in `parse_dsign_response()`, and auto-48 `bdturing` selection via `use_48=None` (`939a914`).
 
 ## [0.9.3] - 2026-12-25
 

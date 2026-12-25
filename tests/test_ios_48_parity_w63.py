@@ -11,9 +11,11 @@ from tiktokflow.core import bdturing
 from tiktokflow.ios.device import IOSDevice
 from tiktokflow.ios.dsign import _build_ios_dsign_query, parse_dsign_response
 from tiktokflow.profiles.ios import (
+    IOS_APP_VERSION,
     IOS_BUILDS,
     IPHONE_MODELS,
     build_ios_telemetry,
+    get_ios_build,
     resolve_ios_os_api,
 )
 
@@ -68,7 +70,7 @@ class _FakeTransport:
 
 class TestIOS48ProfileParity(unittest.TestCase):
     def test_48_builds_use_live_pba_encode_and_oec_cs_sdk_version(self) -> None:
-        for ver in ("48.0.0", "48.2.0"):
+        for ver in ("48.0.0", "48.2.0", "48.3.0"):
             build = IOS_BUILDS[ver]
             self.assertEqual(build.pba_encode, "0020")
             self.assertEqual(build.oec_cs_sdk_version, "v10.03.04_V67")
@@ -77,6 +79,39 @@ class TestIOS48ProfileParity(unittest.TestCase):
             hdrs = dev.headers()
             self.assertEqual(hdrs["x-tt-pba-encode"], "0020")
             self.assertEqual(hdrs["oec-cs-sdk-version"], "v10.03.04_V67")
+
+    def test_ios_4830_build_profile_and_device(self) -> None:
+        self.assertEqual(IOS_APP_VERSION, "48.0.0")
+        self.assertIn("48.3.0", IOS_BUILDS)
+
+        b4830 = get_ios_build("48.3.0")
+        b4820 = get_ios_build("48.2.0")
+        self.assertEqual(b4830.app_version, "48.3.0")
+        self.assertEqual(b4830.build_number, "483034")
+        for field in (
+            "os_api",
+            "oec_cs_sdk_version",
+            "oec_vc_sdk_version",
+            "bdturing_sdk_version",
+            "passport_sdk_version",
+            "pba_encode",
+            "impersonate",
+            "cronet_version",
+            "ttnet_version",
+            "mssdk_version",
+            "h5_sdk_version",
+            "release_build",
+        ):
+            self.assertEqual(getattr(b4830, field), getattr(b4820, field), field)
+
+        dev = IOSDevice(app_version="48.3.0", os_version="18.1", region="DE", language="de")
+        self.assertEqual(dev.app_version, "48.3.0")
+        self.assertEqual(dev.version_code, "48.3.0")
+        self.assertEqual(dev.build_number, "483034")
+        self.assertEqual(dev.common_params()["app_version"], "48.3.0")
+        self.assertEqual(dev.common_params()["version_code"], "48.3.0")
+        self.assertIn("TikTok 48.3.0 rv:483034 ", dev.user_agent)
+        self.assertTrue(bdturing._resolve_use_48(dev, None))
 
     def test_iphone94_uses_live_resolution_and_logical_dimensions(self) -> None:
         self.assertEqual(IPHONE_MODELS["iPhone9,4"], ("1242*2208", 401))
