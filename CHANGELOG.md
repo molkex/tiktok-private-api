@@ -2,7 +2,9 @@
 
 All notable changes to `tiktok-private-api` are documented in this file.
 
-## [0.9.4] - Unreleased
+## [Unreleased]
+
+## [0.9.4] - 2026-12-26
 
 ### Added
 - **iOS `48.3.0` build profile (`profiles/ios.py`):** added `IOS_BUILDS["48.3.0"]` (`build_number="483034"`) calibrated to live iOS `48.3.0` capture (`os_api="18"`, `oec_cs_sdk_version="v10.03.04_V67"`, `oec_vc_sdk_version="3.2.7.i18n"`, `bdturing_sdk_version="2.4.5"`, `passport_sdk_version="5.12.1"`, `pba_encode="4020"`, `impersonate="safari18_0_ios"`). `IOS_APP_VERSION` stays `"48.0.0"` for backwards compatibility; `get_ios_build("48.3.0")` and `IOSDevice(app_version="48.3.0")` work seamlessly.
