@@ -5,20 +5,28 @@ Flow:
   2. GET  /top/v1?Action=ApplyUploadInner (or ApplyImageUpload) — allocate upload node (AWS SigV4).
   3. POST https://{UploadHost}/upload/v1/{StoreUri} — upload raw media bytes.
   4. POST /top/v1?Action=CommitUploadInner (or CommitImageUpload) — commit media (AWS SigV4).
-  5. POST /aweme/v1/create/aweme/ — publish the item via signed mobile transport.
+  5. POST /aweme/v1/create/photo/ (iOS) or /aweme/v1/create/aweme/ (Android / video) — publish item via signed mobile transport.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import json
+import logging
 import os
+import plistlib
+import shutil
+import struct
+import subprocess
+import tempfile
 import time
 import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Literal, Mapping
+from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 from urllib.parse import quote, urlparse
 
 from ..core.media import validate_video_file
@@ -26,11 +34,23 @@ from ..core.media_meta import prepare_photo_bytes, strip_mp4_metadata
 from ..errors import InvalidRequest, TikTokError
 from ..transport.base import MobileTransport
 
+log = logging.getLogger(__name__)
+
 UPLOAD_AUTHKEY = "/aweme/v1/upload/authkey/"
 CREATE_AWEME = "/aweme/v1/create/aweme/"
-# Backward-compatible alias: photo carousels publish through CREATE_AWEME with
-# aweme_type=150, image_post_info and photo_mode=1.
-CREATE_PHOTO = CREATE_AWEME
+CREATE_PHOTO = "/aweme/v1/create/photo/"
+
+# Verified Live Photo constants (TikTok ImagePostData / LivePhotoStruct / PhotoPostContentKt).
+LIVE_PHOTO_TYPE_STATIC = 0
+LIVE_PHOTO_TYPE_LIVE = 1
+LIVE_PHOTO_TYPE_LOOP = 2
+LIVE_PHOTO_ORIGINAL_UPLOAD = 0
+LIVE_PHOTO_ORIGINAL_SHOOT = 1
+_LIVE_PHOTO_TYPES = frozenset({LIVE_PHOTO_TYPE_STATIC, LIVE_PHOTO_TYPE_LIVE, LIVE_PHOTO_TYPE_LOOP})
+_LIVE_PHOTO_ORIGINALS = frozenset({LIVE_PHOTO_ORIGINAL_UPLOAD, LIVE_PHOTO_ORIGINAL_SHOOT, 2})
+_PVT_STILL_EXTS = (".heic", ".heif", ".jpg", ".jpeg", ".png", ".webp")
+_PVT_MOTION_EXTS = (".mov", ".mp4", ".m4v")
+_HEIC_BRANDS = frozenset({b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"heim", b"heis"})
 
 # VOD/ImageX control-plane — the TikTok TOP gateway (Frida-captured + verified).
 VOD_HOST = "api-va.tiktokv.com"
@@ -121,6 +141,429 @@ def _authkey_credentials(creds: dict[str, Any], *, service: str) -> tuple[dict[s
         auth2 = cfg.get("authorization2") or {}
         host = _normalize_host(_extract(cfg, _AUTHKEY_VIDEO_HOST_KEYS))
     return auth2, host
+
+
+def _authkey_live_photo_credentials(creds: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Return ``(live_photo_authorization2, upload_host)`` for Live Photo motion video.
+
+    Decompiled ``UploadVideoConfig`` exposes ``live_photo_authorization2`` inside
+    ``video_config``; falls back to ``video_config.authorization2`` when absent.
+    """
+    cfg = creds.get("video_config") or {}
+    host = _normalize_host(_extract(cfg, _AUTHKEY_VIDEO_HOST_KEYS))
+    auth2 = cfg.get("live_photo_authorization2") or cfg.get("authorization2") or {}
+    return auth2, host
+
+
+def _photo_create_endpoint(dev: Any, create_endpoint: str | None = None) -> str:
+    """Resolve the publish endpoint for photo/Live Photo carousels.
+
+    Explicit ``create_endpoint`` always wins. Otherwise iOS devices default to
+    ``/aweme/v1/create/photo/`` (the working path on imported sessions) while
+    Android stays on ``/aweme/v1/create/aweme/``.
+    """
+    if create_endpoint:
+        ep = str(create_endpoint).strip()
+        if ep:
+            return ep
+    platform = str(getattr(dev, "device_platform", "") or "").strip().lower()
+    if platform == "iphone":
+        return CREATE_PHOTO
+    return CREATE_AWEME
+
+
+@dataclass(frozen=True)
+class LivePhotoSlide:
+    """A single carousel slide backed by a still image and companion motion video."""
+
+    still: str
+    motion: str
+    duration: float | None = None
+    live_photo_type: int = LIVE_PHOTO_TYPE_LIVE
+    original: int = LIVE_PHOTO_ORIGINAL_UPLOAD
+    alt_text: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_pvt(
+        cls,
+        pvt_path: str | os.PathLike[str],
+        *,
+        live_photo_type: int = LIVE_PHOTO_TYPE_LIVE,
+        original: int = LIVE_PHOTO_ORIGINAL_UPLOAD,
+        alt_text: str = "",
+    ) -> "LivePhotoSlide":
+        """Load a :class:`LivePhotoSlide` from an Apple ``.pvt`` Live Photo bundle."""
+        return parse_pvt_bundle(
+            pvt_path,
+            live_photo_type=live_photo_type,
+            original=original,
+            alt_text=alt_text,
+        )
+
+
+def parse_pvt_bundle(
+    pvt_path: str | os.PathLike[str],
+    *,
+    live_photo_type: int = LIVE_PHOTO_TYPE_LIVE,
+    original: int = LIVE_PHOTO_ORIGINAL_UPLOAD,
+    alt_text: str = "",
+) -> LivePhotoSlide:
+    """Parse an Apple ``.pvt`` Live Photo bundle directory.
+
+    Locates the still frame (``.heic``/``.heif``/``.jpg``/``.jpeg``/``.png``/``.webp``),
+    companion motion video (``.mov``/``.mp4``/``.m4v``), and optional ``metadata.plist``.
+    """
+    root = os.fspath(pvt_path)
+    if not os.path.isdir(root):
+        raise InvalidRequest(f"live photo .pvt bundle is not a directory: {root}")
+    if live_photo_type not in _LIVE_PHOTO_TYPES:
+        raise InvalidRequest(f"unsupported live_photo_type: {live_photo_type!r}")
+    if original not in _LIVE_PHOTO_ORIGINALS:
+        raise InvalidRequest(f"unsupported live_photo original flag: {original!r}")
+
+    entries = sorted(
+        name for name in os.listdir(root)
+        if not name.startswith(".") and os.path.isfile(os.path.join(root, name))
+    )
+
+    still_path = ""
+    for ext in _PVT_STILL_EXTS:
+        for name in entries:
+            if name.lower().endswith(ext):
+                still_path = os.path.join(root, name)
+                break
+        if still_path:
+            break
+
+    motion_path = ""
+    for ext in _PVT_MOTION_EXTS:
+        for name in entries:
+            if name.lower().endswith(ext):
+                motion_path = os.path.join(root, name)
+                break
+        if motion_path:
+            break
+
+    if not still_path:
+        raise InvalidRequest(f"live photo .pvt bundle missing still image: {root}")
+    if not motion_path:
+        raise InvalidRequest(f"live photo .pvt bundle missing motion video: {root}")
+
+    metadata: dict[str, Any] = {}
+    for name in entries:
+        if name.lower() == "metadata.plist":
+            plist_path = os.path.join(root, name)
+            try:
+                with open(plist_path, "rb") as fh:
+                    parsed = plistlib.load(fh)
+                if isinstance(parsed, dict):
+                    metadata = parsed
+            except Exception as exc:
+                log.warning("Could not parse %s: %s", plist_path, exc)
+            break
+
+    return LivePhotoSlide(
+        still=still_path,
+        motion=motion_path,
+        duration=None,
+        live_photo_type=live_photo_type,
+        original=original,
+        alt_text=alt_text,
+        metadata=metadata,
+    )
+
+
+def _normalize_photo_slide(entry: Any) -> str | LivePhotoSlide:
+    """Validate and normalize one ``upload_photo`` entry into a path or :class:`LivePhotoSlide`."""
+    if isinstance(entry, LivePhotoSlide):
+        slide = entry
+    elif isinstance(entry, (str, os.PathLike)):
+        path = os.fspath(entry)
+        if os.path.isdir(path):
+            slide = parse_pvt_bundle(path)
+        elif os.path.isfile(path):
+            return path
+        else:
+            raise InvalidRequest(f"no such file: {path}")
+    elif isinstance(entry, tuple) and len(entry) == 2:
+        still, motion = entry
+        slide = LivePhotoSlide(still=os.fspath(still), motion=os.fspath(motion))
+    elif isinstance(entry, Mapping):
+        if "still" not in entry or "motion" not in entry:
+            raise InvalidRequest("live photo slide mapping must contain 'still' and 'motion' keys")
+        raw_dur = entry.get("duration")
+        dur: float | None = None
+        if raw_dur is not None:
+            try:
+                dur = float(raw_dur)
+            except (TypeError, ValueError) as exc:
+                raise InvalidRequest(f"invalid live photo duration: {raw_dur!r}") from exc
+        raw_meta = entry.get("metadata")
+        slide = LivePhotoSlide(
+            still=os.fspath(entry["still"]),
+            motion=os.fspath(entry["motion"]),
+            duration=dur,
+            live_photo_type=int(entry.get("live_photo_type", LIVE_PHOTO_TYPE_LIVE)),
+            original=int(entry.get("original", LIVE_PHOTO_ORIGINAL_UPLOAD)),
+            alt_text=str(entry.get("alt_text", "") or ""),
+            metadata=dict(raw_meta) if isinstance(raw_meta, Mapping) else {},
+        )
+    else:
+        raise InvalidRequest(f"unsupported upload_photo slide entry: {entry!r}")
+
+    if not os.path.isfile(slide.still):
+        raise InvalidRequest(f"no such live photo still file: {slide.still}")
+    if not os.path.isfile(slide.motion):
+        raise InvalidRequest(f"no such live photo motion file: {slide.motion}")
+    if slide.live_photo_type not in _LIVE_PHOTO_TYPES:
+        raise InvalidRequest(f"unsupported live_photo_type: {slide.live_photo_type!r}")
+    if slide.original not in _LIVE_PHOTO_ORIGINALS:
+        raise InvalidRequest(f"unsupported live_photo original flag: {slide.original!r}")
+    return slide
+
+
+def _is_heic_bytes(data: bytes) -> bool:
+    """Return True if ``data`` begins with an ISO BMFF HEIC/HEIF ``ftyp`` header."""
+    if len(data) < 12 or data[4:8] != b"ftyp":
+        return False
+    box_size = struct.unpack_from(">I", data, 0)[0]
+    if data[8:12] in _HEIC_BRANDS:
+        return True
+    end = min(len(data), box_size if box_size >= 16 else len(data), 64)
+    for pos in range(16, end - 3, 4):
+        if data[pos:pos + 4] in _HEIC_BRANDS:
+            return True
+    return False
+
+
+def _prepare_still_image_bytes(data: bytes, path: str = "") -> bytes:
+    """Best-effort transcode HEIC/HEIF still bytes to JPEG for ImageX compatibility.
+
+    Non-HEIC payloads pass through unchanged. Tries ``pillow_heif`` + ``Pillow``,
+    then macOS ``sips``, then ``ffmpeg``; if no converter is available, logs a
+    warning and returns raw bytes unchanged.
+    """
+    if not _is_heic_bytes(data):
+        return data
+
+    # 1. pillow_heif + Pillow
+    try:
+        import pillow_heif  # type: ignore[import-not-found]
+        from PIL import Image  # type: ignore[import-not-found]
+
+        pillow_heif.register_heif_opener()
+        with Image.open(io.BytesIO(data)) as img:
+            out = io.BytesIO()
+            img.convert("RGB").save(out, format="JPEG", quality=92)
+            return out.getvalue()
+    except Exception:
+        pass
+
+    # 2. macOS sips
+    sips = shutil.which("sips")
+    if sips:
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "in.heic")
+            dst = os.path.join(td, "out.jpg")
+            with open(src, "wb") as fh:
+                fh.write(data)
+            try:
+                proc = subprocess.run(
+                    [sips, "-s", "format", "jpeg", src, "--out", dst],
+                    capture_output=True,
+                    timeout=30,
+                )
+                if proc.returncode == 0 and os.path.isfile(dst):
+                    with open(dst, "rb") as fh:
+                        converted = fh.read()
+                    if converted.startswith(b"\xff\xd8"):
+                        return converted
+            except Exception:
+                pass
+
+    # 3. ffmpeg
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "in.heic")
+            dst = os.path.join(td, "out.jpg")
+            with open(src, "wb") as fh:
+                fh.write(data)
+            try:
+                proc = subprocess.run(
+                    [ffmpeg, "-y", "-i", src, "-frames:v", "1", "-q:v", "2", dst],
+                    capture_output=True,
+                    timeout=30,
+                )
+                if proc.returncode == 0 and os.path.isfile(dst):
+                    with open(dst, "rb") as fh:
+                        converted = fh.read()
+                    if converted.startswith(b"\xff\xd8"):
+                        return converted
+            except Exception:
+                pass
+
+    log.warning(
+        "HEIC/HEIF still image%s could not be transcoded to JPEG (no pillow_heif/sips/ffmpeg); sending raw bytes",
+        f" ({os.path.basename(path)})" if path else "",
+    )
+    return data
+
+
+def _extract_iso_bmff_duration_seconds(data: bytes) -> float:
+    """Walk ISO BMFF ``moov`` -> ``mvhd`` (v0/v1) boxes and return duration in seconds."""
+    n = len(data)
+    pos = 0
+    while pos + 8 <= n:
+        size = struct.unpack_from(">I", data, pos)[0]
+        box_type = data[pos + 4:pos + 8]
+        hdr = 8
+        if size == 1:
+            if pos + 16 > n:
+                break
+            size = struct.unpack_from(">Q", data, pos + 8)[0]
+            hdr = 16
+        elif size == 0:
+            size = n - pos
+        if size < hdr or pos + size > n:
+            break
+        if box_type == b"moov":
+            inner = pos + hdr
+            moov_end = pos + size
+            while inner + 8 <= moov_end:
+                csize = struct.unpack_from(">I", data, inner)[0]
+                ctype = data[inner + 4:inner + 8]
+                chdr = 8
+                if csize == 1:
+                    if inner + 16 > moov_end:
+                        break
+                    csize = struct.unpack_from(">Q", data, inner + 8)[0]
+                    chdr = 16
+                elif csize == 0:
+                    csize = moov_end - inner
+                if csize < chdr or inner + csize > moov_end:
+                    break
+                if ctype == b"mvhd":
+                    payload_start = inner + chdr
+                    payload_len = csize - chdr
+                    if payload_len >= 20:
+                        version = data[payload_start]
+                        if version == 0:
+                            timescale, duration = struct.unpack_from(">II", data, payload_start + 12)
+                        elif version == 1 and payload_len >= 32:
+                            timescale, duration = struct.unpack_from(">IQ", data, payload_start + 20)
+                        else:
+                            timescale, duration = 0, 0
+                        if timescale > 0 and duration > 0:
+                            return round(duration / timescale, 3)
+                    return 0.0
+                inner += csize
+            return 0.0
+        pos += size
+    return 0.0
+
+
+def _extract_video_duration_seconds(meta: Any, fallback_bytes: bytes = b"") -> float:
+    """Return video duration in seconds from VOD commit metadata or ISO BMFF fallback."""
+    if isinstance(meta, dict) and meta:
+        layers: list[dict[str, Any]] = [meta]
+        for key in ("VideoMeta", "video_meta", "meta"):
+            nested = meta.get(key)
+            if isinstance(nested, dict):
+                layers.append(nested)
+        for layer in layers:
+            lowered = {str(k).lower(): v for k, v in layer.items()}
+            for key in ("duration", "video_duration"):
+                val = lowered.get(key)
+                if val is not None and not isinstance(val, bool):
+                    try:
+                        dur = float(val)
+                    except (TypeError, ValueError):
+                        dur = 0.0
+                    if dur > 0:
+                        return round(dur, 3)
+    if fallback_bytes:
+        return _extract_iso_bmff_duration_seconds(fallback_bytes)
+    return 0.0
+
+
+def _extract_motion_urls(video_obj: Any) -> list[str]:
+    if not isinstance(video_obj, dict):
+        return []
+    urls: list[str] = []
+    for addr_key in ("play_addr", "download_addr"):
+        addr = video_obj.get(addr_key)
+        if isinstance(addr, dict):
+            for u in addr.get("url_list") or []:
+                if isinstance(u, str) and u and u not in urls:
+                    urls.append(u)
+    for u in video_obj.get("url_list") or []:
+        if isinstance(u, str) and u and u not in urls:
+            urls.append(u)
+    return urls
+
+
+def inspect_live_photo_aweme(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Inspect slides in a ``create/photo`` or ``video.detail()`` response for Live Photo metadata."""
+    if not isinstance(payload, dict):
+        return []
+    aweme = payload.get("aweme_detail") or payload.get("aweme") or payload
+    if not isinstance(aweme, dict):
+        return []
+    img_info = aweme.get("image_post_info") or aweme.get("photo_mode_image_info") or aweme
+    if not isinstance(img_info, dict):
+        return []
+    images = img_info.get("images") or img_info.get("image_list") or []
+    if not isinstance(images, list):
+        return []
+
+    out: list[dict[str, Any]] = []
+    for idx, img in enumerate(images):
+        if not isinstance(img, dict):
+            continue
+        lp = img.get("live_photo_info") or img.get("live_photo_struct") or img.get("live_photo") or {}
+        if not isinstance(lp, dict):
+            lp = {}
+        vid = str(lp.get("live_photo_vid") or lp.get("video_id") or "")
+        raw_type = lp.get("live_photo_type")
+        lp_type: int | None = None
+        if isinstance(raw_type, int) and not isinstance(raw_type, bool):
+            lp_type = raw_type
+        elif isinstance(raw_type, str) and raw_type.isdigit():
+            lp_type = int(raw_type)
+        video_obj = lp.get("live_photo") or lp.get("video") or lp.get("video_model") or {}
+        motion_urls = _extract_motion_urls(video_obj)
+        is_lp_flag = bool(lp.get("is_live_photo"))
+        is_live_photo = bool(
+            is_lp_flag or (lp_type in (LIVE_PHOTO_TYPE_LIVE, LIVE_PHOTO_TYPE_LOOP) and (vid or motion_urls))
+        )
+        has_motion = bool(is_live_photo and (vid or motion_urls))
+        display_img = img.get("display_image") if isinstance(img.get("display_image"), dict) else {}
+        out.append({
+            "index": idx,
+            "is_live_photo": is_live_photo,
+            "has_motion": has_motion,
+            "live_photo_type": lp_type,
+            "video_id": vid,
+            "motion_url_count": len(motion_urls),
+            "uri": str(img.get("uri") or display_img.get("uri") or ""),
+        })
+    return out
+
+
+def verify_live_photo_slide(payload: dict[str, Any], slide_index: int = 2) -> tuple[bool, dict[str, Any]]:
+    """Verify that slide ``slide_index`` (0-based, default 2 = 3rd slide) is a Live Photo with motion."""
+    slides = inspect_live_photo_aweme(payload)
+    if slide_index < 0 or slide_index >= len(slides):
+        return False, {
+            "index": slide_index,
+            "error": "slide_index_out_of_range",
+            "slide_count": len(slides),
+        }
+    slide = slides[slide_index]
+    ok = bool(slide["is_live_photo"] and slide["has_motion"])
+    return ok, slide
 
 
 def _authkey_upload_region(creds: dict[str, Any], *, service: str) -> str:
@@ -264,7 +707,7 @@ class UploadAPI:
 
     def upload_photo(
         self,
-        paths: list[str],
+        paths: Sequence[str | os.PathLike[str] | LivePhotoSlide | tuple[str, str] | Mapping[str, Any]],
         *,
         title: str,
         hashtags: Iterable[str] = (),
@@ -277,12 +720,22 @@ class UploadAPI:
         creation_source_overrides: dict[str, Any] | None = None,
         align_exif: bool = False,
         strip_gps: bool = True,
+        create_endpoint: str | None = None,
     ) -> dict[str, Any]:
-        """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes ->
-        ImageX CommitImageUpload per image, then POST /aweme/v1/create/aweme/.
+        """Photo & iOS Live Photo carousel: authkey -> ImageX ApplyImageUpload ->
+        POST bytes -> ImageX CommitImageUpload per still (plus VOD upload per
+        companion motion video), then POST ``/aweme/v1/create/photo/`` (iOS) or
+        ``/aweme/v1/create/aweme/`` (Android).
 
-        Mirrors the (verified) video flow against the ImageX service; the exact
-        ImageX response shape is less battle-tested here.
+        Each element of ``paths`` may be:
+          * a regular image path (static slide),
+          * a ``.pvt`` Live Photo bundle directory,
+          * a :class:`LivePhotoSlide`,
+          * a ``(still_path, motion_path)`` 2-tuple, or
+          * a mapping with ``"still"`` and ``"motion"`` keys.
+
+        Does not require ``enroll()`` or ``refresh_device_guard()``; works on
+        imported pure-HTTP sessions.
 
         Pass ``creation_source="camera"`` to apply the verified Pixel 4
         (TikTok 48.2.4) camera-vs-gallery photo fields from
@@ -297,19 +750,22 @@ class UploadAPI:
         Pass ``creation_source_overrides`` (keys: ``shoot_way``,
         ``content_source``, ``record_result``, ``extra_fields``) to apply
         explicit overrides via ``apply_creation_source_overrides(...)`` to the
-        ``create/aweme`` payload; explicit overrides take precedence over the
+        create payload; explicit overrides take precedence over the
         ``creation_source`` preset. ``None`` leaves preset/default values untouched.
 
         Pass ``align_exif=True`` to sanitize JPEG metadata before upload via
         ``prepare_photo_bytes`` (strips ``APP1``/EXIF & GPS when
         ``strip_gps=True``, and writes ``Make``/``Model``/``DateTimeOriginal``
         from ``device`` when optional ``Pillow`` is installed). ``False``
-        (default) uploads file bytes unchanged."""
+        (default) uploads file bytes unchanged.
+
+        Pass ``create_endpoint`` to explicitly override the publish endpoint
+        (defaults to ``/aweme/v1/create/photo/`` on iOS and
+        ``/aweme/v1/create/aweme/`` on Android)."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
-        for p in paths:
-            if not os.path.isfile(p):
-                raise InvalidRequest(f"no such file: {p}")
+        slides = [_normalize_photo_slide(entry) for entry in paths]
+        has_live_photo = any(isinstance(s, LivePhotoSlide) for s in slides)
         source = _validate_creation_source(creation_source)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
@@ -320,9 +776,22 @@ class UploadAPI:
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing photo_upload_config.authorization2: {creds}")
 
-        def _upload_one(p: str) -> dict[str, Any]:
-            with open(p, "rb") as f:
+        live_auth2: dict[str, Any] = {}
+        live_host = ""
+        live_region = ""
+        if has_live_photo:
+            live_auth2, live_host = _authkey_live_photo_credentials(creds)
+            live_region = _authkey_upload_region(creds, service=VOD_SERVICE_VOD)
+            if not live_auth2:
+                raise InvalidRequest(
+                    f"upload/authkey response missing video_config.live_photo_authorization2 / authorization2: {creds}"
+                )
+
+        def _upload_one(slide: str | LivePhotoSlide) -> dict[str, Any]:
+            still_path = slide.still if isinstance(slide, LivePhotoSlide) else slide
+            with open(still_path, "rb") as f:
                 data = f.read()
+            data = _prepare_still_image_bytes(data, path=still_path)
             if align_exif:
                 data = prepare_photo_bytes(
                     data,
@@ -335,14 +804,36 @@ class UploadAPI:
                 apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
                 host=host, upload_region=upload_region, refresh_auth=self._authkey,
             )
-            return _build_image_item(ref, meta)
+            if not isinstance(slide, LivePhotoSlide):
+                return _build_image_item(ref, meta)
 
-        workers = max(1, min(int(max_workers or 1), len(paths)))
+            with open(slide.motion, "rb") as f:
+                motion_data = f.read()
+            vid, motion_meta = self._vod_upload_file(
+                motion_data, live_auth2, service=VOD_SERVICE_VOD, file_type="video",
+                apply_action="ApplyUploadInner", commit_action="CommitUploadInner",
+                host=live_host, upload_region=live_region, refresh_auth=self._authkey,
+                prefer_live_photo=True,
+            )
+            dur = (
+                round(float(slide.duration), 3)
+                if slide.duration is not None and slide.duration > 0
+                else _extract_video_duration_seconds(motion_meta, fallback_bytes=motion_data)
+            )
+            live_photo_obj = {
+                "video_id": vid,
+                "duration": dur,
+                "original": slide.original,
+                "live_photo_type": slide.live_photo_type,
+            }
+            return _build_image_item(ref, meta, alt_text=slide.alt_text, live_photo=live_photo_obj)
+
+        workers = max(1, min(int(max_workers or 1), len(slides)))
         if workers > 1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                image_items = list(pool.map(_upload_one, paths))
+                image_items = list(pool.map(_upload_one, slides))
         else:
-            image_items = [_upload_one(p) for p in paths]
+            image_items = [_upload_one(s) for s in slides]
 
         data_params = _build_photo_create_params(
             self._t.device,
@@ -360,7 +851,8 @@ class UploadAPI:
             music_id=music_id,
             creation_source_overrides=creation_source_overrides,
         )
-        return self._t.post(CREATE_AWEME, data=data_params, write=True, full_sign=True)
+        endpoint = _photo_create_endpoint(self._t.device, create_endpoint)
+        return self._t.post(endpoint, data=data_params, write=True, full_sign=True)
 
     # ------------------------------------------------------------------
     # authkey
@@ -387,6 +879,7 @@ class UploadAPI:
         host: str = "",
         upload_region: str = "",
         refresh_auth: Callable[[], dict[str, Any]] | None = None,
+        prefer_live_photo: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         """apply -> POST bytes -> commit. Returns (committed Vid/Uri, VideoMeta)."""
         space = auth2.get("space_name", "")
@@ -402,7 +895,10 @@ class UploadAPI:
             if not (refresh_auth and _is_stale_authkey_error(exc)):
                 raise
             fresh_creds = refresh_auth()
-            auth2, host = _authkey_credentials(fresh_creds, service=service)
+            if prefer_live_photo and service == VOD_SERVICE_VOD:
+                auth2, host = _authkey_live_photo_credentials(fresh_creds)
+            else:
+                auth2, host = _authkey_credentials(fresh_creds, service=service)
             upload_region = _authkey_upload_region(fresh_creds, service=service) or upload_region
             if not auth2:
                 raise
@@ -660,17 +1156,26 @@ def _build_caption_entities(title: str, hashtags: Iterable[str]) -> tuple[str, l
     return caption, text_extra, "".join(markup_parts)
 
 
-def _build_image_item(ref: str, meta: dict[str, Any]) -> dict[str, Any]:
+def _build_image_item(
+    ref: str,
+    meta: dict[str, Any],
+    *,
+    alt_text: str = "",
+    live_photo: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     w, h = _extract_dimensions(meta)
     w = w or 1080
     h = h or 1920
-    return {
+    item: dict[str, Any] = {
         "height_px": h,
         "width_px": w,
-        "alternate_text": "",
+        "alternate_text": alt_text,
         "uri": ref,
         "subscription_info": {"is_preview": False},
     }
+    if live_photo is not None:
+        item["live_photo"] = dict(live_photo)
+    return item
 
 
 # Photo-carousel creation source defaults and verified camera-vs-gallery
@@ -928,11 +1433,17 @@ def _build_photo_create_params(
     disable_comment: bool = False,
 ) -> dict[str, Any]:
     cover_idx = min(max(int(cover_index), 0), len(image_items) - 1)
+    cover_payload = dict(image_items[cover_idx])
+    if isinstance(cover_payload.get("live_photo"), dict):
+        # Match decompiled C1HPK.java:261: cover LivePhotoStruct omits live_photo_type.
+        cover_lp = dict(cover_payload["live_photo"])
+        cover_lp.pop("live_photo_type", None)
+        cover_payload["live_photo"] = cover_lp
     image_post_info = {
         "music_volume": 0.5,
         "title": "",
         "images": image_items,
-        "cover": dict(image_items[cover_idx]),
+        "cover": cover_payload,
     }
     image_post_info_json = json.dumps(
         image_post_info, ensure_ascii=False, separators=(",", ":"),

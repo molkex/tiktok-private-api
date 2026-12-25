@@ -35,7 +35,19 @@ from .registration import (
 from .search import SearchAPI
 from .shop import AsyncShopAPI, ShopAPI
 from .social import SocialAPI
-from .upload import UploadAPI
+from .upload import (
+    CREATE_PHOTO,
+    LIVE_PHOTO_ORIGINAL_SHOOT,
+    LIVE_PHOTO_ORIGINAL_UPLOAD,
+    LIVE_PHOTO_TYPE_LIVE,
+    LIVE_PHOTO_TYPE_LOOP,
+    LIVE_PHOTO_TYPE_STATIC,
+    LivePhotoSlide,
+    UploadAPI,
+    inspect_live_photo_aweme,
+    parse_pvt_bundle,
+    verify_live_photo_slide,
+)
 from .writes import WriteResult, sticky_write, sticky_write_async
 from .user import UserAPI
 from .video import VideoAPI
@@ -45,6 +57,16 @@ __all__ = [
     "UserAPI",
     "VideoAPI",
     "UploadAPI",
+    "CREATE_PHOTO",
+    "LivePhotoSlide",
+    "LIVE_PHOTO_TYPE_STATIC",
+    "LIVE_PHOTO_TYPE_LIVE",
+    "LIVE_PHOTO_TYPE_LOOP",
+    "LIVE_PHOTO_ORIGINAL_UPLOAD",
+    "LIVE_PHOTO_ORIGINAL_SHOOT",
+    "parse_pvt_bundle",
+    "inspect_live_photo_aweme",
+    "verify_live_photo_slide",
     "DirectPostAPI",
     "AsyncDirectPostAPI",
     "VideoPost",

@@ -18,7 +18,7 @@ import inspect
 import json
 import os
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Literal
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Literal, Mapping, Sequence
 
 from ..core.constants import SEARCH_BASE, USDS_BASE
 from ..core.media import (
@@ -35,18 +35,26 @@ from .upload import (
     CAMERA_PHOTO_CONTENT_SOURCE,  # noqa: F401 — public re-export
     CAMERA_PHOTO_NOW_MEDIA_TYPE,  # noqa: F401 — public re-export
     CREATE_AWEME,
+    CREATE_PHOTO,  # noqa: F401 — public re-export
     CREATION_SOURCES,  # noqa: F401 — public re-export
     DEFAULT_PHOTO_CONTENT_SOURCE,  # noqa: F401 — public re-export
     DEFAULT_PHOTO_RECORD_RESULT,  # noqa: F401 — public re-export
     DEFAULT_PHOTO_SHOOT_WAY,  # noqa: F401 — public re-export
     GALLERY_PHOTO_NOW_MEDIA_TYPE,  # noqa: F401 — public re-export
+    LIVE_PHOTO_ORIGINAL_SHOOT,  # noqa: F401 — public re-export
+    LIVE_PHOTO_ORIGINAL_UPLOAD,  # noqa: F401 — public re-export
+    LIVE_PHOTO_TYPE_LIVE,  # noqa: F401 — public re-export
+    LIVE_PHOTO_TYPE_LOOP,  # noqa: F401 — public re-export
+    LIVE_PHOTO_TYPE_STATIC,  # noqa: F401 — public re-export
     UPLOAD_AUTHKEY,
     VOD_SERVICE_IMAGEX,
     VOD_SERVICE_VOD,
+    LivePhotoSlide,
     _apply_optional_source_overrides,
     _apply_photo_creation_source,
     _annotate_upload_error,
     _authkey_credentials,
+    _authkey_live_photo_credentials,
     _authkey_upload_region,
     _build_commit_body,
     _build_image_item,
@@ -57,15 +65,22 @@ from .upload import (
     _build_vod_request_spec,
     _COMMIT_NOT_FOUND_RETRY_DELAY,
     _extract_apply_upload_node,  # noqa: F401 — kept for backward import compatibility
+    _extract_video_duration_seconds,
     _extract_vod_ref,
     _is_stale_authkey_error,
     _is_video_not_found_error,
+    _normalize_photo_slide,
     _parse_put_object_response,
     _parse_vod_response,
+    _photo_create_endpoint,
+    _prepare_still_image_bytes,
     _validate_creation_source,
     apply_creation_source_overrides,  # noqa: F401 — public re-export
     build_camera_creation_overrides,  # noqa: F401 — public re-export
     build_tracking_events,  # noqa: F401 — public re-export
+    inspect_live_photo_aweme,  # noqa: F401 — public re-export
+    parse_pvt_bundle,  # noqa: F401 — public re-export
+    verify_live_photo_slide,  # noqa: F401 — public re-export
 )
 from .user import _has_user_profile, _web_profile_fallback
 from .video import (
@@ -945,7 +960,7 @@ class AsyncUploadAPI:
 
     async def upload_photo(
         self,
-        paths: list[str],
+        paths: Sequence[str | os.PathLike[str] | LivePhotoSlide | tuple[str, str] | Mapping[str, Any]],
         *,
         title: str,
         hashtags: Iterable[str] = (),
@@ -958,20 +973,21 @@ class AsyncUploadAPI:
         creation_source_overrides: dict[str, Any] | None = None,
         align_exif: bool = False,
         strip_gps: bool = True,
+        create_endpoint: str | None = None,
     ) -> dict[str, Any]:
-        """Photo carousel: authkey -> ImageX ApplyImageUpload -> POST bytes -> CommitImageUpload -> create/aweme.
+        """Photo & iOS Live Photo carousel: authkey -> ImageX ApplyImageUpload ->
+        POST bytes -> CommitImageUpload per still (plus VOD upload per companion
+        motion video), then POST ``/aweme/v1/create/photo/`` (iOS) or
+        ``/aweme/v1/create/aweme/`` (Android).
 
-        Pass ``creation_source="camera"`` to apply the verified Pixel 4
-        (TikTok 48.2.4) camera photo fields from
-        ``docs/upload_camera_capture_diff.md`` via
-        ``build_camera_creation_overrides(...)``; ``"gallery"`` (default)
-        preserves existing payloads verbatim. Explicit
-        ``creation_source_overrides`` take precedence over the preset."""
+        Accepts regular image paths, ``.pvt`` Live Photo bundle directories,
+        :class:`LivePhotoSlide`, ``(still, motion)`` tuples, or mappings with
+        ``"still"`` and ``"motion"`` keys. Does not require ``enroll()`` or
+        ``refresh_device_guard()``."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
-        for p in paths:
-            if not await asyncio.to_thread(os.path.isfile, p):
-                raise InvalidRequest(f"no such file: {p}")
+        slides = [await asyncio.to_thread(_normalize_photo_slide, entry) for entry in paths]
+        has_live_photo = any(isinstance(s, LivePhotoSlide) for s in slides)
         source = _validate_creation_source(creation_source)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
@@ -982,12 +998,25 @@ class AsyncUploadAPI:
         if not auth2:
             raise InvalidRequest(f"upload/authkey response missing photo_upload_config.authorization2: {creds}")
 
-        workers = max(1, min(int(max_workers or 1), len(paths)))
+        live_auth2: dict[str, Any] = {}
+        live_host = ""
+        live_region = ""
+        if has_live_photo:
+            live_auth2, live_host = _authkey_live_photo_credentials(creds)
+            live_region = _authkey_upload_region(creds, service=VOD_SERVICE_VOD)
+            if not live_auth2:
+                raise InvalidRequest(
+                    f"upload/authkey response missing video_config.live_photo_authorization2 / authorization2: {creds}"
+                )
+
+        workers = max(1, min(int(max_workers or 1), len(slides)))
         sem = asyncio.Semaphore(workers)
 
-        async def _upload_one(p: str) -> dict[str, Any]:
+        async def _upload_one(slide: str | LivePhotoSlide) -> dict[str, Any]:
             async with sem:
-                data = await asyncio.to_thread(_read_file_bytes, p)
+                still_path = slide.still if isinstance(slide, LivePhotoSlide) else slide
+                data = await asyncio.to_thread(_read_file_bytes, still_path)
+                data = await asyncio.to_thread(_prepare_still_image_bytes, data, still_path)
                 if align_exif:
                     data = prepare_photo_bytes(
                         data,
@@ -1000,9 +1029,30 @@ class AsyncUploadAPI:
                     apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
                     host=host, upload_region=upload_region, refresh_auth=self._authkey,
                 )
-                return _build_image_item(ref, meta)
+                if not isinstance(slide, LivePhotoSlide):
+                    return _build_image_item(ref, meta)
 
-        image_items = list(await asyncio.gather(*(_upload_one(p) for p in paths)))
+                motion_data = await asyncio.to_thread(_read_file_bytes, slide.motion)
+                vid, motion_meta = await self._vod_upload_file(
+                    motion_data, live_auth2, service=VOD_SERVICE_VOD, file_type="video",
+                    apply_action="ApplyUploadInner", commit_action="CommitUploadInner",
+                    host=live_host, upload_region=live_region, refresh_auth=self._authkey,
+                    prefer_live_photo=True,
+                )
+                dur = (
+                    round(float(slide.duration), 3)
+                    if slide.duration is not None and slide.duration > 0
+                    else _extract_video_duration_seconds(motion_meta, fallback_bytes=motion_data)
+                )
+                live_photo_obj = {
+                    "video_id": vid,
+                    "duration": dur,
+                    "original": slide.original,
+                    "live_photo_type": slide.live_photo_type,
+                }
+                return _build_image_item(ref, meta, alt_text=slide.alt_text, live_photo=live_photo_obj)
+
+        image_items = list(await asyncio.gather(*(_upload_one(s) for s in slides)))
         data_params = _build_photo_create_params(
             self._t.device,
             image_items,
@@ -1019,7 +1069,8 @@ class AsyncUploadAPI:
             music_id=music_id,
             creation_source_overrides=creation_source_overrides,
         )
-        return await self._t.post(CREATE_AWEME, data=data_params, full_sign=True)
+        endpoint = _photo_create_endpoint(self._t.device, create_endpoint)
+        return await self._t.post(endpoint, data=data_params, full_sign=True)
 
     async def _authkey(self) -> dict[str, Any]:
         return await self._t.get(UPLOAD_AUTHKEY, params={}, bare=True)
@@ -1036,6 +1087,7 @@ class AsyncUploadAPI:
         host: str = "",
         upload_region: str = "",
         refresh_auth: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+        prefer_live_photo: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         space = auth2.get("space_name", "")
         try:
@@ -1049,7 +1101,10 @@ class AsyncUploadAPI:
             if not (refresh_auth and _is_stale_authkey_error(exc)):
                 raise
             fresh_creds = await refresh_auth()
-            auth2, host = _authkey_credentials(fresh_creds, service=service)
+            if prefer_live_photo and service == VOD_SERVICE_VOD:
+                auth2, host = _authkey_live_photo_credentials(fresh_creds)
+            else:
+                auth2, host = _authkey_credentials(fresh_creds, service=service)
             upload_region = _authkey_upload_region(fresh_creds, service=service) or upload_region
             if not auth2:
                 raise

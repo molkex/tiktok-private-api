@@ -14,6 +14,7 @@ from tiktokflow.android.device import Device
 from tiktokflow.api.async_endpoints import AsyncUploadAPI
 from tiktokflow.api.upload import (
     CREATE_AWEME,
+    CREATE_PHOTO,
     UPLOAD_AUTHKEY,
     VOD_SERVICE_IMAGEX,
     VOD_SERVICE_VOD,
@@ -266,7 +267,8 @@ class TestSyncUploadPayloads(unittest.TestCase):
                             max_workers=1,
                         )
                     self.assertEqual(res["status_code"], 0)
-                    post_kw = _post_call(t, CREATE_AWEME)
+                    expected_ep = CREATE_PHOTO if dev_cls is IOSDevice else CREATE_AWEME
+                    post_kw = _post_call(t, expected_ep)
                     self.assertTrue(post_kw["write"])
                     self.assertTrue(post_kw["full_sign"])
                     data = post_kw["data"]
@@ -362,7 +364,8 @@ class TestAsyncUploadPayloads(unittest.IsolatedAsyncioTestCase):
                             max_workers=1,
                         )
                     self.assertEqual(res["status_code"], 0)
-                    post_kw = _post_call(t, CREATE_AWEME)
+                    expected_ep = CREATE_PHOTO if dev_cls is IOSDevice else CREATE_AWEME
+                    post_kw = _post_call(t, expected_ep)
                     self.assertTrue(post_kw["full_sign"])
                     data = post_kw["data"]
                     self.assertEqual(data["aweme_type"], 150)
