@@ -4,6 +4,11 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-26
+
+### Added
+- **iOS `48.3.0` Passport IDV (`2135`) handling (`api/passport.py`, `api/async_endpoints.py`, `errors.py`):** parses `x-tt-verify-idv-decision-conf` (available factors, `passport_ticket`, `need_replay`, in-app `web_url`), attaches normalized `resp["idv"]` and logs a redacted warning; adds `IdentityVerificationRequired`, `PassportAPI.raise_if_idv()` / `AsyncPassportAPI.raise_if_idv()`, and read-only `idv_challenges()` (`GET /passport/aaas/challenges/`). Error `2135` is explicitly excluded from captcha detection.
+
 ## [0.9.7] - 2026-12-26
 
 ### Fixed

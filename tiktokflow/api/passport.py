@@ -30,16 +30,27 @@ Device.import_cookies() (see device.py) instead of going through any login
 call here — useful when cookies were captured out-of-band."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
 from typing import Any, Callable
 
-from ..errors import AuthError
+from ..errors import AuthError, IdentityVerificationRequired
 from ..transport.base import MobileTransport, _parse_aweme_envelope
 
 _logger = logging.getLogger(__name__)
 
+IDV_REQUIRED_ERROR_CODE = 2135
+IDV_DECISION_CONF_HEADER = "x-tt-verify-idv-decision-conf"
+IDV_DEFAULT_API_DOMAIN = "api16-normal-c-alisg.tiktokv.com"
+# Factor types from TikTok's IDV web app (tiktok_account_idv/verification.js).
+_IDV_FACTOR_NAMES = {
+    1: "sms", 2: "email", 3: "password", 4: "sms", 5: "email",
+    6: "device_approval", 7: "passkey", 8: "trusted_friend",
+    9: "security_question", 10: "sms", 11: "email", 12: "pin",
+    13: "third_party", 14: "totp",
+}
 CAPTCHA_MAX_RETRIES = 2
 CAPTCHA_INITIAL_BACKOFF = 1.0
 # The slide solver ships with the SDK, so auto-solve is on by default.
@@ -61,6 +72,10 @@ def _is_captcha_blocked(resp: Any) -> tuple[bool, dict | None]:
         return False, None
     if resp.get("_empty") and resp.get("status_code") == -1:
         return False, None
+    data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+    if str(data.get("error_code")) == str(IDV_REQUIRED_ERROR_CODE):
+        # 2135 is identity verification (IDV), not a bdturing captcha.
+        return False, None
 
     from ..core import bdturing
 
@@ -74,6 +89,166 @@ def _is_captcha_blocked(resp: Any) -> tuple[bool, dict | None]:
         }
         return True, hint
     return False, None
+
+
+def parse_idv_decision_conf(value: Any) -> dict | None:
+    """Parse the ``x-tt-verify-idv-decision-conf`` response header.
+
+    The header is a JSON object::
+
+        {"passport_ticket": "...", "need_replay": true, "code": 0,
+         "version": "v2.0.0", "extra": [{"type": 2, "info": "c***1@x.com",
+         "pseudo_id": "...", "is_default": false, "is_rate_limited": false}],
+         "url": "aweme://webview?...&url=https%3A%2F%2Finapp.tiktokv.com%2F
+                 ucenter_web%2Fidv_inapp%2Fverification..."}
+
+    Returns a normalized dict (factors with names, parsed ``web_url`` and
+    its query such as ``api_domain``/``enter_from``/``page``), or ``None``
+    when the value is empty/invalid.
+    """
+    from urllib.parse import parse_qs, unquote, urlparse
+
+    obj = value
+    if isinstance(obj, str):
+        raw = obj.strip()
+        if not raw:
+            return None
+        try:
+            obj = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+    if not isinstance(obj, dict):
+        return None
+
+    factors: list[dict[str, Any]] = []
+    for item in obj.get("extra") or obj.get("factors") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            ftype = int(item.get("type")) if item.get("type") is not None else None
+        except (TypeError, ValueError):
+            ftype = None
+        factors.append({
+            "type": ftype,
+            "factor": _IDV_FACTOR_NAMES.get(ftype, "unknown"),
+            "info": item.get("info", ""),
+            "pseudo_id": item.get("pseudo_id", ""),
+            "is_default": bool(item.get("is_default")),
+            "is_rate_limited": bool(item.get("is_rate_limited")),
+        })
+
+    web_url = ""
+    web_query: dict[str, str] = {}
+    raw_url = obj.get("url") or ""
+    if isinstance(raw_url, str) and raw_url:
+        outer_q = parse_qs(urlparse(raw_url).query)
+        inner = unquote((outer_q.get("url") or [""])[0])
+        if inner:
+            web_url = inner.split("#", 1)[0]
+            web_query = {k: v[0] for k, v in parse_qs(urlparse(inner).query).items() if v}
+
+    return {
+        "passport_ticket": obj.get("passport_ticket", "") or "",
+        "need_replay": bool(obj.get("need_replay")),
+        "code": obj.get("code"),
+        "version": obj.get("version", "") or "",
+        "factors": factors,
+        "web_url": web_url,
+        "api_domain": web_query.get("api_domain", "") or IDV_DEFAULT_API_DOMAIN,
+        "enter_from": web_query.get("enter_from", ""),
+        "page": web_query.get("page", ""),
+        "faq_id": web_query.get("faq_id", ""),
+        "raw_url": raw_url,
+        "raw": obj,
+    }
+
+
+def _header_value(headers: Any, name: str) -> str:
+    if not isinstance(headers, dict):
+        return ""
+    want = name.lower()
+    for k, v in headers.items():
+        if str(k).lower() == want:
+            return str(v or "")
+    return ""
+
+
+def parse_idv_challenge(resp: Any) -> dict | None:
+    """Return a normalized IDV challenge if ``resp`` is TikTok error 2135.
+
+    Detection is by ``data.error_code == 2135`` (or a non-empty
+    ``verify_ticket`` together with the IDV decision-conf header). Returns
+    ``None`` for ordinary responses, captchas (1105/verify_center), and
+    1011 "Account doesn't exist". The decision-conf header's factor list
+    tells which identity check TikTok wants (for autoreg accounts the live
+    response offered only ``email`` OTP to the account's bound mailbox).
+    """
+    if not isinstance(resp, dict):
+        return None
+    data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+    headers = resp.get("_headers") if isinstance(resp.get("_headers"), dict) else {}
+    error_code = data.get("error_code")
+    try:
+        is_2135 = error_code is not None and int(error_code) == IDV_REQUIRED_ERROR_CODE
+    except (TypeError, ValueError):
+        is_2135 = False
+    header_raw = _header_value(headers, IDV_DECISION_CONF_HEADER)
+    verify_ticket = data.get("verify_ticket", "") or ""
+    if not is_2135 and not (verify_ticket and header_raw):
+        return None
+
+    decision = parse_idv_decision_conf(header_raw) or {}
+    return {
+        "error_code": IDV_REQUIRED_ERROR_CODE,
+        "verify_ticket": verify_ticket,
+        "passport_ticket": decision.get("passport_ticket", ""),
+        "need_replay": bool(decision.get("need_replay")),
+        "decision_conf": decision,
+        "factors": decision.get("factors", []),
+        "web_url": decision.get("web_url", ""),
+        "api_domain": decision.get("api_domain", ""),
+        "enter_from": decision.get("enter_from", ""),
+        "page": decision.get("page", ""),
+        "desc_url": data.get("desc_url", "") or "",
+        "description": data.get("description", "") or "",
+        "log_id": _header_value(headers, "x-tt-logid"),
+        "message": resp.get("message", ""),
+    }
+
+
+def idv_error_from_response(resp: Any) -> IdentityVerificationRequired | None:
+    """Build :class:`IdentityVerificationRequired` from a 2135 response, else None."""
+    hint = parse_idv_challenge(resp)
+    if not hint:
+        return None
+    factors = hint.get("factors") or []
+    names = ", ".join(sorted({f.get("factor", "unknown") for f in factors})) or "unknown"
+    return IdentityVerificationRequired(
+        f"TikTok requires identity verification (IDV, error_code 2135); "
+        f"available factors: {names}. Open the IDV challenge / complete the "
+        f"verification factor, then replay login (need_replay={hint['need_replay']}).",
+        verify_ticket=hint.get("verify_ticket", ""),
+        passport_ticket=hint.get("passport_ticket", ""),
+        decision_conf=hint.get("decision_conf") or None,
+        factors=factors,
+        web_url=hint.get("web_url", ""),
+        desc_url=hint.get("desc_url", ""),
+        need_replay=bool(hint.get("need_replay")),
+        log_id=hint.get("log_id", ""),
+        http_status=resp.get("_http_status") if isinstance(resp, dict) else None,
+    )
+
+
+def _log_idv_warning(hint: dict) -> None:
+    names = sorted({f.get("factor", "unknown") for f in (hint.get("factors") or [])})
+    _logger.warning(
+        "Passport requires IDV verification (error_code=2135): "
+        "verify_ticket=%s factors=%s need_replay=%s log_id=%s",
+        "present" if hint.get("verify_ticket") else "missing",
+        names or ["unknown"],
+        hint.get("need_replay"),
+        hint.get("log_id") or "-",
+    )
 
 
 def _transport_proxy(transport: Any) -> str | None:
@@ -440,7 +615,46 @@ class PassportAPI:
         body = _parse_aweme_envelope(resp)
         response_data = body.get("data") if isinstance(body, dict) else None
         self._t.device.update_session(response_data, cookies)
+        if isinstance(body, dict):
+            idv = parse_idv_challenge(body)
+            if idv:
+                _log_idv_warning(idv)
+                body.setdefault("idv", idv)
         return body
+
+    @staticmethod
+    def raise_if_idv(resp: Any) -> Any:
+        """Raise :class:`IdentityVerificationRequired` when ``resp`` is 2135 IDV.
+
+        Returns ``resp`` unchanged for any non-IDV response (including
+        captcha challenges), so callers can do ``resp = api.raise_if_idv(resp)``.
+        """
+        err = idv_error_from_response(resp)
+        if err is not None:
+            raise err
+        return resp
+
+    def idv_challenges(self, passport_ticket: str, *, api_domain: str = "") -> dict[str, Any]:
+        """GET ``/passport/aaas/challenges/`` for an IDV ``passport_ticket``.
+
+        Read-only pure-HTTP probe of the factors TikTok offers in a 2135 IDV
+        challenge. ``passport_ticket`` comes from
+        ``resp["idv"]["passport_ticket"]`` (or ``decision_conf``); the
+        default host matches the webview's ``api_domain`` query parameter.
+        Completing IDV itself needs the account's verification factor (e.g.
+        email/SMS code, password, TOTP) via ``/passport/aaas/authenticate/``.
+        """
+        base, host = api_domain, api_domain
+        if host.startswith("https://") or host.startswith("http://"):
+            base = host.rstrip("/")
+        else:
+            host = (host or IDV_DEFAULT_API_DOMAIN).strip("/")
+            base = f"https://{host}"
+        return self._t.get(
+            f"{base}/passport/aaas/challenges/",
+            params={"passport_ticket": passport_ticket, "skip_handler": "error_handler"},
+            full_sign=True,
+        )
 
     def account_info(self) -> dict[str, Any]:
         """/passport/account/info/v2/"""

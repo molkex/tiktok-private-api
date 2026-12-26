@@ -2110,7 +2110,36 @@ class AsyncPassportAPI:
         body = _parse_aweme_envelope(resp)
         response_data = body.get("data") if isinstance(body, dict) else None
         self._t.device.update_session(response_data, cookies)
+        if isinstance(body, dict):
+            from .passport import _log_idv_warning, parse_idv_challenge
+
+            idv = parse_idv_challenge(body)
+            if idv:
+                _log_idv_warning(idv)
+                body.setdefault("idv", idv)
         return body
+
+    @staticmethod
+    async def raise_if_idv(resp: Any) -> Any:
+        """Raise IdentityVerificationRequired when ``resp`` is 2135 IDV."""
+        from .passport import idv_error_from_response
+
+        err = idv_error_from_response(resp)
+        if err is not None:
+            raise err
+        return resp
+
+    async def idv_challenges(self, passport_ticket: str, *, api_domain: str = "") -> dict[str, Any]:
+        """GET /passport/aaas/challenges/ for an IDV passport_ticket (read-only)."""
+        from .passport import IDV_DEFAULT_API_DOMAIN
+
+        host = api_domain or IDV_DEFAULT_API_DOMAIN
+        base = host.rstrip("/") if host.startswith(("http://", "https://")) else f"https://{host.strip('/')}"
+        return await self._t.get(
+            f"{base}/passport/aaas/challenges/",
+            params={"passport_ticket": passport_ticket, "skip_handler": "error_handler"},
+            full_sign=True,
+        )
 
     async def account_info(self) -> dict[str, Any]:
         return await self._t.get("/passport/account/info/v2/", full_sign=True)

@@ -27,6 +27,43 @@ class AuthError(TikTokError):
     """Токен протух/невалиден/нет нужного scope. Вызывающий должен обновить или переавторизовать."""
 
 
+class IdentityVerificationRequired(AuthError):
+    """Passport login accepted the credentials but requires IDV (error_code 2135).
+
+    TikTok returns HTTP 200 with ``data.error_code == 2135``, a ``verify_ticket``
+    and the ``x-tt-verify-idv-decision-conf`` JSON header (passport_ticket,
+    factor list such as email OTP / SMS / password / TOTP, and an in-app web
+    URL). This is identity verification for a suspicious/login-from-new-device
+    challenge — NOT "account doesn't exist" (1011) and not a captcha.
+    """
+
+    def __init__(
+        self,
+        message: str = "Identity verification required (IDV, error_code 2135)",
+        *,
+        verify_ticket: str = "",
+        passport_ticket: str = "",
+        decision_conf: dict | None = None,
+        factors: list | None = None,
+        web_url: str = "",
+        desc_url: str = "",
+        need_replay: bool = False,
+        log_id: str = "",
+        **kw,
+    ):
+        kw.setdefault("code", "2135")
+        if log_id:
+            kw.setdefault("log_id", log_id)
+        super().__init__(message, **kw)
+        self.verify_ticket = verify_ticket
+        self.passport_ticket = passport_ticket
+        self.decision_conf = decision_conf or {}
+        self.factors = factors or []
+        self.web_url = web_url
+        self.desc_url = desc_url
+        self.need_replay = need_replay
+
+
 class RateLimitError(TikTokError):
     """429 или daily-quota. retry_after — секунды до следующей попытки, если TikTok их отдал."""
 
