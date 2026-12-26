@@ -348,6 +348,49 @@ class TestIOSRawCookieAndIDCMapping(unittest.TestCase):
             resolve_search_base_url("useastred"),
             "https://search16-normal-no1a.tiktokv.eu",
         )
+        # Hyphenated cookie variant (`store-idc=us-eastred`) must also resolve cleanly.
+        self.assertEqual(
+            IDC_BASE_URLS["us-eastred"],
+            "https://api16-normal-useastred.tiktokv.eu",
+        )
+        self.assertEqual(
+            resolve_idc_base_url("us-eastred", default="https://fallback.invalid"),
+            "https://api16-normal-useastred.tiktokv.eu",
+        )
+        self.assertEqual(
+            resolve_domain_selection("us-eastred")["normal"],
+            "https://api16-normal-useastred.tiktokv.eu",
+        )
+
+    def test_unwrap_ts_sign_and_pns_header_alias(self) -> None:
+        import json
+
+        from tiktokflow.core.session import unwrap_ts_sign
+        from tiktokflow.ios.transport import IOSTransport
+
+        wrapped = json.dumps({"ticket": "tk-123", "ts_sign": "ts.2.inner_token_xyz"})
+        self.assertEqual(unwrap_ts_sign(wrapped), "ts.2.inner_token_xyz")
+        self.assertEqual(unwrap_ts_sign({"ts_sign": "ts.2.dict_inner"}), "ts.2.dict_inner")
+        self.assertEqual(unwrap_ts_sign("ts.2.plain"), "ts.2.plain")
+        self.assertEqual(unwrap_ts_sign("{not-json"), "{not-json")
+
+        payload = {
+            "device_id": "7001",
+            "install_id": "7002",
+            "cookies": "sessionid=sid; store-idc=us-eastred; store-country-code=de",
+            "ts_sign": wrapped,
+            "extra_info": {"PNSRegionHeader": "UA|690791|703447"},
+        }
+        dev = IOSDevice.from_dict(payload)
+        self.assertEqual(dev.ts_sign, "ts.2.inner_token_xyz")
+        self.assertEqual(dev.pns_region, "UA|690791|703447")
+        self.assertEqual(dev.store_idc, "us-eastred")
+        tr = IOSTransport(device=dev, signer=object())
+        self.assertEqual(tr.base_url, "https://api16-normal-useastred.tiktokv.eu")
+
+        bundle = SessionBundle.from_dict(payload)
+        self.assertEqual(bundle.ts_sign, "ts.2.inner_token_xyz")
+        self.assertEqual(bundle.pns_region, "UA|690791|703447")
 
 
 class TestIOSNetworkRegion(unittest.TestCase):

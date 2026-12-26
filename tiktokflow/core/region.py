@@ -30,6 +30,7 @@ IDC_BASE_URLS: dict[str, str] = {
     "useast5": "https://api16-normal-useast5.us.tiktokv.com",
     "eu-ttp": "https://api16-normal-c-useast2a.tiktokv.com",
     "useastred": "https://api16-normal-useastred.tiktokv.eu",
+    "us-eastred": "https://api16-normal-useastred.tiktokv.eu",
     "ycru": "https://api16-normal-ycru.tiktokv.com",
 }
 
@@ -279,6 +280,9 @@ def resolve_idc_base_url(store_idc: str, *, default: str) -> str:
     idc = (store_idc or "").strip().lower()
     if idc in IDC_BASE_URLS:
         return IDC_BASE_URLS[idc]
+    compact = idc.replace("-", "").replace("_", "")
+    if compact in IDC_BASE_URLS:
+        return IDC_BASE_URLS[compact]
     return default
 
 
@@ -287,6 +291,9 @@ def resolve_domain_selection(store_idc: str) -> dict[str, str]:
     idc = (store_idc or "").strip().lower()
     if idc in IDC_DOMAIN_SELECTION:
         return dict(IDC_DOMAIN_SELECTION[idc])
+    compact = idc.replace("-", "").replace("_", "")
+    if compact in IDC_DOMAIN_SELECTION:
+        return dict(IDC_DOMAIN_SELECTION[compact])
     return {}
 
 

@@ -66,6 +66,32 @@ _GUARD_FIELD_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
 _GUARD_NESTED_CONTAINERS = ("extra_info", "guard", "account", "defaults")
 
 
+def unwrap_ts_sign(value: Any) -> str:
+    """Extract the inner ``ts_sign`` token if wrapped in a JSON object/dict.
+
+    iOS keychain/UserDefaults exports often store ``kTTAccountTokenGuardTsSign``
+    as ``{"ticket": "...", "ts_sign": "ts.2...."}`` rather than the bare inner
+    ``ts_sign`` string. Plain strings are returned stripped unchanged.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, Mapping):
+        inner = value.get("ts_sign") or value.get("tsSign")
+        return str(inner).strip() if inner not in (None, "") else ""
+    raw = str(value).strip()
+    if not raw or not raw.startswith("{"):
+        return raw
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+    if isinstance(parsed, Mapping):
+        inner = parsed.get("ts_sign") or parsed.get("tsSign")
+        if isinstance(inner, str) and inner.strip():
+            return inner.strip()
+    return raw
+
+
 def _normalize_guard_value(value: Any, *, allow_bytes_hex: bool = False) -> str:
     if value is None:
         return ""
@@ -90,7 +116,11 @@ def extract_guard_fields(data: Mapping[str, Any]) -> dict[str, str]:
         found = ""
         for src in sources:
             for key in aliases:
-                val = _normalize_guard_value(src.get(key), allow_bytes_hex=is_priv)
+                raw_val = src.get(key)
+                if canonical == "ts_sign":
+                    val = unwrap_ts_sign(raw_val)
+                else:
+                    val = _normalize_guard_value(raw_val, allow_bytes_hex=is_priv)
                 if val:
                     found = val
                     break
@@ -199,6 +229,8 @@ class SessionBundle:
             ).lower()
         else:
             self.store_idc = self.store_idc.lower()
+        if self.ts_sign:
+            self.ts_sign = unwrap_ts_sign(self.ts_sign)
 
     @classmethod
     def from_cookies(
@@ -314,7 +346,13 @@ class SessionBundle:
         content_language = str(
             data.get("content_language") or _extra("content_language") or ""
         )
-        pns_region = str(data.get("pns_region") or _extra("pns_region") or "")
+        pns_region = str(
+            data.get("pns_region")
+            or data.get("PNSRegionHeader")
+            or data.get("pns_region_header")
+            or _extra("pns_region", "PNSRegionHeader", "pns_region_header")
+            or ""
+        )
         store_country_sign = str(
             data.get("store_country_sign")
             or _extra("store_country_sign")

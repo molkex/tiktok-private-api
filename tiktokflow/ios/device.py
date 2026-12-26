@@ -30,7 +30,7 @@ from ..core.constants import (
     YCRU_HOST,
 )
 from ..core.region import resolve_region
-from ..core.session import extract_guard_fields, merge_raw_cookies
+from ..core.session import extract_guard_fields, merge_raw_cookies, unwrap_ts_sign
 from ..core.telemetry import (
     DomainSelection,
     HardwareProfile,
@@ -837,10 +837,21 @@ class IOSDevice:
             ua = data.get("custom_user_agent") or data.get("user_agent")
             if isinstance(ua, str) and ua.strip():
                 kwargs["custom_user_agent"] = ua.strip()
+        if not kwargs.get("pns_region"):
+            pns = str(
+                data.get("PNSRegionHeader")
+                or data.get("pns_region_header")
+                or _from_extra("pns_region", "PNSRegionHeader", "pns_region_header")
+                or ""
+            ).strip()
+            if pns:
+                kwargs["pns_region"] = pns
         guard_fields = extract_guard_fields(data)
         for field_name, value in guard_fields.items():
             if value and (field_name not in kwargs or not kwargs[field_name] or isinstance(kwargs[field_name], (bytes, bytearray))):
                 kwargs[field_name] = value
+        if kwargs.get("ts_sign"):
+            kwargs["ts_sign"] = unwrap_ts_sign(kwargs["ts_sign"])
         if isinstance(kwargs.get("hardware_info"), dict):
             kwargs["hardware_info"] = HardwareProfile.from_dict(kwargs["hardware_info"])
         if isinstance(kwargs.get("system_info"), dict):
@@ -973,7 +984,7 @@ class IOSDevice:
             or pick_tok("TIKTOK_IOS_TS_SIGN", "TIKTOK_TS_SIGN")
         )
         if ts_sign:
-            self.ts_sign = ts_sign
+            self.ts_sign = unwrap_ts_sign(ts_sign)
         device_token = pick_tok("TIKTOK_IOS_DEVICE_TOKEN", "TIKTOK_DEVICE_TOKEN")
         if device_token:
             self.device_token = device_token
