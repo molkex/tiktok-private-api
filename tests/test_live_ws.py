@@ -16,6 +16,15 @@ from tiktokflow.api.live import (
 from tiktokflow.api.live import (
     LiveEvent as ReexportedEvent,
 )
+from tiktokflow.api.live import (
+    WebLiveRoom as ReexportedWebLiveRoom,
+)
+from tiktokflow.api.live import (
+    async_discover_web_rooms as reexported_async_discover_web_rooms,
+)
+from tiktokflow.api.live import (
+    discover_web_rooms as reexported_discover_web_rooms,
+)
 from tiktokflow.api.live_ws import (
     METHOD_CHAT,
     METHOD_GIFT,
@@ -23,15 +32,22 @@ from tiktokflow.api.live_ws import (
     METHOD_LIKE,
     METHOD_MEMBER,
     METHOD_ROOM_USER_SEQ,
+    WEBCAST_FEED_PATH,
+    WEBCAST_WEB_BASE,
     AsyncLiveStreamClient,
     LiveEvent,
+    WebLiveRoom,
+    async_discover_web_rooms,
     build_ack_frame,
     build_heartbeat_frame,
     build_ws_url,
     decode_frame_events,
     decode_push_frame,
     decode_push_frame_response,
+    discover_web_rooms,
     encode_enter_room_frame,
+    parse_web_feed,
+    parse_web_room,
 )
 from tiktokflow.core.crypto.protobuf import ProtoBuf
 
@@ -790,3 +806,182 @@ def test_async_stream_sends_custom_enter_room_frame() -> None:
     events = asyncio.run(run())
     assert len(events) == 1
     assert ws.sent == [custom_frame]
+
+
+# ---------------------------------------------------------------------------
+# Webcast web discovery helpers
+# ---------------------------------------------------------------------------
+
+
+def _sample_web_feed_payload(*, status_code: int = 0) -> dict[str, Any]:
+    return {
+        "status_code": status_code,
+        "extra": {
+            "has_more": True,
+            "max_time": 1798311092882,
+            "total": 2,
+            "now": 1798311092900,
+        },
+        "data": [
+            {
+                "type": 1,
+                "data": {
+                    "id_str": "7723678755742944022",
+                    "status": 2,
+                    "title": "Battling and vibing",
+                    "user_count": 42,
+                    "like_count": 10883,
+                    "owner": {
+                        "id_str": "7590602921298871318",
+                        "display_id": "rhome575",
+                        "nickname": "Rhome",
+                    },
+                    "cover": {"url_list": ["", "https://cdn.example/cover.jpg"]},
+                    "stream_url": {
+                        "flv_pull_url": {"HD1": "https://pull.example/hd1.flv", "BAD": ""},
+                        "rtmp_pull_url": "rtmp://pull.example/live/1",
+                        "stream_size_width": 720,
+                        "stream_size_height": 1280,
+                    },
+                },
+            },
+            {
+                "type": 1,
+                "data": {
+                    "id": 7723687421116091158,
+                    "title": None,
+                    "user_count": None,
+                    "like_count": None,
+                    "owner": {"id": 7108735414, "unique_id": "gamer_x"},
+                },
+            },
+            {"type": 2, "data": {}},  # missing room id -> skipped
+        ],
+    }
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict[str, Any], *, content: bytes | None = None, http_error: Exception | None = None) -> None:
+        self._payload = payload
+        self.content = b"{}" if content is None else content
+        self._http_error = http_error
+
+    def raise_for_status(self) -> None:
+        if self._http_error is not None:
+            raise self._http_error
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+def test_web_discovery_reexports() -> None:
+    assert ReexportedWebLiveRoom is WebLiveRoom
+    assert reexported_discover_web_rooms is discover_web_rooms
+    assert reexported_async_discover_web_rooms is async_discover_web_rooms
+
+
+def test_parse_web_room_and_feed() -> None:
+    rooms, meta = parse_web_feed(_sample_web_feed_payload())
+    assert meta == {
+        "status_code": 0,
+        "has_more": True,
+        "max_time": 1798311092882,
+        "total": 2,
+        "now": 1798311092900,
+    }
+    assert len(rooms) == 2
+
+    first = rooms[0]
+    assert first.room_id == "7723678755742944022"
+    assert first.owner_id == "7590602921298871318"
+    assert first.unique_id == "rhome575"
+    assert first.nickname == "Rhome"
+    assert first.title == "Battling and vibing"
+    assert first.user_count == 42
+    assert first.like_count == 10883
+    assert first.status == 2
+    assert first.cover_url == "https://cdn.example/cover.jpg"
+    assert first.flv_pull_urls == {"HD1": "https://pull.example/hd1.flv"}
+    assert first.rtmp_pull_url == "rtmp://pull.example/live/1"
+    assert first.stream_width == 720
+    assert first.stream_height == 1280
+
+    second = rooms[1]
+    assert second.room_id == "7723687421116091158"
+    assert second.owner_id == "7108735414"
+    assert second.unique_id == "gamer_x"
+    assert second.title == ""
+    assert second.user_count == 0
+    assert second.like_count == 0
+
+    assert parse_web_room({"title": "no id"}) is None
+    with pytest.raises(ValueError, match="Expected dict"):
+        parse_web_feed([])  # type: ignore[arg-type]
+
+
+def test_discover_web_rooms_sync_and_async_forward_proxy_and_params() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def fake_get(url: str, **kwargs: Any) -> _FakeHTTPResponse:
+        calls.append({"url": url, **kwargs})
+        return _FakeHTTPResponse(_sample_web_feed_payload())
+
+    rooms = discover_web_rooms(
+        count=10,
+        channel_id=21,
+        max_time=12345,
+        proxy="http://proxy.test:8080",
+        cookies={"ttwid": "abc"},
+        headers={"Accept-Language": "en-US"},
+        extra_params={"region": "GB", "skip": None},
+        timeout=7.5,
+        http_get=fake_get,
+    )
+    assert [r.room_id for r in rooms] == ["7723678755742944022", "7723687421116091158"]
+    assert len(calls) == 1
+    assert calls[0]["url"] == f"{WEBCAST_WEB_BASE}{WEBCAST_FEED_PATH}"
+    assert calls[0]["proxy"] == "http://proxy.test:8080"
+    assert calls[0]["timeout"] == 7.5
+    assert calls[0]["params"] == {
+        "aid": "1988",
+        "app_name": "tiktok_web",
+        "device_platform": "web_pc",
+        "channel_id": "21",
+        "req_from": "feed_loadmore",
+        "count": "10",
+        "max_time": "12345",
+        "region": "GB",
+    }
+    assert calls[0]["headers"]["Cookie"] == "ttwid=abc"
+    assert calls[0]["headers"]["Accept-Language"] == "en-US"
+
+    async_calls: list[dict[str, Any]] = []
+
+    async def fake_async_get(url: str, **kwargs: Any) -> _FakeHTTPResponse:
+        async_calls.append({"url": url, **kwargs})
+        return _FakeHTTPResponse(_sample_web_feed_payload())
+
+    async_rooms = asyncio.run(
+        async_discover_web_rooms(
+            count=5,
+            proxy="http://async-proxy.test:9090",
+            http_get=fake_async_get,
+        )
+    )
+    assert len(async_rooms) == 2
+    assert async_calls[0]["proxy"] == "http://async-proxy.test:9090"
+    assert async_calls[0]["params"]["count"] == "5"
+
+
+def test_discover_web_rooms_error_handling_and_validation() -> None:
+    with pytest.raises(RuntimeError, match="status_code=10011"):
+        discover_web_rooms(http_get=lambda url, **kw: _FakeHTTPResponse(_sample_web_feed_payload(status_code=10011)))
+
+    with pytest.raises(ValueError, match="empty HTTP response"):
+        discover_web_rooms(http_get=lambda url, **kw: _FakeHTTPResponse({}, content=b""))
+
+    with pytest.raises(ValueError, match="count"):
+        discover_web_rooms(count=0, http_get=lambda url, **kw: _FakeHTTPResponse(_sample_web_feed_payload()))
+
+    with pytest.raises(ValueError, match="req_from"):
+        discover_web_rooms(req_from="", http_get=lambda url, **kw: _FakeHTTPResponse(_sample_web_feed_payload()))

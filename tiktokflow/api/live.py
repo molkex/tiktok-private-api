@@ -9,7 +9,15 @@ from __future__ import annotations
 from typing import Any
 
 from ..transport.base import MobileTransport
-from .live_ws import AsyncLiveStreamClient, LiveEvent  # noqa: F401
+from .live_ws import (  # noqa: F401
+    AsyncLiveStreamClient,
+    LiveEvent,
+    WebLiveRoom,
+    async_discover_web_rooms,
+    discover_web_rooms,
+    parse_web_feed,
+    parse_web_room,
+)
 
 _DEFAULT_WEBCAST_HOST = "https://webcast16-normal-c-useast2a.tiktokv.com"
 

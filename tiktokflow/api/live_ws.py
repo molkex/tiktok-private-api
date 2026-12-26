@@ -35,6 +35,21 @@ METHOD_MEMBER = "WebcastMemberMessage"
 METHOD_IM_ENTER_ROOM = "im_enter_room"
 METHOD_IM_ENTER_ROOM_ALT = "WebcastImEnterRoomMessage"
 
+# Public Webcast web discovery constants
+WEBCAST_WEB_BASE = "https://webcast.tiktok.com"
+WEBCAST_FEED_PATH = "/webcast/feed/"
+_DEFAULT_WEB_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/148.0.0.0 Safari/537.36"
+)
+_DEFAULT_WEB_HEADERS: dict[str, str] = {
+    "User-Agent": _DEFAULT_WEB_UA,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-GB,en;q=0.9",
+    "Referer": "https://www.tiktok.com/",
+}
+
 WsConnectFn = Callable[..., Any]
 
 _GZIP_MAGIC = b"\x1f\x8b"
@@ -101,6 +116,26 @@ class LiveEvent:
     gift_count: int = 0
     like_count: int = 0
     viewer_count: int = 0
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class WebLiveRoom:
+    """Normalized live room entry discovered from ``webcast.tiktok.com/webcast/feed/``."""
+
+    room_id: str
+    owner_id: str = ""
+    unique_id: str = ""
+    nickname: str = ""
+    title: str = ""
+    user_count: int = 0
+    like_count: int = 0
+    status: int = 0
+    cover_url: str = ""
+    flv_pull_urls: dict[str, str] = field(default_factory=dict)
+    rtmp_pull_url: str = ""
+    stream_width: int = 0
+    stream_height: int = 0
     raw: dict[str, Any] = field(default_factory=dict)
 
 
@@ -652,6 +687,228 @@ def build_ws_url(
 
 
 # ---------------------------------------------------------------------------
+# Public web live room discovery (pure HTTP, no cookies/browser required)
+# ---------------------------------------------------------------------------
+
+
+def _as_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _first_url(media_obj: Any) -> str:
+    if not isinstance(media_obj, Mapping):
+        return ""
+    urls = media_obj.get("url_list")
+    if isinstance(urls, list):
+        for item in urls:
+            if isinstance(item, str) and item:
+                return item
+    return ""
+
+
+def parse_web_room(entry: Mapping[str, Any]) -> WebLiveRoom | None:
+    """Normalize a single entry from ``/webcast/feed/`` into a :class:`WebLiveRoom`.
+
+    Accepts either a wrapped feed entry (``{"type": 1, "data": {...}}``) or a
+    direct room dictionary. Returns ``None`` when no ``room_id`` is present.
+    """
+    if not isinstance(entry, Mapping):
+        return None
+    inner = entry.get("data")
+    room = inner if isinstance(inner, Mapping) and ("id_str" in inner or "id" in inner) else entry
+
+    room_id_raw = room.get("id_str") or room.get("id")
+    room_id = str(room_id_raw).strip() if room_id_raw not in (None, "") else ""
+    if not room_id:
+        return None
+
+    owner = room.get("owner") if isinstance(room.get("owner"), Mapping) else {}
+    owner_id_raw = owner.get("id_str") or owner.get("id") or room.get("owner_user_id")
+    owner_id = str(owner_id_raw).strip() if owner_id_raw not in (None, "") else ""
+    unique_id = str(owner.get("display_id") or owner.get("unique_id") or "")
+    nickname = str(owner.get("nickname") or "")
+
+    stream_url = room.get("stream_url") if isinstance(room.get("stream_url"), Mapping) else {}
+    flv_raw = stream_url.get("flv_pull_url") if isinstance(stream_url.get("flv_pull_url"), Mapping) else {}
+    flv_pull_urls = {str(k): str(v) for k, v in flv_raw.items() if isinstance(v, str) and v}
+
+    return WebLiveRoom(
+        room_id=room_id,
+        owner_id=owner_id,
+        unique_id=unique_id,
+        nickname=nickname,
+        title=str(room.get("title") or ""),
+        user_count=_as_int(room.get("user_count")),
+        like_count=_as_int(room.get("like_count")),
+        status=_as_int(room.get("status")),
+        cover_url=_first_url(room.get("cover")),
+        flv_pull_urls=flv_pull_urls,
+        rtmp_pull_url=str(stream_url.get("rtmp_pull_url") or ""),
+        stream_width=_as_int(stream_url.get("stream_size_width")),
+        stream_height=_as_int(stream_url.get("stream_size_height")),
+        raw=dict(room),
+    )
+
+
+def parse_web_feed(payload: Mapping[str, Any]) -> tuple[list[WebLiveRoom], dict[str, Any]]:
+    """Parse a ``/webcast/feed/`` JSON payload into ``(rooms, meta)``."""
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"Expected dict payload from webcast feed, got {type(payload).__name__}")
+    extra = payload.get("extra") if isinstance(payload.get("extra"), Mapping) else {}
+    meta: dict[str, Any] = {
+        "status_code": _as_int(payload.get("status_code"), default=-1),
+        "has_more": bool(extra.get("has_more", False)),
+        "max_time": _as_int(extra.get("max_time")),
+        "total": _as_int(extra.get("total")),
+        "now": _as_int(extra.get("now")),
+    }
+    data = payload.get("data")
+    rooms: list[WebLiveRoom] = []
+    if isinstance(data, list):
+        for entry in data:
+            room = parse_web_room(entry)
+            if room is not None:
+                rooms.append(room)
+    return rooms, meta
+
+
+def _build_web_feed_params(
+    *,
+    count: int,
+    channel_id: int,
+    max_time: int,
+    req_from: str,
+    aid: str,
+    app_name: str,
+    device_platform: str,
+    extra_params: Mapping[str, Any] | None,
+) -> dict[str, str]:
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError(f"count must be a positive integer, got {count!r}")
+    if isinstance(max_time, bool) or not isinstance(max_time, int) or max_time < 0:
+        raise ValueError(f"max_time must be a non-negative integer, got {max_time!r}")
+    if not req_from or not str(req_from).strip():
+        raise ValueError("req_from is required for webcast web feed discovery")
+    params: dict[str, str] = {
+        "aid": str(aid),
+        "app_name": str(app_name),
+        "device_platform": str(device_platform),
+        "channel_id": str(channel_id),
+        "req_from": str(req_from),
+        "count": str(count),
+    }
+    if max_time:
+        params["max_time"] = str(max_time)
+    if extra_params:
+        for k, v in extra_params.items():
+            if v is not None:
+                params[str(k)] = str(v)
+    return params
+
+
+def _extract_web_feed_rooms(response: Any) -> list[WebLiveRoom]:
+    if hasattr(response, "raise_for_status"):
+        response.raise_for_status()
+    content = getattr(response, "content", None)
+    if content is not None and len(content) == 0:
+        raise ValueError("webcast feed returned an empty HTTP response")
+    payload = response.json()
+    rooms, meta = parse_web_feed(payload)
+    if meta["status_code"] != 0:
+        raise RuntimeError(f"webcast feed returned status_code={meta['status_code']}")
+    return rooms
+
+
+def discover_web_rooms(
+    *,
+    count: int = 20,
+    channel_id: int = 21,
+    max_time: int = 0,
+    req_from: str = "feed_loadmore",
+    aid: str = "1988",
+    app_name: str = "tiktok_web",
+    device_platform: str = "web_pc",
+    base_url: str = WEBCAST_WEB_BASE,
+    proxy: str | None = None,
+    cookies: Mapping[str, str] | str | None = None,
+    headers: Mapping[str, str] | None = None,
+    extra_params: Mapping[str, Any] | None = None,
+    timeout: float = 15.0,
+    http_get: Callable[..., Any] | None = None,
+) -> list[WebLiveRoom]:
+    """Discover currently live rooms from ``https://webcast.tiktok.com/webcast/feed/``.
+
+    Works over plain HTTP (no browser, cookies, or signing required).
+    Pass ``proxy`` to route through a regional proxy (for example GB/PL).
+    """
+    url = f"{base_url.rstrip('/')}{WEBCAST_FEED_PATH}"
+    params = _build_web_feed_params(
+        count=count,
+        channel_id=channel_id,
+        max_time=max_time,
+        req_from=req_from,
+        aid=aid,
+        app_name=app_name,
+        device_platform=device_platform,
+        extra_params=extra_params,
+    )
+    req_headers = _build_ws_headers(_DEFAULT_WEB_HEADERS, None, headers, cookies)
+    if http_get is not None:
+        resp = http_get(url, params=params, headers=req_headers, timeout=timeout, proxy=proxy)
+    else:
+        import httpx
+
+        with httpx.Client(proxy=proxy, timeout=timeout, follow_redirects=True) as client:
+            resp = client.get(url, params=params, headers=req_headers)
+    return _extract_web_feed_rooms(resp)
+
+
+async def async_discover_web_rooms(
+    *,
+    count: int = 20,
+    channel_id: int = 21,
+    max_time: int = 0,
+    req_from: str = "feed_loadmore",
+    aid: str = "1988",
+    app_name: str = "tiktok_web",
+    device_platform: str = "web_pc",
+    base_url: str = WEBCAST_WEB_BASE,
+    proxy: str | None = None,
+    cookies: Mapping[str, str] | str | None = None,
+    headers: Mapping[str, str] | None = None,
+    extra_params: Mapping[str, Any] | None = None,
+    timeout: float = 15.0,
+    http_get: Callable[..., Awaitable[Any]] | None = None,
+) -> list[WebLiveRoom]:
+    """Async counterpart to :func:`discover_web_rooms`."""
+    url = f"{base_url.rstrip('/')}{WEBCAST_FEED_PATH}"
+    params = _build_web_feed_params(
+        count=count,
+        channel_id=channel_id,
+        max_time=max_time,
+        req_from=req_from,
+        aid=aid,
+        app_name=app_name,
+        device_platform=device_platform,
+        extra_params=extra_params,
+    )
+    req_headers = _build_ws_headers(_DEFAULT_WEB_HEADERS, None, headers, cookies)
+    if http_get is not None:
+        resp = await http_get(url, params=params, headers=req_headers, timeout=timeout, proxy=proxy)
+    else:
+        import httpx
+
+        async with httpx.AsyncClient(proxy=proxy, timeout=timeout, follow_redirects=True) as client:
+            resp = await client.get(url, params=params, headers=req_headers)
+    return _extract_web_feed_rooms(resp)
+
+
+# ---------------------------------------------------------------------------
 # Async WebSocket streaming client
 # ---------------------------------------------------------------------------
 
@@ -1000,11 +1257,15 @@ class AsyncLiveStreamClient:
 
 
 __all__ = [
+    "WEBCAST_FEED_PATH",
+    "WEBCAST_WEB_BASE",
     "AsyncLiveStreamClient",
     "LiveEvent",
     "PushFrame",
+    "WebLiveRoom",
     "WebcastMessage",
     "WebcastResponse",
+    "async_discover_web_rooms",
     "build_ack_frame",
     "build_heartbeat_frame",
     "build_ws_url",
@@ -1013,5 +1274,8 @@ __all__ = [
     "decode_push_frame",
     "decode_push_frame_response",
     "decode_webcast_response",
+    "discover_web_rooms",
     "encode_enter_room_frame",
+    "parse_web_feed",
+    "parse_web_room",
 ]
