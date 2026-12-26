@@ -4,6 +4,9 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **iOS `48.3.0` publish `403` (`transport/base.py`, `ios/device.py`, `core/region.py`):** removed the spurious `rpc-persist-pyxis-policy-1` header from 48.3.0 write requests (genuine creates only send `rpc-persist-pyxis-policy-v-tnc`) and added `IOSDevice.set_network_region()` / `from_session(network_region=...)` to align `residence` / `current_region` / `sys_region` / PNS with the proxy egress country without changing the store region. Updated PL PNS to `PL|798544|858787`.
+
 ## [0.9.5] - 2026-12-26
 
 ### Added

@@ -156,7 +156,7 @@ class TestIOS483SyncWrites(unittest.TestCase):
         self.assertEqual(lower["x-bd-kmsv"], "0")
         self.assertEqual(lower["x-tt-store-region"], "ru")
         self.assertEqual(lower["x-tt-store-region-src"], "uid")
-        self.assertEqual(lower["rpc-persist-pyxis-policy-1"], "1")
+        self.assertNotIn("rpc-persist-pyxis-policy-1", lower)
         self.assertEqual(lower["rpc-persist-pyxis-policy-v-tnc"], "1")
         self.assertEqual(lower["accept-encoding"], "gzip, deflate, br")
         self.assertIn("x-tt-trace-id", lower)

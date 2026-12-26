@@ -257,6 +257,24 @@ class IOSDevice:
                 self.record = rec_p
         self._sync_network_info()
 
+    def set_network_region(self, region_code: str) -> None:
+        """Align geo/PNS fields with the current proxy egress country.
+
+        TikTok gates publish on ``residence``/``current_region``/``sys_region``
+        and the ``rpc-persist-pns-region-*`` headers of the *current* network
+        session, not on the store country. After switching egress to a non-RU
+        proxy call this (e.g. ``dev.set_network_region("PL")``); the genuine
+        device does the same after a cold restart under the new network.
+        """
+        code = (region_code or "").strip().upper()
+        if not code:
+            return
+        prof = resolve_region(code)
+        self.residence = code
+        self.current_region = code
+        self.sys_region = code
+        self.pns_region = prof.pns_region
+
     def set_hardware(
         self,
         *,

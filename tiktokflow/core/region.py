@@ -144,7 +144,7 @@ REGION_TABLE: dict[str, RegionProfile] = {
     "RU": RegionProfile("RU", "ru", "ru-RU", "ru-RU,ru;q=0.9,en;q=0.8", "Europe/Moscow", "10800", "RU|2017370|524894", "alisg", content_language="ru,uk"),
     "GB": RegionProfile("GB", "en", "en-GB", "en-GB,en;q=0.9", "Europe/London", "0", "GB|2635167", "maliva"),
     "DE": RegionProfile("DE", "de", "de-DE", "de-DE,de;q=0.9,en;q=0.8", "Europe/Berlin", "3600", "DE|2921044", "maliva"),
-    "PL": RegionProfile("PL", "pl", "pl-PL", "pl-PL,pl;q=0.9,en;q=0.8", "Europe/Warsaw", "3600", "PL|798544", "maliva"),
+    "PL": RegionProfile("PL", "pl", "pl-PL", "pl-PL,pl;q=0.9,en;q=0.8", "Europe/Warsaw", "3600", "PL|798544|858787", "maliva"),
     "FR": RegionProfile("FR", "fr", "fr-FR", "fr-FR,fr;q=0.9,en;q=0.8", "Europe/Paris", "3600", "FR|3017382", "maliva"),
     "ES": RegionProfile("ES", "es", "es-ES", "es-ES,es;q=0.9,en;q=0.8", "Europe/Madrid", "3600", "ES|2510769", "maliva"),
     "IT": RegionProfile("IT", "it", "it-IT", "it-IT,it;q=0.9,en;q=0.8", "Europe/Rome", "3600", "IT|3175395", "maliva"),

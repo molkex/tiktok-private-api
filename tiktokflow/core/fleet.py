@@ -156,6 +156,7 @@ def prepare_session_client_args(
     signing_server: str | None = None,
     build: str | None = None,
     region: str | None = None,
+    network_region: str | None = None,
     device: Any | None = None,
     user_id: str | None = None,
     signer: Any | None = None,
@@ -178,6 +179,8 @@ def prepare_session_client_args(
         target_device.session_id = raw_sid
     if user_id:
         target_device.user_id = str(user_id)
+    if network_region and hasattr(target_device, "set_network_region"):
+        target_device.set_network_region(network_region)
 
     resolved_signer = resolve_client_signer(
         signer=signer if signer is not None else kwargs.pop("signer", None),

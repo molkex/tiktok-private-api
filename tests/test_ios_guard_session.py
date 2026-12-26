@@ -350,5 +350,42 @@ class TestIOSRawCookieAndIDCMapping(unittest.TestCase):
         )
 
 
+class TestIOSNetworkRegion(unittest.TestCase):
+    def test_set_network_region_aligns_geo_without_touching_store_region(self) -> None:
+        dev = IOSDevice(app_version="48.3.0", region="RU")
+        dev.set_network_region("PL")
+        self.assertEqual(dev.region, "RU")
+        self.assertEqual(dev.store_country_code, "RU")
+        self.assertEqual(dev.residence, "PL")
+        self.assertEqual(dev.current_region, "PL")
+        self.assertEqual(dev.sys_region, "PL")
+        self.assertEqual(dev.pns_region, "PL|798544|858787")
+        params = dev.common_params_v2()
+        self.assertIn("residence=PL", params)
+        self.assertIn("current_region=PL", params)
+        self.assertIn("sys_region=PL", params)
+        self.assertIn("op_region=RU", params)
+
+    def test_from_session_network_region(self) -> None:
+        from tiktokflow.core.fleet import prepare_session_client_args
+
+        dev, _ = prepare_session_client_args(
+            "ios",
+            {
+                "device_id": "7001",
+                "install_id": "7002",
+                "cookies": "sessionid=sid; store-country-code=ru",
+                "platform": "ios",
+                "app_version": "48.3.0",
+            },
+            region="RU",
+            network_region="PL",
+        )
+        self.assertEqual(dev.residence, "PL")
+        self.assertEqual(dev.current_region, "PL")
+        self.assertEqual(dev.sys_region, "PL")
+        self.assertEqual(dev.pns_region, "PL|798544|858787")
+
+
 if __name__ == "__main__":
     unittest.main()

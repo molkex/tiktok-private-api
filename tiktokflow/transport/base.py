@@ -152,7 +152,8 @@ def _ios_483_write_base_headers(device: Any, *, path: str) -> dict[str, str]:
     _header_set(hdrs, "x-ss-dp", TIKTOK_AID)
     _header_set(hdrs, "x-bd-kmsv", "0")
     _header_set(hdrs, "x-tt-request-tag", IOS_483_REQUEST_TAG)
-    _header_set(hdrs, "rpc-persist-pyxis-policy-1", "1")
+    # NOTE: no `rpc-persist-pyxis-policy-1` here — genuine 48.3.0 creates only
+    # send `rpc-persist-pyxis-policy-v-tnc`; adding policy-1 triggers publish 403.
     _header_set(hdrs, "rpc-persist-pyxis-policy-v-tnc", "1")
     store_region = str(getattr(device, "store_country_code", "") or "").lower()
     if store_region:
