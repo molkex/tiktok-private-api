@@ -73,6 +73,10 @@ tiktokflow video 7295000000000000000
 tiktokflow search "ai video" --count 10
 tiktokflow feed --count 10
 tiktokflow live-decode --hex <PUSH_FRAME_HEX>   # offline pure-Python PushFrame decoder
+tiktokflow session export --in device.json --out session.env --format env  # 6 formats (0600)
+tiktokflow session import --in gg_export.json --out bundle.json --format bundle
+tiktokflow session convert --in bundle.json --out accounts.json --format store --account-id main
+tiktokflow session info --in bundle.json        # redacted summary (no secrets)
 tiktokflow direct-post-accounts                 # list stored OAuth accounts (masked tokens)
 tiktokflow direct-post-creator-info            # OAuth Direct Post (uses TIKTOK_ACCESS_TOKEN)
 tiktokflow direct-post-status <PUBLISH_ID>     # check existing OAuth Direct Post job
@@ -255,7 +259,7 @@ Owned content, writes, DMs, uploads, notifications:
 | `tt.video`   | `my_posts`, `favorites`, `collect`, `uncollect`, `list_collections`, `delete`, `pin`, `unpin`, `liked`, `watch_history`, `private_list` |
 | `tt.comment` | `publish`, `delete`, `digg`                                                              |
 | `tt.social`  | `follow`, `unfollow`, `like`, `unlike`, `block`, `unblock`, `friend_list`, `repost`, `unrepost`, `remove_follower` |
-| `tt.dm`      | `conversations`, `messages`, `send`, `send_image`, `send_video`, `mark_read`, `unread_count`, `stranger_*` |
+| `tt.dm`      | **5 read-only inbox methods live-verified (`status_code=0 OK`, `POST` IM protobuf):** `conversations`, `unread_count`, `stranger_conversations`, `conversation_detail`, `messages` · writes: `send`, `send_image`, `send_video`, `mark_read` |
 | `tt.upload`  | `creator_info`, `upload_video`, `upload_photo`                                           |
 | `tt.notice`  | `multi`, `count`, `inbox`, `delete`, `shield`                                            |
 | `tt.live`    | `room_create`, `room_enter`, `room_leave`, `comment_send`, `gift_send`, `like`, `room_audience` |
@@ -510,17 +514,24 @@ an explicit verified `license_id` for `/v1/sign`).
 
 For real-time TikTok Live streams, `tiktokflow.api.live_ws` (also re-exported
 from `tiktokflow.api.live`) provides `AsyncLiveStreamClient` and `LiveEvent` with
-a pure-Python `PushFrame` / `WebcastResponse` protobuf decoder (raw and gzip).
-Install `pip install websockets` only when connecting live without a custom
-`ws_connect` callable; offline decoding (`decode_frame_events`,
-`tiktokflow live-decode`) uses only the Python standard library.
+a pure-Python `PushFrame` / `WebcastResponse` protobuf decoder (raw and gzip),
+plus pure-HTTP room discovery via `discover_web_rooms` /
+`async_discover_web_rooms` (`https://webcast.tiktok.com/webcast/feed/`, zero
+browser, cookies, or signing required — **live-verified**).
+`AsyncLiveStreamClient` forwards `proxy`, `cookies`, and `headers`, supports
+opt-in `send_enter_room=True`, and is **live-verified** against
+`webcast-ws.tiktok.com`. Install `pip install websockets` only when connecting
+live without a custom `ws_connect` callable; offline decoding
+(`decode_frame_events`, `tiktokflow live-decode`) uses only the Python standard
+library.
 
 For TikTok Shop read endpoints, `ShopAPI` / `AsyncShopAPI`
 (`tiktokflow.api.shop`, wired as `client.shop` on Android and iOS sync/async
 clients) expose `product_detail`, `product_reviews`, `seller_products`,
 `seller_info`, and `search_products`. Endpoint paths target Shop-enabled regions
-(`US`, `GB`/`UK`, `ID`, `MY`, `PH`, `SG`, `TH`, `VN`) and currently use
-offline-verified contract framing (provisional until live-captured).
+(`US`, `GB`/`UK`, `ID`, `MY`, `PH`, `SG`, `TH`, `VN`) and `oec*` / Shop risk
+gates; live verification requires a Shop-enabled `GB`/`US` proxy and Shop
+account (currently provisional, offline-verified contract framing).
 
 On `WebClient` / `AsyncWebClient`, pass `raise_on_block=True` (or set the
 `raise_on_block` property) to raise `WebUnavailableError` (a `ServerError`
@@ -545,6 +556,7 @@ Need higher throughput or dedicated capacity? Ping [`@mxmtkchk`](https://t.me/mx
 Runnable end-to-end examples live in [`examples/`](examples/):
 
 - [`session_formats.py`](examples/session_formats.py) — save/load iOS `48.3.0` & Android `48.2.4` sessions across flat device JSON, `SessionBundle` JSON, `.env`, `lc-account-export/1` and multi-account stores (offline, synthetic).
+- [`registration_ip_policy.py`](examples/registration_ip_policy.py) — pre-flight egress IP probe, `ProxyPool` lease (hash-only ledger, masked output), and device-to-egress geo validation before zero-device signup.
 - [`ios_publish_and_idv.py`](examples/ios_publish_and_idv.py) — import an iOS `48.3.0` session with `network_region`, publish a photo (`photo_payload_mode="v084"`, `gzip_body=True`), `LivePhotoSlide` carousel, or video (`video_parity=True`, `gzip_body=True`), and handle Passport `2135` (`IdentityVerificationRequired`, `idv_challenges()`, `idv_authenticate()`, `replay_login()`).
 - [`ios_live_photo_carousel.py`](examples/ios_live_photo_carousel.py) — pure-HTTP iOS mixed static + Live Photo carousel publisher with post-publish `verify_live_photo_slide` verification.
 - [`fleet_stats_collector.py`](examples/fleet_stats_collector.py) — bulk creator-profile, video-stats and transcript collector built on `JsonAccountStore`, `AsyncAccountFleet` and the reusable `tiktokflow.fleet_stats` helpers (`from tiktokflow import fleet_stats`).
@@ -648,38 +660,81 @@ Both now persist the **full zero-device state** (guard tokens, `guard_priv_d`,
 MSSDK `f16/f18/f24/f32`/`version`/`dyn_version`, record counters, domain
 selection, hardware/system/network telemetry, geo/build descriptors) under
 `TIKTOK_IOS_*` / `TIKTOK_ANDROID_*` keys. The same session can be converted
-between formats — flat device JSON, portable `SessionBundle` JSON, `.env`,
-`lc-account-export/1` (iOS GG export) and a multi-account store — with
-`export_session` / `import_session` / `save_session` / `load_session`,
-`save_accounts` / `load_accounts`, or the CLI:
+losslessly across 6 formats — `json` (flat device), `bundle`
+(`tiktokflow.session/1`), `env`, `account-export` (`lc-account-export/1`),
+`store` (multi-account, `JsonAccountStore`-compatible), and partial raw
+`cookies` — with `export_session` / `import_session` / `save_session` /
+`load_session`, `save_accounts` / `load_accounts`, or the CLI:
 
 ```bash
 tiktokflow session export --in device.json --out session.env --format env
 tiktokflow session import --in gg_export.json --out bundle.json --format bundle
+tiktokflow session convert --in bundle.json --out accounts.json --format store --account-id main
 tiktokflow session info --in bundle.json   # redacted summary
 ```
 
 Round-trips restore identical signing inputs (X-Argus payload, `common_params_v2`,
 headers). See [`docs/SESSION_FORMATS.md`](docs/SESSION_FORMATS.md) and
 [`examples/session_formats.py`](examples/session_formats.py).
+
+#### Registration hygiene: unique device profiles & egress IP policy
+
+Before zero-device registration, generate a fresh, geo-coherent profile per
+account with `RegistrationProfileFactory` (never clone exported state or
+MSSDK fields) and validate a sticky residential/mobile proxy with
+`probe_egress()` / `validate_registration_profile()` / `ProxyPool` (hash-only
+`0600` ledger, one account per egress IP hash):
+
+```python
+from tiktokflow import (
+    RegistrationProfileFactory,
+    validate_device_profile,
+)
+from tiktokflow.core.network_policy import (
+    ProxyPool,
+    align_device_to_egress,
+    probe_egress,
+    validate_registration_profile,
+)
+
+egress = probe_egress(proxy_url, use_cache=False)
+fac = RegistrationProfileFactory.for_proxy("ios", proxy_url, ledger_path="~/.tiktokflow/device_ledger.json")
+dev = fac.create()
+align_device_to_egress(dev, egress, sync_carrier=True)
+assert validate_device_profile(dev, expect_region=egress.country) == []
+report = validate_registration_profile(dev, egress=egress)
+```
+
+See [`docs/REGISTRATION_DEVICE_POLICY.md`](docs/REGISTRATION_DEVICE_POLICY.md),
+[`docs/REGISTRATION_IP_POLICY.md`](docs/REGISTRATION_IP_POLICY.md), and
+[`examples/registration_ip_policy.py`](examples/registration_ip_policy.py).
+
 For email registration with pluggable mailboxes (`MailTm`, `InboxKitten`,
-`HeroSmsMailbox`), see `tiktokflow.api.registration.register_email_account`.
+`HeroSmsMailbox`), see `tiktokflow.api.registration.register_email_account`
+(and `register_email_account_48` / `register_phone_account_48`).
 `HeroSmsMailbox` uses the HeroSMS Email API (`HERO_SMS_API_KEY`); creating one
 without `activation_id` buys an email activation and charges balance, so pass
 `activation_id=...` to reuse an existing email or `purchase=False` to forbid
 any purchase. Codes split across styled `<span>` elements are reassembled.
 
-**Android `48.2.4` / dsign / phone-bind (unreleased `v0.9.13`):** `ANDROID_BUILDS["48.2.4"]`
-is available (`MSSDK v05.03.05-alpha.2-ov-android`, `passport_sdk_version=1`). Android
-clients can bootstrap the device guard over pure HTTP with
+**Android `48.2.4` / dsign / phone-bind (unreleased):** `ANDROID_BUILDS["48.2.4"]`
+is available (`MSSDK v05.03.05-alpha.2-ov-android`, `passport_sdk_version=1`).
+Android clients can bootstrap the device guard over pure HTTP with
 `client.refresh_device_guard()` or `client.enroll(include_dsign=True)`
-(`POST /service/2/dsign/`, EU `no1a` hosts by default for EU/EEA devices). The
-passport layer also gains the iOS `48.3.0` phone-bind helpers
+(`POST /service/2/dsign/`, EU `no1a` hosts by default for EU/EEA devices;
+requires `cryptography>=42`). `register_device()` normalizes register-only
+wire fields (`rom_version`, `store-idc` cookie) and retains the exact profile
+across retries, then restores them for enroll/passport. `MSSDK` parses
+`dyn_version` (`k` in `1..8`) from the `get_seed` field-2 `tag/2` byte. The
+passport layer also adds Android `48.2.4` phone wire + `register_phone_account_48()`,
+iOS `48.3.0` phone-only signup endpoints (`check_mobile_code48()`,
+`sms_login_continue()`, `send_sms_code()` `48.3` parity), phone-bind helpers
 (`send_phone_bind_code`, `conditional_bind_login`, `bind_mobile`,
-`bind_phone_conditional`) and account-standing checks (`AccountSuspendedError`,
+`bind_phone_conditional`), and account-standing checks (`AccountSuspendedError`,
 `user.suspension_status()`, see [`docs/ACCOUNT_SUSPENSION.md`](docs/ACCOUNT_SUSPENSION.md)).
-Live status: Android `48.2.4` zero-device email signup succeeded; iOS `48.3.0`
-email-only signup is still suspended by risk control (`status_code=9`).
+Honest live status: technical flows and hygiene helpers are in place, but
+pure-HTTP signup remains gated by TikTok risk control / phone gate (iOS
+`48.3.0` email-only signup is still suspended with `status_code=9`).
 
 ### Async
 
@@ -726,7 +781,7 @@ Thirteen domain modules on both Android and iOS (sync and async), exposed as
 - `upload` — video upload, photo-carousel upload, creator info
 - `notice` — notifications multi, inbox, count, delete, shield
 - `passport` — email / SMS / username+password / QR / OAuth login, registration, password reset, SMS code, TOTP, token refresh
-- `shop` — TikTok Shop read helpers (`product_detail`, `product_reviews`, `seller_products`, `seller_info`, `search_products`; offline-verified contract framing, provisional for Shop-enabled regions)
+- `shop` — TikTok Shop read helpers (`product_detail`, `product_reviews`, `seller_products`, `seller_info`, `search_products`; `oec*` / risk-gated, requires a Shop-enabled `GB`/`US` proxy and Shop account for live verification)
 
 ## <a id="donate"></a>Donations
 
