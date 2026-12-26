@@ -2768,16 +2768,35 @@ class AsyncPassportAPI:
         *,
         update_birthdate_type: Any = 1,
         session_registered: Any = 1,
+        is_guest: Any = "false",
+        birthday_confidence: Any = 0,
+        reg_store_region: str | None = None,
+        user_selected_region: Any = None,
         **params: Any,
     ) -> dict[str, Any]:
+        from .passport import _ios_483_passport_headers, _merge_ios_passport_params
+
         q: dict[str, Any] = {
             "birthday": birthday,
             "update_birthdate_type": str(update_birthdate_type),
             "session_registered": str(session_registered),
+            "is_guest": str(is_guest).lower() if isinstance(is_guest, bool) else str(is_guest),
+            "birthday_confidence": str(birthday_confidence),
         }
+        if reg_store_region:
+            q["reg_store_region"] = str(reg_store_region).lower()
+        if user_selected_region is not None:
+            q["user_selected_region"] = str(user_selected_region)
         for k, v in params.items():
             q[k] = v if isinstance(v, str) else str(v)
-        return await self._t.get("/aweme/v3/verification/age/", params=q, full_sign=True)
+        headers = None
+        if getattr(self._t.device, "uses_live_483_wire", False) is True:
+            q = _merge_ios_passport_params(self._t.device, q) or q
+            headers = _ios_483_passport_headers(self._t.device)
+        kw: dict[str, Any] = {"params": q, "full_sign": True, "content": b""}
+        if headers:
+            kw["headers"] = headers
+        return await self._t.post("/aweme/v3/verification/age/", **kw)
 
     async def record_consent(
         self,
@@ -2788,14 +2807,14 @@ class AsyncPassportAPI:
         flow: str = "age_gate_pass",
         entity_key: str = "conditions-policy-device-consent",
         status: int = 1,
-        sdk_version: str = "2.7.4.4",
+        sdk_version: str = "",
         sdk_name: str = "pns_consent_sdk",
         **fields: Any,
     ) -> dict[str, Any]:
         import hashlib
         from urllib.parse import urlencode
 
-        from .passport import build_consent_data
+        from .passport import CONSENT_SDK_VERSION, build_consent_data
 
         del birthday  # not a consent API field
         if fields:
@@ -2805,7 +2824,7 @@ class AsyncPassportAPI:
         data = build_consent_data(
             records=records, coll_point_id=coll_point_id, flow=flow,
             entity_key=entity_key, status=status,
-            sdk_version=sdk_version, sdk_name=sdk_name,
+            sdk_version=sdk_version or CONSENT_SDK_VERSION, sdk_name=sdk_name,
         )
         stub = hashlib.md5(urlencode(data).encode()).hexdigest().upper()
         return await self._t.post(

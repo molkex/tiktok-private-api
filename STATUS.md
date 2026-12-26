@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana).
 
-Last updated: 2026-12-26 (`v0.9.12`).
+Last updated: 2026-12-27 (`v0.9.12` released; `v0.9.13` unreleased/unbumped in `CHANGELOG.md` `[Unreleased]`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -60,7 +60,7 @@ Access levels:
 | **dm** | — | ✅ `send` · 🟡 `send_media`, `mute`, `delete_*`, `recall`, `stranger_*` (not re-verified) | ✅ `conversations`, `messages`, `unread_count`, `mark_read` |
 | **upload** | — | — | ✅ `creator_info`, `upload_video` (VOD + opt-in `validate_video_file`, `video_parity=True`, `gzip_body=True`), `upload_photo` (ImageX, `LivePhotoSlide`, opt-in `photo_payload_mode="v084"` + `gzip_body=True`) — sync & `AsyncUploadAPI` 100% parity; iOS `48.3.0` publish **live-verified** on imported sessions through prod sign-service; plus multi-account OAuth `DirectPostAPI` / `AsyncDirectPostAPI` / `DirectPostQueue` |
 | **notice** | — | — | ✅ `multi`, `count`, `inbox`, `delete`, `shield` |
-| **passport** | — | ✅ `email_login`, `sms_login`, `user_login`, `mobile_login`, `oauth_login`, `qr_*` (sessions; iOS `48.3.0` keeps `aid`/`app_name` in query + `X-Argus` to avoid false `1011`)<br>🟡 `IdentityVerificationRequired` (`2135`): `idv_challenges()` **live-verified**; full `idv_authenticate()` + `replay_login()` **offline tests only**<br>🟡 `email_register` + `register_email_account()` flow (mailbox -> code -> register -> enroll), local slide-captcha solver; device-trust wall still rejects many fresh IPs<br>🔴 `register_mobile`, `register_username` (captcha + device-trust wall, pure HTTP success rate is very low) | ✅ `change_password`, `TOTP`, `logout`, `refresh_session`, `switch_account` |
+| **passport** | — | ✅ `email_login`, `sms_login`, `user_login`, `mobile_login`, `oauth_login`, `qr_*` (sessions; iOS `48.3.0` keeps `aid`/`app_name` in query + `X-Argus` to avoid false `1011`; `v0.9.13`-rc: EU passport host `api16-normal-no1a.tiktokv.eu`, AccountSDK query/headers parity, `x-tt-token` from response headers, real consent payload, `mix_mode=1` email/code)<br>🟡 `IdentityVerificationRequired` (`2135`): `idv_challenges()` **live-verified**; full `idv_authenticate()` + `replay_login()` **offline tests only**<br>🟡 `email_register` + `register_email_account()` flow (mailbox -> code -> register -> enroll; `HeroSmsMailbox` with span-codes/purchase guards), local slide-captcha solver; `v0.9.13`-rc: `AccountSuspendedError`/`user.suspension_status()`/`ban_detail()`, Android `48.2.4` zero-device email signup **live-verified**, iOS `48.3.0` email-only signup still `status_code=9` risk-control; phone-bind helpers (`send_phone_bind_code`, `conditional_bind_login`, `bind_mobile`, `bind_phone_conditional`) implemented<br>🔴 `register_mobile`, `register_username` (captcha + device-trust wall, pure HTTP success rate is very low) | ✅ `change_password`, `TOTP`, `logout`, `refresh_session`, `switch_account` |
 | **shop** | 🟡 `product_detail`, `product_reviews`, `seller_products`, `seller_info`, `search_products` (`ShopAPI` / `AsyncShopAPI`; W55-B PL residential check returned HTTP 200 empty body / USDS `{"code":100000}`; provisional pending US/GB residential proxy + live capture) | — | — |
 
 ## Known dead ends on pure HTTP
@@ -117,6 +117,19 @@ ios, so the block is device-trust/anti-fraud on the request itself, not
 signing, transport or captcha. `register_mobile` / `register_username` stay
 unverified for the same reason.
 
+Live status (`v0.9.13`-rc, 2026-12-27): the empty-body gate is resolved on
+Android `48.2.4` — zero-device email signup through `register_email_account()`
+succeeded live (redacted; no raw UID/session in docs). iOS `48.3.0` email-only
+signup completes (`new_user=1`) but TikTok risk control immediately suspends
+the account (`status_code=9` on `profile_self`/`settings`, `account_status` =
+permanent block, `ban_types=[1,2,3,4,5,6,8]`, `appeal_status=1`). The phone-bind
+flow (`send_phone_bind_code` type 42, `conditional_bind_login`, `bind_mobile`,
+`bind_phone_conditional`) is implemented, but iOS does not return the `2100`
+phone gate and the account suspends in ~4–5 s. `AccountSuspendedError`,
+`user.ban_detail()`, `user.suspension_status()`, and
+`RegistrationResult.suspended` expose the standing; see
+[`docs/ACCOUNT_SUSPENSION.md`](docs/ACCOUNT_SUSPENSION.md).
+
 ### Captcha on login
 
 `send_email_code` / `send_sms_code` on fresh accounts and new IPs can ask for a
@@ -157,6 +170,14 @@ live-verified on a real Android Pixel 4 device).
 - **Quota DX:** Signing responses carry `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, `X-Quota-Reset` (`signer.last_quota`), warn once at `<= 20%` remaining, and raise `QuotaExceededError` (subclass of `RateLimitError`) on HTTP `402`. Run `tiktokflow doctor` to verify key, quota, and live reads.
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
+
+## Platform updates (`v0.9.13`, unreleased)
+
+- **Android `48.2.4` profile + dsign device guard:** `ANDROID_BUILDS["48.2.4"]` (MSSDK `v05.03.05-alpha.2-ov-android`, `passport_sdk_version="1"`, `version_code="480204"`) and SDK-version resolver (`MSSDK_VERSION_CODE_482`). `android/dsign.py` + `refresh_device_guard()` / `enroll(include_dsign=True)` bootstrap `device_token`/`dtoken_sign`/`guard_priv_d` over pure HTTP (`POST /service/2/dsign/`); EU/EEA defaults use the `no1a` hosts (`log16-normal-no1a.tiktokv.eu`, `mssdk16-normal-no1a.tiktokv.eu`). Android `hw_model` in the signer is `Build.MODEL` (f23.1). `dyn_version`/`k` (1..8) propagates from the MSSDK seed to `RemoteSigner`/`AsyncRemoteSigner`. **Android `48.2.4` zero-device email signup live-verified.**
+- **Passport / registration parity:** EU passport host `api16-normal-no1a.tiktokv.eu`; empty-body responses keep `_http_status`/`_headers`; `x-tt-token` captured from response headers into `device.token`; real consent payload (gzip + `x-ss-stub`); `email_code_login` XOR-mixes email/code (`mix_mode=1`); iOS `48.3` AccountSDK query/headers parity, `POST verify_age`, device-guard headers kept; `1011` + `email_code_key` treated as the normal signup branch; `reg_store_region`/`user_selected_region` forwarded.
+- **Phone-bind + suspension detection:** `send_phone_bind_code`, `conditional_bind_login`, `bind_mobile`, `bind_phone_conditional` for the `2100` phone gate; `AccountSuspendedError`, `core/account_standing.py`, `user.ban_detail()`, `user.suspension_status()`, registration suspension probe (`suspended`/`suspension`), [`docs/ACCOUNT_SUSPENSION.md`](docs/ACCOUNT_SUSPENSION.md). iOS `48.3.0` email-only signup still gets `status_code=9` (risk control); iOS has no `2100` phone gate and suspends in ~4–5 s.
+- **iOS jailbreak/emulator audit:** [`docs/IOS_JAILBREAK_AUDIT.md`](docs/IOS_JAILBREAK_AUDIT.md); register flags `is_jailbroken`/`is_upgrade_user` now integer `0`; `audit_device()` checks JB/emulator/debug markers, Apple model and `os_name`; `iPhone9,4`/iOS `15.8.8` marked capture-legacy and excluded from zero-device defaults.
+- **HeroSmsMailbox:** `core.mailbox.HeroSmsMailbox` (HeroSMS Email API, `HERO_SMS_API_KEY`) with span-aware 6-digit extraction, log masking, `activation_id` reuse and `purchase=False` (default purchase charges balance).
 
 ## Platform updates (`v0.9.5`–`v0.9.12`)
 

@@ -648,7 +648,19 @@ For email registration with pluggable mailboxes (`MailTm`, `InboxKitten`,
 `HeroSmsMailbox` uses the HeroSMS Email API (`HERO_SMS_API_KEY`); creating one
 without `activation_id` buys an email activation and charges balance, so pass
 `activation_id=...` to reuse an existing email or `purchase=False` to forbid
-any purchase.
+any purchase. Codes split across styled `<span>` elements are reassembled.
+
+**Android `48.2.4` / dsign / phone-bind (unreleased `v0.9.13`):** `ANDROID_BUILDS["48.2.4"]`
+is available (`MSSDK v05.03.05-alpha.2-ov-android`, `passport_sdk_version=1`). Android
+clients can bootstrap the device guard over pure HTTP with
+`client.refresh_device_guard()` or `client.enroll(include_dsign=True)`
+(`POST /service/2/dsign/`, EU `no1a` hosts by default for EU/EEA devices). The
+passport layer also gains the iOS `48.3.0` phone-bind helpers
+(`send_phone_bind_code`, `conditional_bind_login`, `bind_mobile`,
+`bind_phone_conditional`) and account-standing checks (`AccountSuspendedError`,
+`user.suspension_status()`, see [`docs/ACCOUNT_SUSPENSION.md`](docs/ACCOUNT_SUSPENSION.md)).
+Live status: Android `48.2.4` zero-device email signup succeeded; iOS `48.3.0`
+email-only signup is still suspended by risk control (`status_code=9`).
 
 ### Async
 
