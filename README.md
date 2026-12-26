@@ -643,8 +643,12 @@ tt = TikTokAPI(api_key="sk_live_...", device=device)
 
 Session cookies (after login) ride on the Device too and go into
 `~/.secrets.env` via `device.save_session_env()` / `device.load_session_env()`.
-For email registration with pluggable mailboxes (`MailTm`, `InboxKitten`), see
-`tiktokflow.api.registration.register_email_account`.
+For email registration with pluggable mailboxes (`MailTm`, `InboxKitten`,
+`HeroSmsMailbox`), see `tiktokflow.api.registration.register_email_account`.
+`HeroSmsMailbox` uses the HeroSMS Email API (`HERO_SMS_API_KEY`); creating one
+without `activation_id` buys an email activation and charges balance, so pass
+`activation_id=...` to reuse an existing email or `purchase=False` to forbid
+any purchase.
 
 ### Async
 

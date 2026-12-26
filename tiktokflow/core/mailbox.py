@@ -1,14 +1,18 @@
 """Disposable mailbox adapters used by the account-registration flow.
 
-Both adapters are sync (httpx) and expose the same tiny surface:
+All adapters are sync (httpx) and expose the same tiny surface:
 
     address()            -> str          the email to give TikTok
     wait_code(timeout=..)-> str          the verification code from the inbox
+    close()              -> None         release the HTTP client
 
 Nothing here touches TikTok; the flow in api/registration.py drives it.
 """
 from __future__ import annotations
 
+import json
+import logging
+import os
 import random
 import re
 import string
@@ -17,7 +21,59 @@ from typing import Any, Callable
 
 import httpx
 
-CODE_RE = re.compile(r"\b(\d{6})\b")
+logger = logging.getLogger(__name__)
+
+CODE_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+_EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+_SECRETS_PATH = os.path.expanduser("~/.secrets.env")
+
+
+def mask_email(email: Any) -> str:
+    """Return a log-safe form of an email address (``a***@gmail.com``)."""
+    text = str(email or "")
+    return _EMAIL_RE.sub(lambda m: m.group(1) + "***" + m.group(2), text)
+
+
+def mask_text(text: Any) -> str:
+    """Redact email addresses and 6-digit codes from arbitrary text."""
+    s = mask_email(text)
+    s = CODE_RE.sub("******", s)
+    return s[:240]
+
+
+def _resolve_secret(name: str) -> str:
+    """Read ``name`` from the environment, then from ``~/.secrets.env``."""
+    val = os.environ.get(name, "").strip()
+    if val:
+        return val
+    try:
+        with open(_SECRETS_PATH, encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                key, _, value = line.partition("=")
+                if key.strip() != name:
+                    continue
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                    value = value[1:-1]
+                if value:
+                    return value
+    except OSError:
+        pass
+    return ""
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _rand(n: int) -> str:
@@ -121,3 +177,267 @@ class InboxKitten(Mailbox):
                     return match.group(1)
             sleep(interval)
         return ""
+
+
+class HeroSmsMailbox(Mailbox):
+    """HeroSMS email activation mailbox (``https://hero-sms.com/api/v1``).
+
+    WARNING — balance is charged per purchased email: constructing this class
+    without ``activation_id`` calls ``POST /emails/batch`` and HeroSMS
+    **spends money** for each purchased email (``count`` emails, price per
+    email is returned by the API as ``cost`` / ``meta`` and stored in
+    ``self.cost``). To reuse an already bought email pass ``activation_id``
+    (no purchase is made even with the default ``purchase=True``). To make a
+    purchase impossible, pass ``purchase=False``; then ``activation_id`` is
+    mandatory.
+
+    Auth: ``Authorization: ApiKey <key>`` where key comes from ``api_key``,
+    else ``HERO_SMS_API_KEY`` in the environment, else ``~/.secrets.env``.
+    The key and the full email address are never logged.
+
+    Example::
+
+        mb = HeroSmsMailbox()  # buys 1 gmail activation for tiktok.com
+        email = mb.address()
+        code = mb.wait_code(timeout=180, interval=5)
+        mb.close()
+    """
+
+    BASE = "https://hero-sms.com/api/v1"
+    FAIL_STATUSES = frozenset({
+        "CANCEL", "CANCELED", "CANCELLED", "TIMEOUT", "EXPIRED",
+        "ERROR", "FAILED", "REFUND", "REFUNDED",
+    })
+    CODE_FIELDS = ("value", "message", "code", "status", "text")
+
+    def __init__(
+        self,
+        *,
+        api_key: str = "",
+        site: str = "tiktok.com",
+        domain: str = "gmail.com",
+        count: int = 1,
+        activation_id: int | str | None = None,
+        purchase: bool = True,
+        base_url: str = "",
+        timeout: float = 20.0,
+        max_retries: int = 2,
+        retry_backoff: float = 0.25,
+    ) -> None:
+        key = api_key.strip() or _resolve_secret("HERO_SMS_API_KEY")
+        if not key:
+            raise ValueError("HeroSMS API key is required: pass api_key= or set HERO_SMS_API_KEY")
+        aid = str(activation_id).strip() if activation_id is not None else ""
+        if not aid and not purchase:
+            raise ValueError("activation_id is required when purchase=False")
+        self._api_key = key
+        self.site = site
+        self.domain = domain
+        self.count = max(1, int(count))
+        self.base_url = (base_url or self.BASE).rstrip("/")
+        self.timeout = timeout
+        self._max_retries = max(0, int(max_retries))
+        self._retry_backoff = max(0.0, float(retry_backoff))
+        self._c = httpx.Client(timeout=timeout)
+        self.activation_id: str = aid
+        self.address_value: str = ""
+        self.status: str = ""
+        self.cost: float | None = None
+        self.currency: Any = None
+        self.purchased = False
+        self.polls = 0
+        self.last_state: dict[str, Any] = {}
+        self._code = ""
+        if self.activation_id:
+            # Existing activation: never spend balance, even with purchase=True.
+            return
+        self._purchase()
+
+    # ---- low-level ----
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"ApiKey {self._api_key}", "Accept": "application/json"}
+
+    def _retry_sleep(self, attempt: int) -> None:
+        delay = self._retry_backoff * (attempt + 1)
+        if delay > 0:
+            time.sleep(delay)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+        retries: int | None = None,
+    ) -> httpx.Response:
+        attempts = (self._max_retries if retries is None else max(0, int(retries))) + 1
+        url = f"{self.base_url}{path}"
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                resp = self._c.request(method, url, headers=self._headers(), params=params, json=json_body)
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt + 1 < attempts:
+                    self._retry_sleep(attempt)
+                    continue
+                break
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
+                self._retry_sleep(attempt)
+                continue
+            return resp
+        reason = type(last_exc).__name__ if last_exc is not None else "HTTPError"
+        raise RuntimeError(f"HeroSMS request failed: {method} {path} ({reason})")
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+        retries: int | None = None,
+    ) -> dict[str, Any]:
+        resp = self._request(method, path, params=params, json_body=json_body, retries=retries)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"HeroSMS API error: HTTP {resp.status_code} ({method} {path})")
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise RuntimeError(f"HeroSMS API returned non-JSON ({method} {path})") from exc
+        if isinstance(body, dict):
+            return body
+        return {"data": body}
+
+    def _apply_state(self, data: dict[str, Any]) -> None:
+        raw_id = data.get("id")
+        if raw_id is not None and not self.activation_id:
+            self.activation_id = str(raw_id)
+        email = data.get("email")
+        if isinstance(email, str) and email:
+            self.address_value = email
+        status = data.get("status")
+        if status is not None:
+            self.status = str(status).strip().upper()
+        cost = _as_float(data.get("cost"))
+        if cost is not None:
+            self.cost = cost
+        if data.get("currency") is not None:
+            self.currency = data.get("currency")
+
+    def _purchase(self) -> None:
+        """POST /emails/batch — SPENDS BALANCE (one charge per email)."""
+        payload = {"site": self.site, "domain": self.domain, "count": self.count}
+        body = self._request_json("POST", "/emails/batch", json_body=payload)
+        items = body.get("data")
+        if isinstance(items, dict):
+            items = [items]
+        first = next((it for it in items if isinstance(it, dict)), None) if isinstance(items, list) else None
+        if not first or first.get("id") is None or not first.get("email"):
+            raise RuntimeError("HeroSMS purchase failed: no activation returned")
+        self.purchased = True
+        self._apply_state(first)
+        meta = body.get("meta")
+        if isinstance(meta, dict):
+            if self.cost is None:
+                self.cost = _as_float(meta.get("cost"))
+            if self.currency is None:
+                self.currency = meta.get("currency")
+        logger.info(
+            "herosms purchase: id=%s email=%s cost=%s (balance charged per email)",
+            self.activation_id, mask_email(self.address_value), self.cost,
+        )
+
+    @classmethod
+    def extract_code(cls, data: dict[str, Any]) -> str:
+        """Find a standalone 6-digit code in the activation fields."""
+        for field in cls.CODE_FIELDS:
+            value = data.get(field)
+            if value is None:
+                continue
+            if isinstance(value, (dict, list)):
+                try:
+                    text = json.dumps(value, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    text = str(value)
+            else:
+                text = str(value)
+            match = CODE_RE.search(text)
+            if match:
+                return match.group(1)
+        return ""
+
+    # ---- API ----
+    def refresh(self, *, retries: int | None = None) -> dict[str, Any]:
+        """GET /emails/{id} (read-only). Returns the raw ``data`` dict, ``{}`` on failure."""
+        if not self.activation_id:
+            raise RuntimeError("HeroSMS activation_id is not set")
+        self.polls += 1
+        path = f"/emails/{self.activation_id}"
+        try:
+            body = self._request_json("GET", path, retries=retries)
+        except RuntimeError as exc:
+            logger.warning("herosms poll failed: id=%s error=%s", self.activation_id, exc)
+            self.last_state = {"error": str(exc)}
+            return {}
+        data = body.get("data")
+        if not isinstance(data, dict):
+            logger.warning("herosms poll: id=%s unexpected payload type %s", self.activation_id, type(data).__name__)
+            self.last_state = {}
+            return {}
+        self._apply_state(data)
+        self.last_state = dict(data)
+        logger.debug(
+            "herosms poll: id=%s status=%s email=%s has_code=%s",
+            self.activation_id, self.status or "-", mask_email(self.address_value),
+            bool(self.extract_code(data)),
+        )
+        return data
+
+    def list_activations(self, page: int = 1, size: int = 20) -> dict[str, Any]:
+        """GET /emails?page=&size= (read-only; does not spend balance)."""
+        return self._request_json("GET", "/emails", params={"page": int(page), "size": int(size)})
+
+    # ---- Mailbox surface ----
+    def address(self) -> str:
+        if not self.address_value and self.activation_id:
+            self.refresh()
+        return self.address_value
+
+    def wait_code(
+        self,
+        *,
+        timeout: float = 180.0,
+        interval: float = 5.0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> str:
+        """Poll GET /emails/{id} until a 6-digit code appears, failure status, or timeout."""
+        interval = max(0.0, float(interval))
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            data = self.refresh()
+            code = self.extract_code(data) if data else ""
+            if code:
+                self._code = code
+                logger.info("herosms code received: id=%s status=%s", self.activation_id, self.status or "-")
+                return code
+            if data and self.status in self.FAIL_STATUSES:
+                logger.info("herosms terminal status: id=%s status=%s", self.activation_id, self.status)
+                return ""
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ""
+            sleep(min(interval, remaining) if interval > 0 else 0.0)
+
+    def close(self) -> None:
+        try:
+            self._c.close()
+        except Exception:
+            pass
+
+    def __enter__(self) -> HeroSmsMailbox:
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self.close()

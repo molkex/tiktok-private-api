@@ -17,7 +17,7 @@ from .fleet import (
     resolve_session_input,
 )
 from .geo import GeoProbeResult, clear_geo_cache, detect_geo_from_proxy, match_carrier_from_isp
-from .mailbox import InboxKitten, MailTm, Mailbox
+from .mailbox import HeroSmsMailbox, InboxKitten, MailTm, Mailbox
 from .media_meta import (
     align_jpeg_exif,
     inspect_mp4_metadata,
@@ -73,11 +73,15 @@ __all__ = [
     "GeoProbeResult",
     "HardwareInfo",
     "HardwareProfile",
+    "HeroSmsMailbox",
     "HybridOracleClient",
+    "InboxKitten",
     "IDC_BASE_URLS",
     "IDC_DOMAIN_SELECTION",
     "JsonAccountStore",
     "MSSDKState",
+    "MailTm",
+    "Mailbox",
     "MemoryAccountStore",
     "NetworkProfile",
     "OracleJobResult",

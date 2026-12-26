@@ -93,8 +93,10 @@ If that still reports `not_persisted`, the other options are:
 The *flow* now lives in the SDK: `tiktokflow.api.registration.register_email_account`
 does mailbox -> `send_email_code(scene="register")` -> wait for the 6-digit code ->
 `email_register` -> optional enrollment pass. Mailboxes are pluggable
-(`core.mailbox.MailTm`, `core.mailbox.InboxKitten`; anything with `address()` +
-`wait_code()` works).
+(`core.mailbox.MailTm`, `core.mailbox.InboxKitten`, `core.mailbox.HeroSmsMailbox`;
+anything with `address()` + `wait_code()` works). `HeroSmsMailbox` (HeroSMS Email
+API, `HERO_SMS_API_KEY`) charges balance per purchased email: pass `activation_id`
+to reuse an existing activation or `purchase=False` to guarantee no purchase.
 
 The slide captcha is solved **locally** now: `core/bdturing.py` (ported from the
 private core) runs `captcha/get` -> edge-match offset -> human-like drag
