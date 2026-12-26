@@ -378,20 +378,28 @@ def _extract_payload(resp: Any) -> dict[str, Any]:
 def _apply_seed_response(device: Any, resp: Any) -> None:
     data = _extract_payload(resp)
     seed = data.get("dynamic_seed") or data.get("dyn_seed") or data.get("seed") or ""
-    dyn_ver = data.get("dynamic_version") or data.get("version")
+    dyn_ver = (
+        data.get("dyn_version")
+        or data.get("dynamic_version")
+        or data.get("version")
+    )
     mssdk = getattr(device, "mssdk", None)
     if mssdk is not None and seed:
         if isinstance(mssdk, dict):
             mssdk["dynamic_seed"] = str(seed)
             mssdk["f24_blob"] = str(seed)
-            if isinstance(dyn_ver, int):
+            if isinstance(dyn_ver, int) and not isinstance(dyn_ver, bool):
                 mssdk["dynamic_version"] = dyn_ver
+                if 1 <= dyn_ver <= 8:
+                    mssdk["dyn_version"] = dyn_ver
         else:
             mssdk.dynamic_seed = str(seed)
             if hasattr(mssdk, "f24_blob"):
                 mssdk.f24_blob = str(seed)
-            if isinstance(dyn_ver, int):
+            if isinstance(dyn_ver, int) and not isinstance(dyn_ver, bool):
                 mssdk.dynamic_version = dyn_ver
+                if 1 <= dyn_ver <= 8 and hasattr(mssdk, "dyn_version"):
+                    mssdk.dyn_version = dyn_ver
     if seed and hasattr(device, "mssdk_seed"):
         device.mssdk_seed = str(seed)
 

@@ -143,6 +143,32 @@ class IOSDevice:
     domain_selection: DomainSelection | None = None
     _raw_cookies: str = ""
 
+    @property
+    def dyn_version(self) -> int | None:
+        """MSSDK selector k (1..8) forwarded to the signer (Android-only use)."""
+        mssdk = self.mssdk
+        val = mssdk.get("dyn_version") if isinstance(mssdk, dict) else getattr(mssdk, "dyn_version", None)
+        if isinstance(val, bool) or not isinstance(val, int) or not (1 <= val <= 8):
+            return None
+        return val
+
+    def set_dyn_version(self, k: int | None) -> None:
+        """Set MSSDK selector k (1..8) or clear it with None.
+
+        Only meaningful for Android 48.x signing; the iOS signer ignores it.
+        """
+        if k is not None and (isinstance(k, bool) or not isinstance(k, int) or not (1 <= k <= 8)):
+            raise ValueError(f"dyn_version must be an int in [1, 8] or None, got {k!r}")
+        if self.mssdk is None:
+            self.mssdk = MSSDKState()
+        if isinstance(self.mssdk, dict):
+            if k is None:
+                self.mssdk.pop("dyn_version", None)
+            else:
+                self.mssdk["dyn_version"] = k
+        else:
+            self.mssdk.set_dyn_version(k)
+
     def _sync_network_info(self) -> None:
         if self.network_info is not None:
             self.network_info.carrier = self.carrier

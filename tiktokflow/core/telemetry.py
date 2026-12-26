@@ -115,6 +115,10 @@ class MSSDKState:
     version: str = ""
     dynamic_version: int = 4
     dynamic_seed: str = ""
+    # MSSDK selector k (1..8, W87-D4B): forwarded to the signer as
+    # argus_proto["dyn_version"]/mssdk["dyn_version"]. None = let signer decide
+    # (legacy placeholder dynamic_version=4 is not forwarded without a seed).
+    dyn_version: int | None = None
     token: str = ""
     mssdk_id: str = ""
     mssdk_id2: str = ""
@@ -134,6 +138,21 @@ class MSSDKState:
     @classmethod
     def from_dict(cls, data: Any) -> "MSSDKState":
         return _from_dict(cls, data)
+
+    def set_dyn_version(self, k: int | None) -> None:
+        """Set the MSSDK selector k (1..8) used for Android 48.x f26 synthesis."""
+        if k is not None and (isinstance(k, bool) or not isinstance(k, int) or not (1 <= k <= 8)):
+            raise ValueError(f"dyn_version must be an int in [1, 8] or None, got {k!r}")
+        self.dyn_version = k
+
+    @property
+    def k(self) -> int | None:
+        """Alias for dyn_version."""
+        return self.dyn_version
+
+    @k.setter
+    def k(self, value: int | None) -> None:
+        self.set_dyn_version(value)
 
 
 @dataclass

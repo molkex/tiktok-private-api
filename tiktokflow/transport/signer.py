@@ -811,6 +811,8 @@ class RemoteSigner:
         sign_count: int = 0,
         mode: str = "default",
         argus_proto: dict | None = None,
+        dyn_version: int | None = None,
+        k: int | None = None,
         aid: str | int | None = None,
         license_id: int | str | None = None,
     ) -> tuple[dict[str, str], int]:
@@ -859,8 +861,20 @@ class RemoteSigner:
             payload["record"] = record
         if mode and mode != "default":
             payload["mode"] = mode
-        if argus_proto:
-            payload["argus_proto"] = argus_proto
+        eff_argus_proto = dict(argus_proto) if argus_proto else {}
+        if dyn_version is not None or k is not None:
+            effective_k = dyn_version if dyn_version is not None else k
+            if (
+                isinstance(effective_k, bool)
+                or not isinstance(effective_k, int)
+                or not (1 <= effective_k <= 8)
+            ):
+                raise ValueError(
+                    f"dyn_version/k must be an int in [1, 8], got {effective_k!r}"
+                )
+            eff_argus_proto["dyn_version"] = effective_k
+        if eff_argus_proto:
+            payload["argus_proto"] = eff_argus_proto
         if hw_model:
             payload["hw_model"] = hw_model
         if sign_count > 0:
@@ -1440,6 +1454,8 @@ class AsyncRemoteSigner:
         sign_count: int = 0,
         mode: str = "default",
         argus_proto: dict | None = None,
+        dyn_version: int | None = None,
+        k: int | None = None,
         aid: str | int | None = None,
         license_id: int | str | None = None,
     ) -> tuple[dict[str, str], int]:
@@ -1481,8 +1497,20 @@ class AsyncRemoteSigner:
             payload["record"] = record
         if mode and mode != "default":
             payload["mode"] = mode
-        if argus_proto:
-            payload["argus_proto"] = argus_proto
+        eff_argus_proto = dict(argus_proto) if argus_proto else {}
+        if dyn_version is not None or k is not None:
+            effective_k = dyn_version if dyn_version is not None else k
+            if (
+                isinstance(effective_k, bool)
+                or not isinstance(effective_k, int)
+                or not (1 <= effective_k <= 8)
+            ):
+                raise ValueError(
+                    f"dyn_version/k must be an int in [1, 8], got {effective_k!r}"
+                )
+            eff_argus_proto["dyn_version"] = effective_k
+        if eff_argus_proto:
+            payload["argus_proto"] = eff_argus_proto
         if hw_model:
             payload["hw_model"] = hw_model
         if sign_count > 0:
