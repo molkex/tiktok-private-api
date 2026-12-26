@@ -4,6 +4,16 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.11] - 2026-12-26
+
+### Added
+- **Live WebSocket client (`api/live_ws.py`):** `AsyncLiveStreamClient` now supports `proxy`, `cookies`, `headers` forwarding (`additional_headers`/`extra_headers` + `proxy=` on `websockets>=14`), `encode_enter_room_frame(...)`, and opt-in `send_enter_room=True` / `enter_room_frame=` on connect and reconnect. Live-verified against `webcast-ws.tiktok.com` via residential GB proxy (20 live `chat`/`like`/`member`/`viewer_count` events without custom wrappers).
+- **Docs & example:** updated `README.md` and `STATUS.md` for `v0.9.10+` and added runnable `examples/ios_publish_and_idv.py` with `--dry-run`.
+
+### Fixed
+- **DMAPI / IM protobuf status parsing (`core/proto_decode.py`, `transport/base.py`, `api/dm.py`, `api/async_endpoints.py`):** IM protobuf responses carrying server status in field 3 / message in field 4 / log_id in field 7 (e.g. `200001`) are no longer masked as `status_code=0`, and protobuf responses now preserve `_http_status`, scrubbed `_headers`, and `log_id`. Live-verified against prod + PL proxy.
+- **iOS session & IDC routing (`core/region.py`, `core/session.py`, `ios/device.py`):** hyphenated `store_idc` values such as `us-eastred` now resolve to `https://api16-normal-useastred.tiktokv.eu` in `IDC_BASE_URLS` / `resolve_idc_base_url` / `resolve_domain_selection`; `unwrap_ts_sign()` automatically unwraps JSON-wrapped `ts_sign` exports in `IOSDevice.from_dict`, `SessionBundle`, and `load_session_env`; added `PNSRegionHeader` alias for `pns_region`. Live-verified on an imported DE/useastred iOS session (`profile_self` `status_code=0`).
+
 ## [0.9.10] - 2026-12-26
 
 ### Added

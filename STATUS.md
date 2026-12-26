@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana).
 
-Last updated: 2026-12-26 (`v0.9.10`).
+Last updated: 2026-12-26 (`v0.9.11`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -156,7 +156,12 @@ live-verified on a real Android Pixel 4 device).
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
 
-## Platform updates (`v0.9.5`–`v0.9.10`)
+## Platform updates (`v0.9.5`–`v0.9.11`)
+
+- **Live WebSocket, DM protobuf & iOS session fixes (`v0.9.11`, live-verified):**
+  - `AsyncLiveStreamClient` adds `proxy`, `cookies`, `headers` forwarding, `encode_enter_room_frame(...)`, and opt-in `send_enter_room=True` / `enter_room_frame=` on connect/reconnect (**live-verified** against `webcast-ws.tiktok.com` via GB proxy: 20 live `chat`/`like`/`member`/`viewer_count` events without custom wrappers).
+  - `DMAPI` / `AsyncDMAPI` and protobuf envelope parsing now surface real IM server status codes (e.g. `200001` from field 3/4/7) instead of masking them as `status_code=0`, and preserve `_http_status`, scrubbed `_headers`, and `log_id` (**live-verified** against prod + PL proxy).
+  - `IDC_BASE_URLS` / `resolve_idc_base_url` / `resolve_domain_selection` normalize hyphenated `store_idc` values (`us-eastred` → `useastred`); `unwrap_ts_sign()` auto-unwraps JSON-wrapped `ts_sign` exports and accepts `PNSRegionHeader` (**live-verified** on an imported DE/useastred iOS session).
 
 - **iOS `48.3.0` pure-HTTP publishing & session parity (live-verified on imported iOS sessions through prod sign-service):**
   - `upload_photo(..., photo_payload_mode="v084", gzip_body=True)` (sync + async) sends `x-bd-content-encoding: gzip` with plain-body signing and `X-SS-STUB=MD5(plain)` to `/aweme/v1/create/photo/` (default remains plain). Verified live against prod (`status_code=0`, `bd-tt-error-code=0`).
