@@ -391,6 +391,10 @@ def _extract_payload(resp: Any) -> dict[str, Any]:
 def _apply_seed_response(device: Any, resp: Any) -> None:
     data = _extract_payload(resp)
     seed = data.get("dynamic_seed") or data.get("dyn_seed") or data.get("seed") or ""
+    # Live Android 48.2.4 /ms/get_seed field 2 is `{1: <1-byte length-delimited>}`
+    # whose value varies per response (even 2..16, e.g. 0x0a/0x0e/0x10/0x02);
+    # it is not the int `dyn_version` selector k (1..8) from the MSSDK dynamic
+    # config (W87-D4B), so only an explicit int in 1..8 is forwarded as k.
     dyn_ver = (
         data.get("dyn_version")
         or data.get("dynamic_version")

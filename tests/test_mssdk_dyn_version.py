@@ -104,6 +104,48 @@ def test_seed_response_sets_dyn_version_only_in_range():
     assert dev3.mssdk.dyn_version == 8
 
 
+def test_seed_response_live_482_field2_byte_is_not_dyn_version():
+    """W102-C: live 48.2.4 get_seed field 2 is a varying 1-byte value, not k."""
+    dev = Device(app_version="48.2.4", device_type="Pixel 4", region="PL")
+    _apply_seed_response(
+        dev,
+        {"data": {
+            "dyn_seed": "MDGj" + "A" * 128,
+            "dynamic_seed": "MDGj" + "A" * 128,
+            "f24_blob": "MDGj" + "A" * 128,
+            "_plain_hex": "0a8401" + "4d44476a" + "12 03 0a 01 0e".replace(" ", ""),
+        }},
+    )
+    assert dev.mssdk is not None
+    assert dev.mssdk.dynamic_seed.startswith("MDGj")
+    assert dev.mssdk.dynamic_version == 4  # legacy placeholder
+    assert dev.mssdk.dyn_version is None
+    assert dev.dyn_version is None
+
+    # Even if a parser exposes the raw field-2 byte as dynamic_version (14),
+    # it is out of k range [1, 8] and must not become the selector.
+    dev2 = Device(app_version="48.2.4", device_type="Pixel 4", region="PL")
+    _apply_seed_response(dev2, {"data": {"dynamic_seed": "seed", "dynamic_version": 14}})
+    assert dev2.mssdk is not None
+    assert dev2.mssdk.dynamic_version == 14
+    assert dev2.mssdk.dyn_version is None
+
+    # Explicit dyn_version/k still wins and is forwarded on /v1/sign.
+    dev2.set_dyn_version(2)
+    signer = RemoteSigner("https://sign.example.test", "sk_test_placeholder", timeout=2.0)
+    fake = _FakeClient()
+    signer._client = fake  # type: ignore[assignment]
+    signer.sign(
+        query_string="aid=1233", app_version="48.2.4",
+        mssdk=dev2.mssdk.to_dict(), dyn_version=2,
+    )
+    body = fake.calls[-1]["json"]
+    assert body["argus_proto"] == {"dyn_version": 2}
+    assert body["mssdk"]["version"] == "v05.03.05-alpha.2-ov-android"
+    assert body["mssdk"]["dyn_version"] == 2
+    assert body["mssdk"]["dynamic_seed"] == "seed"
+
+
 def test_remote_signer_forwards_dyn_version_and_k():
     signer = RemoteSigner("https://sign.example.test", "sk_test_placeholder", timeout=2.0)
     fake = _FakeClient()
