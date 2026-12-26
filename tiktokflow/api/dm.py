@@ -78,7 +78,7 @@ _REQUESTBODY_FIELD_SEND_MESSAGE = 1
 # IM RPCs, so the numbering is very likely mirrored 1:1).
 _RESPONSEBODY_FIELD_SEND_MESSAGE = 1
 
-# Confirmed live (W93-B, iOS 48.3.0, api16-normal-c-alisg.tiktokv.com):
+# Confirmed live (W93-B / W94-B, iOS 48.3.0, api16-normal-c-alisg.tiktokv.com):
 # ByteDance IM HTTP gateway dispatches strictly by protobuf Request.cmd
 # (Content-Type: application/x-protobuf). GET requests or unmapped/invalid cmd
 # values return Response{3: 200001, 4: "200001", 7: log_id}. The previous note
@@ -86,6 +86,8 @@ _RESPONSEBODY_FIELD_SEND_MESSAGE = 1
 # without the Request protobuf envelope.
 _CMD_GET_MESSAGES_BY_USER = 200
 _CMD_GET_MESSAGES_BY_USER_INIT_V2 = 203
+_CMD_GET_MESSAGES_BY_CONVERSATION = 301
+_CMD_GET_CONVERSATION_INFO_V2 = 608
 _CMD_GET_STRANGER_CONVERSATIONS = 1001
 _REQUESTBODY_FIELD_GET_STRANGER_CONVERSATIONS = 1000
 _IM_SDK_VERSION = "5.0.0"
@@ -229,6 +231,84 @@ def _decode_unread_response(result: Any) -> Any:
         out["unread_count"] = out["total_unread_count"]
         out["per_conversation"] = dict(out["badge_counts"])
     return out
+
+
+def _decode_messages_in_conv_response(result: Any) -> Any:
+    """Normalize and decode ``cmd=301`` (``GET_MESSAGES_BY_CONVERSATION``)."""
+    out = _normalize_im_response(result)
+    if not isinstance(out, dict):
+        return out
+    env = out.get("_raw")
+    if not isinstance(env, dict):
+        return out
+    body = _raw_first(env, 6)
+    rb = _raw_first(body, _CMD_GET_MESSAGES_BY_CONVERSATION) if isinstance(body, dict) else None
+    if not isinstance(rb, dict):
+        return out
+
+    messages = [m for m in _as_list(rb.get("4")) if isinstance(m, dict)]
+    has_more_raw = _raw_first(rb, 3)
+
+    out["messages"] = messages
+    out["next_cursor"] = _raw_first(rb, 2)
+    out["has_more"] = bool(has_more_raw) if has_more_raw is not None else False
+    return out
+
+
+def _decode_conversation_info_v2_response(result: Any) -> Any:
+    """Normalize and decode ``cmd=608`` (``GET_CONVERSATION_INFO_V2``)."""
+    out = _normalize_im_response(result)
+    if not isinstance(out, dict):
+        return out
+    env = out.get("_raw")
+    if not isinstance(env, dict):
+        return out
+    body = _raw_first(env, 6)
+    rb = _raw_first(body, _CMD_GET_CONVERSATION_INFO_V2) if isinstance(body, dict) else None
+    if not isinstance(rb, dict):
+        return out
+
+    conv_raw = _raw_first(rb, 1)
+    if isinstance(conv_raw, dict):
+        out["conversation"] = _decode_conversation_info_v2(conv_raw, {})
+    return out
+
+
+def _build_messages_in_conv_body(
+    conversation_id: str,
+    *,
+    conversation_short_id: int = 0,
+    conversation_type: int = 1,
+    direction: int = 1,
+    cursor: int = 0,
+    count: int = 20,
+) -> dict[int, Any]:
+    body_fields: dict[int, Any] = {
+        1: conversation_id,
+        2: conversation_type,
+        4: direction,
+        6: count,
+    }
+    if conversation_short_id:
+        body_fields[3] = conversation_short_id
+    if cursor:
+        body_fields[5] = cursor
+    return body_fields
+
+
+def _build_conversation_info_v2_body(
+    conversation_id: str,
+    *,
+    conversation_short_id: int = 0,
+    conversation_type: int = 1,
+) -> dict[int, Any]:
+    body_fields: dict[int, Any] = {
+        1: conversation_id,
+        3: conversation_type,
+    }
+    if conversation_short_id:
+        body_fields[2] = conversation_short_id
+    return body_fields
 
 
 def _decode_stranger_list_response(result: Any) -> Any:
@@ -410,11 +490,38 @@ class DMAPI:
             proto_mode="generic",
         ))
 
-    def conversation_detail(self, conversation_id: str) -> dict[str, Any]:
-        """/v1/conversation/get_core_info — single conversation detail."""
-        return _normalize_im_response(self._t.get("/v1/conversation/get_core_info/", params={
-            "conversation_id": conversation_id,
-        }, proto_mode="generic"))
+    def conversation_detail(
+        self,
+        conversation_id: str,
+        *,
+        conversation_short_id: int = 0,
+        conversation_type: int = 1,
+        inbox_type: int = 0,
+    ) -> dict[str, Any]:
+        """POST /v1/conversation/get_info_v2/ (``cmd=608``) — single conversation detail.
+
+        Uses ByteDance IM ``Request`` protobuf envelope. The server requires
+        ``conversation_short_id`` (from :meth:`conversations`) and returns
+        ``status_code=200001`` if omitted.
+        """
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_CONVERSATION_INFO_V2,
+            body_field=_CMD_GET_CONVERSATION_INFO_V2,
+            body_fields=_build_conversation_info_v2_body(
+                conversation_id,
+                conversation_short_id=conversation_short_id,
+                conversation_type=conversation_type,
+            ),
+            inbox_type=inbox_type,
+        )
+        return _decode_conversation_info_v2_response(self._t.post(
+            "/v1/conversation/get_info_v2/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     def create_conversation(self, to_user_id: str) -> dict[str, Any]:
         """/v2/conversation/create — get-or-create a 1:1 conversation with a user.
@@ -539,13 +646,39 @@ class DMAPI:
         *,
         cursor: int = 0,
         count: int = 20,
+        conversation_short_id: int = 0,
+        conversation_type: int = 1,
+        direction: int = 1,
+        inbox_type: int = 0,
     ) -> dict[str, Any]:
-        """/v1/message/get_by_conversation — messages in a conversation."""
-        return _normalize_im_response(self._t.get("/v1/message/get_by_conversation/", params={
-            "conversation_id": conversation_id,
-            "cursor": cursor,
-            "count": count,
-        }, proto_mode="generic"))
+        """POST /v1/message/get_by_conversation/ (``cmd=301``) — messages in a conversation.
+
+        Uses ByteDance IM ``Request`` protobuf envelope. ``direction`` is ``1``
+        (OLDER) or ``2`` (NEWER). ``cursor`` maps to ``anchor_index`` (field 5)
+        when non-zero. The server requires ``conversation_short_id`` (from
+        :meth:`conversations`) and returns ``status_code=200001`` if omitted.
+        """
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_MESSAGES_BY_CONVERSATION,
+            body_field=_CMD_GET_MESSAGES_BY_CONVERSATION,
+            body_fields=_build_messages_in_conv_body(
+                conversation_id,
+                conversation_short_id=conversation_short_id,
+                conversation_type=conversation_type,
+                direction=direction,
+                cursor=cursor,
+                count=count,
+            ),
+            inbox_type=inbox_type,
+        )
+        return _decode_messages_in_conv_response(self._t.post(
+            "/v1/message/get_by_conversation/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     def send(
         self,
@@ -636,13 +769,26 @@ class DMAPI:
         call create_conversation(to_user_id) first to obtain one."""
         if not ticket:
             try:
-                detail = self.conversation_detail(conversation_id)
+                detail = self.conversation_detail(
+                    conversation_id,
+                    conversation_short_id=conversation_short_id,
+                    conversation_type=conversation_type,
+                )
+                conv = detail.get("conversation") if isinstance(detail, dict) else None
                 draw = detail.get("_raw", {}) if isinstance(detail, dict) else {}
-                raw_ticket = _raw_first(draw, 4)
+                raw_ticket = (
+                    conv.get("ticket")
+                    if isinstance(conv, dict) and conv.get("ticket") is not None
+                    else _raw_first(draw, 4)
+                )
                 if isinstance(raw_ticket, str):
                     ticket = raw_ticket
                 if not conversation_short_id:
-                    sid = _raw_first(draw, 2)
+                    sid = (
+                        conv.get("conversation_short_id")
+                        if isinstance(conv, dict) and conv.get("conversation_short_id") is not None
+                        else _raw_first(draw, 2)
+                    )
                     if isinstance(sid, int) and not isinstance(sid, bool):
                         conversation_short_id = sid
             except Exception:

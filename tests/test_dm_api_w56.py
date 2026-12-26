@@ -76,13 +76,23 @@ class TestDMAPISendAndCloudToken(unittest.IsolatedAsyncioTestCase):
 
         reply = decode_generic(_build_send_response_bytes(outer_status_code=0, inner_status=0))
 
+        def _sync_post(path: str, **kwargs: object) -> dict:
+            if path == "/v1/conversation/get_info_v2/":
+                return decoded_detail
+            return reply
+
+        async def _async_post(path: str, **kwargs: object) -> dict:
+            if path == "/v1/conversation/get_info_v2/":
+                return decoded_detail
+            return reply
+
         st = MagicMock()
-        st.get.return_value = decoded_detail
-        st.post.return_value = reply
+        st.device = None
+        st.post.side_effect = _sync_post
 
         at = MagicMock()
-        at.get = AsyncMock(return_value=decoded_detail)
-        at.post = AsyncMock(return_value=reply)
+        at.device = None
+        at.post = AsyncMock(side_effect=_async_post)
 
         res_s = DMAPI(st).send("0:1:10:20", "hi", client_message_id="cid_1")
         res_a = await AsyncDMAPI(at).send("0:1:10:20", "hi", client_message_id="cid_1")
@@ -101,13 +111,16 @@ class TestDMAPISendAndCloudToken(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent_s[7], ["tkt_old"])
 
     async def test_send_scalar_fallback_and_non_str_ticket_ignored(self) -> None:
+        detail_scalar = {"_raw": {"2": 99, "4": "tkt_scalar"}}
+        send_ok = decode_generic(_build_send_response_bytes())
+
         st = MagicMock()
-        st.get.return_value = {"_raw": {"2": 99, "4": "tkt_scalar"}}
-        st.post.return_value = decode_generic(_build_send_response_bytes())
+        st.device = None
+        st.post.side_effect = lambda path, **kw: detail_scalar if path == "/v1/conversation/get_info_v2/" else send_ok
 
         at = MagicMock()
-        at.get = AsyncMock(return_value={"_raw": {"2": 99, "4": "tkt_scalar"}})
-        at.post = AsyncMock(return_value=decode_generic(_build_send_response_bytes()))
+        at.device = None
+        at.post = AsyncMock(side_effect=lambda path, **kw: detail_scalar if path == "/v1/conversation/get_info_v2/" else send_ok)
 
         DMAPI(st).send("0:1:10:20", "hi", client_message_id="cid_1")
         await AsyncDMAPI(at).send("0:1:10:20", "hi", client_message_id="cid_1")
@@ -119,8 +132,9 @@ class TestDMAPISendAndCloudToken(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent_s, sent_a)
 
         # Non-string ticket and bool short_id are safely ignored.
-        st.get.return_value = {"_raw": {"2": [True], "4": [{"nested": 1}]}}
-        at.get = AsyncMock(return_value={"_raw": {"2": [True], "4": [{"nested": 1}]}})
+        detail_bad = {"_raw": {"2": [True], "4": [{"nested": 1}]}}
+        st.post.side_effect = lambda path, **kw: detail_bad if path == "/v1/conversation/get_info_v2/" else send_ok
+        at.post = AsyncMock(side_effect=lambda path, **kw: detail_bad if path == "/v1/conversation/get_info_v2/" else send_ok)
 
         DMAPI(st).send("0:1:10:20", "hi", client_message_id="cid_2")
         await AsyncDMAPI(at).send("0:1:10:20", "hi", client_message_id="cid_2")
@@ -157,11 +171,11 @@ class TestDMAPISendAndCloudToken(unittest.IsolatedAsyncioTestCase):
 
     async def test_send_empty_raw_does_not_crash_and_is_not_ok(self) -> None:
         st = MagicMock()
-        st.get.return_value = {"_raw": {}}
-        st.post.return_value = {}
+        st.device = None
+        st.post.side_effect = lambda path, **kw: {"_raw": {}} if path == "/v1/conversation/get_info_v2/" else {}
         at = MagicMock()
-        at.get = AsyncMock(return_value={"_raw": {}})
-        at.post = AsyncMock(return_value={})
+        at.device = None
+        at.post = AsyncMock(side_effect=lambda path, **kw: {"_raw": {}} if path == "/v1/conversation/get_info_v2/" else {})
 
         res_s = DMAPI(st).send("0:1:10:20", "hi", client_message_id="cid")
         res_a = await AsyncDMAPI(at).send("0:1:10:20", "hi", client_message_id="cid")
@@ -441,6 +455,167 @@ class TestDMAPISendAndCloudToken(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["unread_count"], 0)
         self.assertEqual(res["per_conversation"], {})
         self.assertEqual(decode_raw(st.post.call_args.kwargs["content"])[6], [1])
+
+    async def test_w94b_messages_and_conversation_detail_use_im_protobuf_envelope(self) -> None:
+        # cmd=301 GET_MESSAGES_BY_CONVERSATION
+        msg_entry = ProtoBuf({
+            1: "0:1:100:200",
+            2: 1,
+            3: 9876543210123456789,
+            4: 1700000000000001,
+            5: 1234567890123,
+            6: 7,
+            7: 111222333444555666,
+            8: '{"text":"hello"}',
+            10: 1700000000123,
+        }).to_buf()
+        msgs_body = ProtoBuf({
+            2: 1700000000000001,
+            3: 1,
+            4: msg_entry,
+        }).to_buf()
+        msgs_wire = ProtoBuf({
+            1: 301,
+            3: 0,
+            4: "OK",
+            6: ProtoBuf({301: msgs_body}).to_buf(),
+            7: "log_msgs_ok",
+        }).to_buf()
+        msgs_reply = decode_generic(msgs_wire)
+        msgs_reply["_http_status"] = 200
+
+        dev = MagicMock(
+            device_id="111",
+            channel="App Store",
+            device_platform="iphone",
+            device_type="iPhone",
+            os_version="18.0",
+            version_code="48.3.0",
+        )
+        st = MagicMock(device=dev)
+        st.post.return_value = dict(msgs_reply)
+        at = MagicMock(device=dev)
+        at.post = AsyncMock(return_value=dict(msgs_reply))
+
+        ms = DMAPI(st).messages(
+            "0:1:100:200",
+            cursor=1700000000000099,
+            count=10,
+            conversation_short_id=1234567890123,
+            conversation_type=1,
+            direction=2,
+            inbox_type=0,
+        )
+        ma = await AsyncDMAPI(at).messages(
+            "0:1:100:200",
+            cursor=1700000000000099,
+            count=10,
+            conversation_short_id=1234567890123,
+            conversation_type=1,
+            direction=2,
+            inbox_type=0,
+        )
+        for res in (ms, ma):
+            self.assertEqual(res["status_code"], 0)
+            self.assertEqual(res["status_msg"], "OK")
+            self.assertEqual(res["log_id"], "log_msgs_ok")
+            self.assertEqual(len(res["messages"]), 1)
+            self.assertEqual(res["next_cursor"], 1700000000000001)
+            self.assertTrue(res["has_more"])
+
+        self.assertEqual(st.post.call_args.args[0], "/v1/message/get_by_conversation/")
+        self.assertEqual(st.post.call_args.kwargs["headers"]["Content-Type"], "application/x-protobuf")
+        sent_m = decode_raw(st.post.call_args.kwargs["content"])
+        sent_ma = decode_raw(at.post.call_args.kwargs["content"])
+        for env in (sent_m, sent_ma):
+            self.assertEqual(env[1], [301])
+            self.assertEqual(env[6], [0])
+            req_body = env[8][0][301][0]
+            self.assertEqual(req_body[1], ["0:1:100:200"])
+            self.assertEqual(req_body[2], [1])
+            self.assertEqual(req_body[3], [1234567890123])
+            self.assertEqual(req_body[4], [2])
+            self.assertEqual(req_body[5], [1700000000000099])
+            self.assertEqual(req_body[6], [10])
+
+        # Default cursor=0 and conversation_short_id=0 omit optional fields 3 and 5.
+        DMAPI(st).messages("0:1:100:200")
+        req_default = decode_raw(st.post.call_args.kwargs["content"])[8][0][301][0]
+        self.assertNotIn(3, req_default)
+        self.assertNotIn(5, req_default)
+        self.assertEqual(req_default[4], [1])
+        self.assertEqual(req_default[6], [20])
+
+        # cmd=608 GET_CONVERSATION_INFO_V2
+        conv_info = ProtoBuf({
+            1: "0:1:100:200",
+            2: 1234567890123,
+            3: 1,
+            4: "tkt_608",
+            7: 2,
+            8: 1,
+            11: 0,
+            13: 1700000000000,
+        }).to_buf()
+        detail_wire = ProtoBuf({
+            1: 608,
+            3: 0,
+            4: "OK",
+            6: ProtoBuf({608: ProtoBuf({1: conv_info}).to_buf()}).to_buf(),
+            7: "log_detail_ok",
+        }).to_buf()
+        detail_reply = decode_generic(detail_wire)
+        detail_reply["_http_status"] = 200
+
+        st.post.return_value = dict(detail_reply)
+        at.post = AsyncMock(return_value=dict(detail_reply))
+
+        ds = DMAPI(st).conversation_detail(
+            "0:1:100:200",
+            conversation_short_id=1234567890123,
+            conversation_type=1,
+        )
+        da = await AsyncDMAPI(at).conversation_detail(
+            "0:1:100:200",
+            conversation_short_id=1234567890123,
+            conversation_type=1,
+        )
+        for res in (ds, da):
+            self.assertEqual(res["status_code"], 0)
+            self.assertEqual(res["status_msg"], "OK")
+            self.assertEqual(res["log_id"], "log_detail_ok")
+            c = res["conversation"]
+            self.assertEqual(c["conversation_id"], "0:1:100:200")
+            self.assertEqual(c["conversation_short_id"], 1234567890123)
+            self.assertEqual(c["conversation_type"], 1)
+            self.assertEqual(c["ticket"], "tkt_608")
+            self.assertEqual(c["participants_count"], 2)
+            self.assertTrue(c["is_participant"])
+
+        self.assertEqual(st.post.call_args.args[0], "/v1/conversation/get_info_v2/")
+        self.assertEqual(st.post.call_args.kwargs["headers"]["Content-Type"], "application/x-protobuf")
+        sent_d = decode_raw(st.post.call_args.kwargs["content"])
+        sent_da = decode_raw(at.post.call_args.kwargs["content"])
+        for env in (sent_d, sent_da):
+            self.assertEqual(env[1], [608])
+            rb = env[8][0][608][0]
+            self.assertEqual(rb[1], ["0:1:100:200"])
+            self.assertEqual(rb[2], [1234567890123])
+            self.assertEqual(rb[3], [1])
+
+        # send() extracts ticket & conversation_short_id from cmd=608 decoded response.
+        send_reply = decode_generic(_build_send_response_bytes(outer_status_code=0, inner_status=0))
+        st.post.side_effect = lambda path, **kw: dict(detail_reply) if path == "/v1/conversation/get_info_v2/" else send_reply
+        at.post = AsyncMock(side_effect=lambda path, **kw: dict(detail_reply) if path == "/v1/conversation/get_info_v2/" else send_reply)
+
+        ss = DMAPI(st).send("0:1:100:200", "hi", client_message_id="cid_608")
+        sa = await AsyncDMAPI(at).send("0:1:100:200", "hi", client_message_id="cid_608")
+        self.assertTrue(ss["ok"])
+        self.assertTrue(sa["ok"])
+        for call_args in (st.post.call_args, at.post.call_args):
+            sent_send = _extract_sent_body(call_args.kwargs["content"])
+            self.assertEqual(sent_send[3], [1234567890123])
+            self.assertEqual(sent_send[7], ["tkt_608"])
 
 
 if __name__ == "__main__":

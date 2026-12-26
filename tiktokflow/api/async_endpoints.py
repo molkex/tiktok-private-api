@@ -2940,11 +2940,39 @@ class AsyncDMAPI:
             proto_mode="generic",
         ))
 
-    async def conversation_detail(self, conversation_id: str) -> dict[str, Any]:
-        from .dm import _normalize_im_response
-        return _normalize_im_response(await self._t.get("/v1/conversation/get_core_info/", params={
-            "conversation_id": conversation_id,
-        }, proto_mode="generic"))
+    async def conversation_detail(
+        self,
+        conversation_id: str,
+        *,
+        conversation_short_id: int = 0,
+        conversation_type: int = 1,
+        inbox_type: int = 0,
+    ) -> dict[str, Any]:
+        from .dm import (
+            _CMD_GET_CONVERSATION_INFO_V2,
+            _IM_HEADERS,
+            _build_conversation_info_v2_body,
+            _build_im_request,
+            _decode_conversation_info_v2_response,
+        )
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_CONVERSATION_INFO_V2,
+            body_field=_CMD_GET_CONVERSATION_INFO_V2,
+            body_fields=_build_conversation_info_v2_body(
+                conversation_id,
+                conversation_short_id=conversation_short_id,
+                conversation_type=conversation_type,
+            ),
+            inbox_type=inbox_type,
+        )
+        return _decode_conversation_info_v2_response(await self._t.post(
+            "/v1/conversation/get_info_v2/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     async def create_conversation(self, to_user_id: str) -> dict[str, Any]:
         from .dm import _normalize_im_response
@@ -3014,12 +3042,44 @@ class AsyncDMAPI:
         ))
 
     async def messages(
-        self, conversation_id: str, *, cursor: int = 0, count: int = 20,
+        self,
+        conversation_id: str,
+        *,
+        cursor: int = 0,
+        count: int = 20,
+        conversation_short_id: int = 0,
+        conversation_type: int = 1,
+        direction: int = 1,
+        inbox_type: int = 0,
     ) -> dict[str, Any]:
-        from .dm import _normalize_im_response
-        return _normalize_im_response(await self._t.get("/v1/message/get_by_conversation/", params={
-            "conversation_id": conversation_id, "cursor": cursor, "count": count,
-        }, proto_mode="generic"))
+        from .dm import (
+            _CMD_GET_MESSAGES_BY_CONVERSATION,
+            _IM_HEADERS,
+            _build_im_request,
+            _build_messages_in_conv_body,
+            _decode_messages_in_conv_response,
+        )
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_MESSAGES_BY_CONVERSATION,
+            body_field=_CMD_GET_MESSAGES_BY_CONVERSATION,
+            body_fields=_build_messages_in_conv_body(
+                conversation_id,
+                conversation_short_id=conversation_short_id,
+                conversation_type=conversation_type,
+                direction=direction,
+                cursor=cursor,
+                count=count,
+            ),
+            inbox_type=inbox_type,
+        )
+        return _decode_messages_in_conv_response(await self._t.post(
+            "/v1/message/get_by_conversation/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     async def send(
         self,
@@ -3053,13 +3113,26 @@ class AsyncDMAPI:
         _ = to_user_id
         if not ticket:
             try:
-                detail = await self.conversation_detail(conversation_id)
+                detail = await self.conversation_detail(
+                    conversation_id,
+                    conversation_short_id=conversation_short_id,
+                    conversation_type=conversation_type,
+                )
+                conv = detail.get("conversation") if isinstance(detail, dict) else None
                 draw = detail.get("_raw", {}) if isinstance(detail, dict) else {}
-                raw_ticket = _raw_first(draw, 4)
+                raw_ticket = (
+                    conv.get("ticket")
+                    if isinstance(conv, dict) and conv.get("ticket") is not None
+                    else _raw_first(draw, 4)
+                )
                 if isinstance(raw_ticket, str):
                     ticket = raw_ticket
                 if not conversation_short_id:
-                    sid = _raw_first(draw, 2)
+                    sid = (
+                        conv.get("conversation_short_id")
+                        if isinstance(conv, dict) and conv.get("conversation_short_id") is not None
+                        else _raw_first(draw, 2)
+                    )
                     if isinstance(sid, int) and not isinstance(sid, bool):
                         conversation_short_id = sid
             except Exception:

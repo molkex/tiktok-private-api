@@ -227,13 +227,23 @@ class TestWriteEndpointsParity(unittest.IsolatedAsyncioTestCase):
             }
         }
         # Real decode_generic() stores _raw values as lists; also verify scalar fallback.
+        detail_reply: dict = {"_raw": {"2": [77], "4": ["tkt_old"]}}
+
+        def _post_route(path: str, *args, **kwargs):
+            if path == "/v1/conversation/get_info_v2/":
+                return detail_reply
+            return proto_reply
+
+        async def _async_post_route(path: str, *args, **kwargs):
+            if path == "/v1/conversation/get_info_v2/":
+                return detail_reply
+            return proto_reply
+
         st = MagicMock()
-        st.get.return_value = {"_raw": {"2": [77], "4": ["tkt_old"]}}
-        st.post.return_value = proto_reply
+        st.post.side_effect = _post_route
 
         at = MagicMock()
-        at.get = AsyncMock(return_value={"_raw": {"2": [77], "4": ["tkt_old"]}})
-        at.post = AsyncMock(return_value=proto_reply)
+        at.post = AsyncMock(side_effect=_async_post_route)
 
         res_s = DMAPI(st).send("0:1:10:20", "hello", client_message_id="cid_1")
         res_a = await AsyncDMAPI(at).send("0:1:10:20", "hello", client_message_id="cid_1", to_user_id="20")
@@ -258,8 +268,7 @@ class TestWriteEndpointsParity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent_inner[7], ["tkt_old"])
 
         # Backwards-compatible scalar _raw fixture produces identical protobuf bytes.
-        st.get.return_value = {"_raw": {"2": 77, "4": "tkt_old"}}
-        at.get = AsyncMock(return_value={"_raw": {"2": 77, "4": "tkt_old"}})
+        detail_reply = {"_raw": {"2": 77, "4": "tkt_old"}}
         res_s_scalar = DMAPI(st).send("0:1:10:20", "hello", client_message_id="cid_1")
         res_a_scalar = await AsyncDMAPI(at).send("0:1:10:20", "hello", client_message_id="cid_1")
         self.assertEqual(res_s_scalar, res_a_scalar)
