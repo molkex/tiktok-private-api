@@ -245,6 +245,20 @@ def _merge_headers(base: Mapping[str, str], *overlays: Mapping[str, str] | None)
     return merged
 
 
+def _signer_hw_model(device: Any) -> str:
+    """Return the model string the signing server must put into X-Argus f23.1.
+
+    Genuine Android 48.x captures carry Build.MODEL (``device_type``, e.g.
+    ``Pixel 4`` / ``SM-A546B``) in f23.1, never the SoC codename from
+    ``hardware_info.hw_model`` (``flame`` / ``a54x``). iOS keeps its hardware
+    identifier.
+    """
+    platform = str(getattr(device, "device_platform", "") or "android").lower()
+    if platform in ("iphone", "ios"):
+        return getattr(getattr(device, "hardware_info", None), "hw_model", "") or ""
+    return str(getattr(device, "device_type", "") or "")
+
+
 def _device_common_params(device: Any, variant: str = "") -> dict[str, str]:
     """Return common params, allowing endpoint-specific variants on newer devices."""
     if variant:
@@ -453,7 +467,7 @@ class MobileTransport:
             if rec is not None and hasattr(rec, "to_sign_dict")
             else (rec if isinstance(rec, dict) else None)
         )
-        hw_model = getattr(getattr(self.device, "hardware_info", None), "hw_model", "") or ""
+        hw_model = _signer_hw_model(self.device)
         hdrs, ts = self._remote_signer.sign(
             query_string=query_string,
             body=body,

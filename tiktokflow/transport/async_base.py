@@ -24,6 +24,7 @@ from ..core.region import IDC_BASE_URLS, resolve_idc_base_url
 from .base import (
     GZIP_FORM_HEADERS,
     _device_common_params,
+    _signer_hw_model,
     _device_signing_id_kwargs,
     _ios_483_write_plan,
     _merge_headers,
@@ -192,7 +193,7 @@ class AsyncMobileTransport:
             if rec is not None and hasattr(rec, "to_sign_dict")
             else (rec if isinstance(rec, dict) else None)
         )
-        hw_model = getattr(getattr(self.device, "hardware_info", None), "hw_model", "") or ""
+        hw_model = _signer_hw_model(self.device)
 
         def _sign_kwargs() -> dict[str, Any]:
             return dict(
