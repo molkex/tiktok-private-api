@@ -2139,15 +2139,151 @@ class AsyncPassportAPI:
 
     async def idv_challenges(self, passport_ticket: str, *, api_domain: str = "") -> dict[str, Any]:
         """GET /passport/aaas/challenges/ for an IDV passport_ticket (read-only)."""
-        from .passport import IDV_DEFAULT_API_DOMAIN
+        from .passport import _idv_api_base
 
-        host = api_domain or IDV_DEFAULT_API_DOMAIN
-        base = host.rstrip("/") if host.startswith(("http://", "https://")) else f"https://{host.strip('/')}"
         return await self._t.get(
-            f"{base}/passport/aaas/challenges/",
+            f"{_idv_api_base(api_domain)}/passport/aaas/challenges/",
             params={"passport_ticket": passport_ticket, "skip_handler": "error_handler"},
             full_sign=True,
         )
+
+    async def idv_authenticate(
+        self,
+        passport_ticket: str | dict[str, Any],
+        pseudo_id: str,
+        challenge_type: int,
+        action: int,
+        *,
+        code: str | None = None,
+        password: str | None = None,
+        pin: str | None = None,
+        questions: Any = None,
+        record_id: str | None = None,
+        aid: str | None = None,
+        credential_assertion_data: str | None = None,
+        webauthn_ticket: str | None = None,
+        passkey: str | None = None,
+        platform: str | None = None,
+        access_token: str | None = None,
+        access_token_secret: str | None = None,
+        id_token: str | None = None,
+        platform_app_id: str | None = None,
+        nonce: str | None = None,
+        skip_handler: str | None = "error_handler",
+        api_domain: str = "",
+        extra_params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """POST /passport/aaas/authenticate/ — complete an IDV factor (async mirror)."""
+        from .passport import (
+            _idv_api_base,
+            _log_idv_authenticate,
+            build_idv_authenticate_payload,
+        )
+
+        payload = build_idv_authenticate_payload(
+            passport_ticket,
+            pseudo_id,
+            challenge_type,
+            action,
+            code=code,
+            password=password,
+            pin=pin,
+            questions=questions,
+            record_id=record_id,
+            aid=aid,
+            credential_assertion_data=credential_assertion_data,
+            webauthn_ticket=webauthn_ticket,
+            passkey=passkey,
+            platform=platform,
+            access_token=access_token,
+            access_token_secret=access_token_secret,
+            id_token=id_token,
+            platform_app_id=platform_app_id,
+            nonce=nonce,
+            skip_handler=skip_handler,
+            extra_params=extra_params,
+        )
+        resp = await self._t.post(
+            f"{_idv_api_base(api_domain)}/passport/aaas/authenticate/",
+            data=payload,
+            params=payload,
+            full_sign=True,
+        )
+        _log_idv_authenticate(int(action), int(challenge_type), resp)
+        return resp
+
+    async def replay_login(
+        self,
+        *,
+        email: str | None = None,
+        mobile: str | None = None,
+        username: str | None = None,
+        account: str | None = None,
+        password: str | None = None,
+        base_data: dict[str, Any] | None = None,
+        passport_ticket: str | None = None,
+        verify_ticket: str | None = None,
+        use_passport_ticket: bool | str | None = None,
+        passport_ticket_field: str = "passport_ticket",
+        verify_ticket_field: str = "verify_ticket",
+        use_passport_ticket_field: str = "use_passport_ticket",
+        login_path: str = "/passport/user/login/",
+        extra_params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Replay the login after IDV success (async mirror of PassportAPI.replay_login)."""
+        from .passport import InvalidRequest, _coerce_idv_passport_ticket, _mix
+
+        if base_data is not None:
+            data: dict[str, Any] = dict(base_data)
+        else:
+            if not password:
+                raise InvalidRequest("replay_login requires password (or base_data with the original login body)")
+            if not any((email, mobile, username, account)):
+                raise InvalidRequest(
+                    "replay_login requires one of email/mobile/username/account (or base_data)"
+                )
+            data = {"password": _mix(password), "mix_mode": "1"}
+            if email:
+                data["email"] = email
+            if mobile:
+                data["mobile"] = mobile
+            if username:
+                data["username"] = username.lower()
+            if account:
+                data["account"] = account
+
+        ticket = _coerce_idv_passport_ticket(passport_ticket)
+        if ticket:
+            data[passport_ticket_field] = ticket
+        if verify_ticket:
+            data[verify_ticket_field] = verify_ticket
+        if use_passport_ticket:
+            data[use_passport_ticket_field] = use_passport_ticket if isinstance(use_passport_ticket, str) else "1"
+        if extra_params:
+            for key, value in extra_params.items():
+                if value is not None:
+                    data[str(key)] = value
+        if not ticket and not verify_ticket and not extra_params:
+            raise InvalidRequest(
+                "replay_login requires passport_ticket and/or verify_ticket (or extra_params)"
+            )
+
+        from .passport import _logger
+
+        identifier = next(
+            (k for k, v in (("email", email), ("mobile", mobile), ("username", username), ("account", account)) if v),
+            "base_data" if base_data is not None else "-",
+        )
+        _logger.info(
+            "Passport IDV replay login: identifier=%s passport_ticket=%s verify_ticket=%s "
+            "use_passport_ticket=%s path=%s",
+            identifier,
+            "present" if ticket else "missing",
+            "present" if verify_ticket else "missing",
+            "yes" if use_passport_ticket else "no",
+            login_path,
+        )
+        return await self._login_request(login_path, data)
 
     async def account_info(self) -> dict[str, Any]:
         return await self._t.get("/passport/account/info/v2/", full_sign=True)

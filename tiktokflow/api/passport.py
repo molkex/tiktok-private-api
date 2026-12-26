@@ -36,7 +36,7 @@ import os
 import time
 from typing import Any, Callable
 
-from ..errors import AuthError, IdentityVerificationRequired
+from ..errors import AuthError, IdentityVerificationRequired, InvalidRequest
 from ..transport.base import MobileTransport, _parse_aweme_envelope
 
 _logger = logging.getLogger(__name__)
@@ -91,6 +91,265 @@ def _is_captcha_blocked(resp: Any) -> tuple[bool, dict | None]:
     return False, None
 
 
+def _normalize_idv_factor(item: Any) -> dict[str, Any] | None:
+    """Normalize one IDV factor entry (``{"type": 2, "pseudo_id": ...}``)."""
+    if not isinstance(item, dict):
+        return None
+    try:
+        ftype = int(item.get("type")) if item.get("type") is not None else None
+    except (TypeError, ValueError):
+        ftype = None
+    name = item.get("factor")
+    if not isinstance(name, str) or not name:
+        name = _IDV_FACTOR_NAMES.get(ftype, "unknown")
+    return {
+        "type": ftype,
+        "factor": name,
+        "info": item.get("info", "") or "",
+        "pseudo_id": item.get("pseudo_id", "") or "",
+        "is_default": bool(item.get("is_default")),
+        "is_rate_limited": bool(item.get("is_rate_limited")),
+    }
+
+
+def idv_factors(source: Any) -> list[dict[str, Any]]:
+    """Extract normalized IDV factors from any IDV-shaped payload.
+
+    Accepts a 2135 login response (``resp["idv"]`` or raw response with
+    ``x-tt-verify-idv-decision-conf``), an ``resp["idv"]`` dict, a
+    ``GET /passport/aaas/challenges/`` response (``data.challenges``), a raw
+    decision-conf dict, a factor dict, or a list of factor dicts. Returns
+    ``[]`` for anything else (never raises).
+    """
+    if source is None:
+        return []
+    if isinstance(source, (list, tuple)):
+        out: list[dict[str, Any]] = []
+        for item in source:
+            factor = _normalize_idv_factor(item)
+            if factor is not None:
+                out.append(factor)
+        return out
+    if not isinstance(source, dict):
+        return []
+
+    # Already-normalized idv state attached to a login response.
+    if isinstance(source.get("idv"), (dict, list)):
+        return idv_factors(source["idv"])
+    # Raw 2135 response (data.error_code=2135 + decision-conf header).
+    hint = parse_idv_challenge(source)
+    if hint and hint.get("factors"):
+        return list(hint["factors"])
+    # GET /passport/aaas/challenges/ payload (or its ``data`` object).
+    for key in ("challenges", "factors", "extra"):
+        if isinstance(source.get(key), list):
+            return idv_factors(source[key])
+    if isinstance(source.get("decision_conf"), dict):
+        return idv_factors(source["decision_conf"])
+    if isinstance(source.get("data"), dict):
+        return idv_factors(source["data"])
+    if source.get("type") is not None:
+        factor = _normalize_idv_factor(source)
+        return [factor] if factor is not None else []
+    return []
+
+
+def idv_factor(
+    source: Any,
+    *,
+    factor: str | None = None,
+    type_: int | None = None,
+) -> dict[str, Any] | None:
+    """Pick one IDV factor from any payload accepted by :func:`idv_factors`.
+
+    Filters by factor name (``"email"``, ``"sms"``, ``"password"``, ``"totp"``,
+    ...) and/or numeric ``type_``. Prefers ``is_default`` among matches.
+    Returns ``None`` when no factor matches.
+    """
+    matches = idv_factors(source)
+    if factor is not None:
+        want = factor.strip().lower()
+        matches = [f for f in matches if str(f.get("factor", "")).lower() == want]
+    if type_ is not None:
+        matches = [f for f in matches if f.get("type") == type_]
+    if not matches:
+        return None
+    for item in matches:
+        if item.get("is_default"):
+            return item
+    return matches[0]
+
+
+def _idv_api_base(api_domain: str = "") -> str:
+    """Return ``https://<api_domain>`` for the IDV AAAS endpoints."""
+    host = (api_domain or IDV_DEFAULT_API_DOMAIN).strip()
+    if host.startswith(("https://", "http://")):
+        return host.rstrip("/")
+    return f"https://{host.strip('/')}"
+
+
+def _idv_js_mix(value: str) -> str:
+    """XOR-0x05 hex encoding exactly as TikTok's IDV web JS does it.
+
+    ``verification.*.js`` pushes ``(5 ^ byte).toString(16)`` without zero
+    padding, so bytes < 0x10 become a single hex digit (unlike the SDK's
+    ``_mix`` used by /passport/user/login/, which zero-pads).
+    """
+    return "".join(format(b ^ 0x05, "x") for b in value.encode("utf-8"))
+
+
+def _coerce_idv_passport_ticket(passport_ticket: Any) -> str:
+    """Best-effort extraction of passport_ticket from a string/dict payload."""
+    if isinstance(passport_ticket, str):
+        return passport_ticket.strip()
+    if not isinstance(passport_ticket, dict):
+        return ""
+    for key in ("passport_ticket", "ticket"):
+        value = passport_ticket.get(key)
+        if isinstance(value, str) and value:
+            return value
+    for key in ("decision_conf", "idv", "raw"):
+        value = passport_ticket.get(key)
+        if isinstance(value, dict):
+            ticket = _coerce_idv_passport_ticket(value)
+            if ticket:
+                return ticket
+    return ""
+
+
+def build_idv_authenticate_payload(
+    passport_ticket: str,
+    pseudo_id: str,
+    challenge_type: int,
+    action: int,
+    *,
+    code: str | None = None,
+    password: str | None = None,
+    pin: str | None = None,
+    questions: Any = None,
+    record_id: str | None = None,
+    aid: str | None = None,
+    credential_assertion_data: str | None = None,
+    webauthn_ticket: str | None = None,
+    passkey: str | None = None,
+    platform: str | None = None,
+    access_token: str | None = None,
+    access_token_secret: str | None = None,
+    id_token: str | None = None,
+    platform_app_id: str | None = None,
+    nonce: str | None = None,
+    skip_handler: str | None = "error_handler",
+    extra_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the ``POST /passport/aaas/authenticate/`` payload.
+
+    Mirrors ``tc()`` from TikTok's ``tiktok_account_idv/verification.js``:
+
+    - actions ``22`` (third-party OAuth) and ``23`` (TOTP code) send their
+      fields **plaintext**; action ``23`` sends only ``code``;
+    - every other action mixes ``code``/``password``/``pin`` with XOR-0x05
+      hex (:func:`_idv_js_mix`, no zero-padding) and sets
+      ``mix_mode``/``fixed_mix_mode`` (``1`` when any of the three is
+      present, else ``0``);
+    - action ``14`` sends ``questions`` as a JSON string;
+    - action ``17`` (device approval poll) sends ``record_id``;
+    - ``skip_handler=error_handler`` is added by default.
+
+    Raises :class:`InvalidRequest` on missing required fields so callers get
+    a clear error before spending a signed network request.
+    """
+    ticket = _coerce_idv_passport_ticket(passport_ticket)
+    if not ticket:
+        raise InvalidRequest("idv_authenticate requires a non-empty passport_ticket")
+    pseudo = str(pseudo_id or "").strip()
+    if not pseudo:
+        raise InvalidRequest("idv_authenticate requires pseudo_id from the IDV factor")
+    if challenge_type is None:
+        raise InvalidRequest("idv_authenticate requires challenge_type (factor type, e.g. 2=email)")
+    if action is None:
+        raise InvalidRequest("idv_authenticate requires action (1=send code, 2/4=verify, 5=password, 23=TOTP)")
+    try:
+        ctype_int = int(challenge_type)
+        action_int = int(action)
+    except (TypeError, ValueError) as exc:
+        raise InvalidRequest("challenge_type and action must be integers") from exc
+
+    if action_int in (2, 4) and code in (None, ""):
+        raise InvalidRequest(f"IDV action {action_int} requires code")
+    if action_int == 5 and password in (None, ""):
+        raise InvalidRequest("IDV action 5 (password) requires password")
+    if action_int == 15 and pin in (None, ""):
+        raise InvalidRequest("IDV action 15 (PIN) requires pin")
+    if action_int == 23 and code in (None, ""):
+        raise InvalidRequest("IDV action 23 (TOTP) requires code")
+    if action_int == 17 and record_id in (None, ""):
+        raise InvalidRequest("IDV action 17 (device approval poll) requires record_id")
+
+    payload: dict[str, Any] = {
+        "passport_ticket": ticket,
+        "pseudo_id": pseudo,
+        "challenge_type": ctype_int,
+        "action": action_int,
+    }
+    if skip_handler:
+        payload["skip_handler"] = skip_handler
+
+    def _put(key: str, value: Any, *, mix: bool = False) -> None:
+        if value is None:
+            return
+        payload[key] = _idv_js_mix(str(value)) if mix else value
+
+    if action_int == 22:
+        _put("platform", platform)
+        _put("code", code)
+        _put("access_token", access_token)
+        _put("access_token_secret", access_token_secret)
+        _put("id_token", id_token)
+        _put("platform_app_id", platform_app_id)
+        _put("nonce", nonce)
+    elif action_int == 23:
+        _put("code", code)
+    else:
+        mixed_fields = 0
+        for key, value in (("code", code), ("password", password), ("pin", pin)):
+            if value is not None:
+                mixed_fields = 1
+                _put(key, value, mix=True)
+        payload["mix_mode"] = mixed_fields
+        payload["fixed_mix_mode"] = mixed_fields
+        _put("credential_assertion_data", credential_assertion_data)
+        _put("webauthn_ticket", webauthn_ticket)
+        _put("passkey", passkey)
+        _put("aid", aid)
+        if isinstance(questions, str):
+            _put("questions", questions)
+        elif questions is not None:
+            _put("questions", json.dumps(questions, separators=(",", ":")))
+        _put("record_id", record_id)
+
+    if extra_params:
+        for key, value in extra_params.items():
+            if value is not None:
+                payload[str(key)] = value
+    return payload
+
+
+def _log_idv_authenticate(action: int, challenge_type: int, response: Any, *, stage: str = "authenticate") -> None:
+    """Redacted log for IDV AAAS calls (never logs codes/passwords/tickets)."""
+    data = response.get("data") if isinstance(response, dict) and isinstance(response.get("data"), dict) else {}
+    error_code = data.get("error_code") if isinstance(data, dict) else None
+    description = data.get("description") if isinstance(data, dict) else None
+    _logger.info(
+        "Passport IDV %s: action=%s challenge_type=%s error_code=%s status=%s%s",
+        stage,
+        action,
+        challenge_type,
+        error_code if error_code is not None else "-",
+        data.get("status") if isinstance(data, dict) and data.get("status") is not None else "-",
+        f" description={description}" if description else "",
+    )
+
+
 def parse_idv_decision_conf(value: Any) -> dict | None:
     """Parse the ``x-tt-verify-idv-decision-conf`` response header.
 
@@ -122,20 +381,9 @@ def parse_idv_decision_conf(value: Any) -> dict | None:
 
     factors: list[dict[str, Any]] = []
     for item in obj.get("extra") or obj.get("factors") or []:
-        if not isinstance(item, dict):
-            continue
-        try:
-            ftype = int(item.get("type")) if item.get("type") is not None else None
-        except (TypeError, ValueError):
-            ftype = None
-        factors.append({
-            "type": ftype,
-            "factor": _IDV_FACTOR_NAMES.get(ftype, "unknown"),
-            "info": item.get("info", ""),
-            "pseudo_id": item.get("pseudo_id", ""),
-            "is_default": bool(item.get("is_default")),
-            "is_rate_limited": bool(item.get("is_rate_limited")),
-        })
+        factor = _normalize_idv_factor(item)
+        if factor is not None:
+            factors.append(factor)
 
     web_url = ""
     web_query: dict[str, str] = {}
@@ -644,17 +892,192 @@ class PassportAPI:
         Completing IDV itself needs the account's verification factor (e.g.
         email/SMS code, password, TOTP) via ``/passport/aaas/authenticate/``.
         """
-        base, host = api_domain, api_domain
-        if host.startswith("https://") or host.startswith("http://"):
-            base = host.rstrip("/")
-        else:
-            host = (host or IDV_DEFAULT_API_DOMAIN).strip("/")
-            base = f"https://{host}"
+        base = _idv_api_base(api_domain)
         return self._t.get(
             f"{base}/passport/aaas/challenges/",
             params={"passport_ticket": passport_ticket, "skip_handler": "error_handler"},
             full_sign=True,
         )
+
+    def idv_authenticate(
+        self,
+        passport_ticket: str | dict[str, Any],
+        pseudo_id: str,
+        challenge_type: int,
+        action: int,
+        *,
+        code: str | None = None,
+        password: str | None = None,
+        pin: str | None = None,
+        questions: Any = None,
+        record_id: str | None = None,
+        aid: str | None = None,
+        credential_assertion_data: str | None = None,
+        webauthn_ticket: str | None = None,
+        passkey: str | None = None,
+        platform: str | None = None,
+        access_token: str | None = None,
+        access_token_secret: str | None = None,
+        id_token: str | None = None,
+        platform_app_id: str | None = None,
+        nonce: str | None = None,
+        skip_handler: str | None = "error_handler",
+        api_domain: str = "",
+        extra_params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """POST ``/passport/aaas/authenticate/`` — complete an IDV factor.
+
+        Pure-HTTP equivalent of ``tc()`` from TikTok's IDV web app
+        (``tiktok_account_idv/verification.js``). ``passport_ticket`` comes
+        from ``resp["idv"]["passport_ticket"]`` (also accepts the ``idv``
+        dict itself); ``pseudo_id``/``challenge_type`` come from a factor
+        returned by :func:`idv_factors` / :func:`idv_factor` (or
+        ``idv_challenges()["data"]["challenges"]``). ``api_domain`` defaults
+        to ``api16-normal-c-alisg.tiktokv.com`` (the webview's value).
+
+        Actions (from the IDV web JS)::
+
+            1  send code (SMS/generic)        3  send/resend code (email)
+            2  verify code (SMS/generic)      4  verify code (email)
+            5  password                       15 PIN
+            23 TOTP code (plaintext)          6/7 passkey
+            12/7 trusted friend               13/14 security questions
+            16/17 device approval (17 polls record_id)
+            22 third-party OAuth
+
+        ``code``/``password``/``pin`` are encoded exactly like the web app
+        (XOR-0x05 hex without zero-padding + ``mix_mode``/
+        ``fixed_mix_mode``); actions 22/23 send fields plaintext. Use
+        ``extra_params`` for anything not covered explicitly.
+
+        The response is returned as-is (pass it to
+        ``raise_if_idv()``/inspect ``data.error_code``). Logging is redacted:
+        codes, passwords, PINs and tickets are never written to logs.
+        """
+        payload = build_idv_authenticate_payload(
+            passport_ticket,
+            pseudo_id,
+            challenge_type,
+            action,
+            code=code,
+            password=password,
+            pin=pin,
+            questions=questions,
+            record_id=record_id,
+            aid=aid,
+            credential_assertion_data=credential_assertion_data,
+            webauthn_ticket=webauthn_ticket,
+            passkey=passkey,
+            platform=platform,
+            access_token=access_token,
+            access_token_secret=access_token_secret,
+            id_token=id_token,
+            platform_app_id=platform_app_id,
+            nonce=nonce,
+            skip_handler=skip_handler,
+            extra_params=extra_params,
+        )
+        resp = self._t.post(
+            f"{_idv_api_base(api_domain)}/passport/aaas/authenticate/",
+            data=payload,
+            params=payload,
+            full_sign=True,
+        )
+        _log_idv_authenticate(int(action), int(challenge_type), resp)
+        return resp
+
+    def replay_login(
+        self,
+        *,
+        email: str | None = None,
+        mobile: str | None = None,
+        username: str | None = None,
+        account: str | None = None,
+        password: str | None = None,
+        base_data: dict[str, Any] | None = None,
+        passport_ticket: str | None = None,
+        verify_ticket: str | None = None,
+        use_passport_ticket: bool | str | None = None,
+        passport_ticket_field: str = "passport_ticket",
+        verify_ticket_field: str = "verify_ticket",
+        use_passport_ticket_field: str = "use_passport_ticket",
+        login_path: str = "/passport/user/login/",
+        extra_params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Replay the login after IDV success when ``need_replay=True``.
+
+        The IDV decision-conf asks the client to repeat the original login
+        with the verification tickets attached. This rebuilds the unified
+        ``/passport/user/login/`` body (same ``_mix`` password encoding as
+        :meth:`user_login`) and appends:
+
+        - ``passport_ticket_field`` (default ``passport_ticket``) when
+          ``passport_ticket`` is given (from ``resp["idv"]
+          ["passport_ticket"]``);
+        - ``verify_ticket_field`` (default ``verify_ticket``) when
+          ``verify_ticket`` is given (from the 2135 ``data.verify_ticket``);
+        - ``use_passport_ticket_field`` = ``"1"`` when
+          ``use_passport_ticket`` is truthy (a string is sent verbatim).
+
+        ASSUMPTION / not yet verified on the live wire: the exact ticket
+        field names the server expects for replay are unknown (only the
+        decision-conf header's ``passport_ticket``/``need_replay`` are
+        confirmed). Every name/value is therefore parameterizable via
+        ``passport_ticket_field``, ``verify_ticket_field``,
+        ``use_passport_ticket_field``, and ``extra_params``. For non-password
+        logins (SMS/email-code/OAuth) pass ``base_data`` (verbatim login
+        body) and optionally ``login_path``. A 2135 response here will again
+        carry ``resp["idv"]`` for the next round.
+        """
+        if base_data is not None:
+            data: dict[str, Any] = dict(base_data)
+        else:
+            if not password:
+                raise InvalidRequest("replay_login requires password (or base_data with the original login body)")
+            if not any((email, mobile, username, account)):
+                raise InvalidRequest(
+                    "replay_login requires one of email/mobile/username/account (or base_data)"
+                )
+            data = {"password": _mix(password), "mix_mode": "1"}
+            if email:
+                data["email"] = email
+            if mobile:
+                data["mobile"] = mobile
+            if username:
+                data["username"] = username.lower()
+            if account:
+                data["account"] = account
+
+        ticket = _coerce_idv_passport_ticket(passport_ticket)
+        if ticket:
+            data[passport_ticket_field] = ticket
+        if verify_ticket:
+            data[verify_ticket_field] = verify_ticket
+        if use_passport_ticket:
+            data[use_passport_ticket_field] = use_passport_ticket if isinstance(use_passport_ticket, str) else "1"
+        if extra_params:
+            for key, value in extra_params.items():
+                if value is not None:
+                    data[str(key)] = value
+        if not ticket and not verify_ticket and not extra_params:
+            raise InvalidRequest(
+                "replay_login requires passport_ticket and/or verify_ticket (or extra_params)"
+            )
+
+        identifier = next(
+            (k for k, v in (("email", email), ("mobile", mobile), ("username", username), ("account", account)) if v),
+            "base_data" if base_data is not None else "-",
+        )
+        _logger.info(
+            "Passport IDV replay login: identifier=%s passport_ticket=%s verify_ticket=%s "
+            "use_passport_ticket=%s path=%s",
+            identifier,
+            "present" if ticket else "missing",
+            "present" if verify_ticket else "missing",
+            "yes" if use_passport_ticket else "no",
+            login_path,
+        )
+        return self._login_request(login_path, data)
 
     def account_info(self) -> dict[str, Any]:
         """/passport/account/info/v2/"""
