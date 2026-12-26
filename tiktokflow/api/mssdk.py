@@ -25,6 +25,10 @@ DEFAULT_MSSDK_BASE = "https://mssdk16-normal-useast1a.tiktokv.com"
 FALLBACK_MSSDK_BASE = "https://mssdk16-normal-useast2a.tiktokv.com"
 MSSDK_VERSION = "v05.03.04-alpha.2-ov-android"
 MSSDK_VERSION_CODE = "84083744"
+# Android 48.2.4 ships MSSDK v05.03.05 (genuine query sdk_ver/sdk_ver_code
+# captured in r37/r38 48.2.4 ri/report + sdi/get_token requests).
+MSSDK_VERSION_482 = "v05.03.05-alpha.2-ov-android"
+MSSDK_VERSION_CODE_482 = "84084000"
 MSSDK_LEGACY_VERSION = "v05.02.09-alpha.3-ov-android"
 MSSDK_LEGACY_VERSION_CODE = "84019488"
 MSSDK_LC_ID = "2142840551"
@@ -136,6 +140,15 @@ def _resolve_sdk_version(device: Any) -> tuple[str, str]:
         sdk_ver_code = str(getattr(device, "mssdk_sdk_ver_code", "") or "")
         return sdk_ver, sdk_ver_code
     head = app_ver.split(".", 1)[0]
+    parts = app_ver.split(".")
+    is_482 = False
+    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+        is_482 = (int(parts[0]), int(parts[1])) >= (48, 2)
+    if is_482 or "05.03.05" in ms_ver:
+        return (
+            ms_ver if "05.03.05" in ms_ver else MSSDK_VERSION_482,
+            MSSDK_VERSION_CODE_482,
+        )
     is_48 = (head.isdigit() and int(head) >= 48) or ("05.03.04" in ms_ver)
     if is_48:
         return ms_ver if "05.03.04" in ms_ver else MSSDK_VERSION, MSSDK_VERSION_CODE

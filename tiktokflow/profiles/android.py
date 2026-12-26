@@ -51,6 +51,22 @@ ANDROID_APP_VARIANTS = ("standard", "lite")
 ANDROID_APP_VERSION = "48.0.4"
 
 ANDROID_BUILDS: dict[str, AndroidBuild] = {
+    "48.2.4": AndroidBuild(
+        app_version="48.2.4",
+        version_code="480204",
+        manifest_version_code="2024802040",
+        channel="googleplay",
+        oec_cs_sdk_version="v10.03.00-ov-android_V65",
+        bdturing_sdk_version="2.4.4",
+        impersonate="chrome_android",
+        cronet_version="0a4e76a8_2026-11-10",
+        ttnet_version="4.2.243.64-tiktok",
+        quic_version="c3b23989_2026-06-25",
+        mssdk_version="v05.03.05-alpha.2-ov-android",
+        passport_sdk_version="1",
+        h5_sdk_version="2.40.0",
+        release_build="ec632cf_20261110",
+    ),
     "48.0.4": AndroidBuild(
         app_version="48.0.4",
         version_code="480004",
