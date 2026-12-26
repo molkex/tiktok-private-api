@@ -42,6 +42,11 @@ from .core import (
     live_utc_offset_seconds,
     merge_raw_cookies,
     resolve_region,
+    RegistrationProfileFactory,
+    create_registration_profile,
+    find_shared_identities,
+    identity_hashes,
+    validate_device_profile,
 )
 from .core import (
     geo as _geo,
@@ -492,6 +497,11 @@ __all__ = [
     "WebClient",
     "WebUnavailableError",
     "audit_device",
+    "RegistrationProfileFactory",
+    "create_registration_profile",
+    "find_shared_identities",
+    "identity_hashes",
+    "validate_device_profile",
     "clear_geo_cache",
     "detect_connected_device",
     "detect_geo_from_proxy",

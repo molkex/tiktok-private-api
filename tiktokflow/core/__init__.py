@@ -86,6 +86,15 @@ from .telemetry import (
     SessionRecord,
     SystemProfile,
 )
+from .registration_profile import (
+    ANDROID_REGISTRATION_VERSION,
+    IOS_REGISTRATION_VERSION,
+    RegistrationProfileFactory,
+    create_registration_profile,
+    find_shared_identities,
+    identity_hashes,
+    validate_device_profile,
+)
 
 __all__ = [
     "AccountStore",
@@ -125,6 +134,13 @@ __all__ = [
     "REGION_TABLE",
     "RedisAccountStore",
     "RegionProfile",
+    "RegistrationProfileFactory",
+    "ANDROID_REGISTRATION_VERSION",
+    "IOS_REGISTRATION_VERSION",
+    "create_registration_profile",
+    "find_shared_identities",
+    "identity_hashes",
+    "validate_device_profile",
     "SessionBundle",
     "SessionRecord",
     "SystemProfile",

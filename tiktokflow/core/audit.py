@@ -203,7 +203,15 @@ def audit_device(device: Any, *, base_url: str = "") -> list[AuditIssue]:
             ))
         tz_name = str(params.get("tz_name") or params.get("timezone_name") or "")
         tz_off = str(params.get("tz_offset") or params.get("timezone_offset") or "")
-        if tz_name == "America/New_York" or tz_off == "-14400":
+        # Only US IANA zones (or a blank zone with the US Eastern offset) count
+        # as a leak; non-US zones such as America/Manaus or America/Santiago
+        # legitimately use -14400.
+        _us_zones = (
+            "America/New_York", "America/Chicago", "America/Denver",
+            "America/Los_Angeles", "America/Phoenix", "America/Anchorage",
+            "Pacific/Honolulu",
+        )
+        if tz_name in _us_zones or (not tz_name and tz_off == "-14400"):
             issues.append(AuditIssue(
                 "error",
                 "us_timezone_leak",

@@ -454,8 +454,10 @@ class Device:
 
     @property
     def _timezone_offset(self) -> int:
-        if self.timezone_offset:
-            return self.timezone_offset
+        # ``0`` is a valid offset (e.g. Europe/London in winter); an unset
+        # value is normalised in __post_init__ before this property is used.
+        if self.timezone_offset is not None:
+            return int(self.timezone_offset)
         return TZ_OFFSET.get(self._timezone_name, int(resolve_region(self.region).tz_offset))
 
     def cookie_string(self) -> str:

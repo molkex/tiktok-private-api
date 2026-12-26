@@ -800,6 +800,11 @@ class SessionBundle:
                 device.language = prof.language
                 device.timezone_name = prof.tz_name
                 device.timezone_offset = int(prof.tz_offset)
+            # _apply_region_defaults(force=True) resets store_idc to the region
+            # default (maliva for PL/DE/GB); restore the bundle's explicit IDC
+            # (e.g. no1a for EU 48.x devices) so round-trips stay lossless.
+            if self.store_idc and hasattr(device, "store_idc"):
+                device.store_idc = self.store_idc
 
         # Phone dump overrides take highest precedence
         if self.language:
