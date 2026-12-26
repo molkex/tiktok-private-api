@@ -945,6 +945,41 @@ def _merge_ios_passport_headers(device: Any, headers: dict[str, str] | None) -> 
     return merged
 
 
+def _is_android_482_wire(device: Any) -> bool:
+    """True for the Android 48.2.4 native passport wire."""
+    if getattr(device, "uses_live_483_wire", False) is True:
+        return False
+    if getattr(device, "bundle_id", "") or getattr(device, "ios_version", ""):
+        return False
+    plat = str(getattr(device, "device_platform", "") or "").lower()
+    if plat and plat != "android":
+        return False
+    parts = str(getattr(device, "app_version", "") or "").split(".")
+    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+        return (int(parts[0]), int(parts[1])) >= (48, 2)
+    return False
+
+
+def _android_482_passport_headers(device: Any) -> dict[str, str]:
+    """Passport headers observed on genuine Android 48.2.4 signup calls (W99-A).
+
+    ``x-tt-bypass-dp: 1`` and ``passport-sdk-settings/sign: x-tt-token`` are
+    required by ``/passport/email/send_code/``; without them the endpoint
+    answers ``message=error`` / ``error_code=6``.
+    """
+    if not _is_android_482_wire(device):
+        return {}
+    hdrs: dict[str, str] = {
+        "x-tt-bypass-dp": "1",
+        "passport-sdk-settings": "x-tt-token",
+        "passport-sdk-sign": "x-tt-token",
+    }
+    tok = str(getattr(device, "passport_csrf_token", "") or "")
+    if tok:
+        hdrs["x-tt-passport-csrf-token"] = tok
+    return hdrs
+
+
 def _passport_base_for(device: Any) -> str:
     """Regional passport host: EU/EEA devices use the no1a EU host.
 
@@ -991,11 +1026,14 @@ class PassportAPI:
         """
         is_ios_483 = getattr(self._t.device, "uses_live_483_wire", False) is True
         headers = _merge_ios_passport_headers(self._t.device, headers)
+        android_hdrs = _android_482_passport_headers(self._t.device)
+        if android_hdrs:
+            headers = {**(headers or {}), **android_hdrs}
         params = _merge_ios_passport_params(self._t.device, params)
         kw: dict[str, Any] = {
             "data": data,
             "raw": True,
-            "skip_app_id": not is_ios_483,
+            "skip_app_id": not (is_ios_483 or _is_android_482_wire(self._t.device)),
             "sign_mode": sign_mode,
         }
         if headers:
@@ -1369,7 +1407,9 @@ class PassportAPI:
             extra_params["reg_store_region"] = str(reg_store_region).lower()
         if user_selected_region is not None:
             extra_params["user_selected_region"] = str(user_selected_region)
-        extra_headers = _ios_483_passport_headers(self._t.device) or None
+        extra_headers = _android_482_passport_headers(self._t.device) or None
+        if is_ios_483:
+            extra_headers = _ios_483_passport_headers(self._t.device) or None
 
         def _call(cap: str | None) -> dict[str, Any]:
             data: dict[str, Any] = _email_send_code_data(email, scene)
@@ -1378,7 +1418,7 @@ class PassportAPI:
             kw: dict[str, Any] = {
                 "data": data,
                 "full_sign": True,
-                "skip_app_id": not is_ios_483,
+                "skip_app_id": not (is_ios_483 or _is_android_482_wire(self._t.device)),
                 "sign_mode": "register" if scene == "register" else "login",
             }
             if extra_params:
@@ -1817,6 +1857,8 @@ class PassportAPI:
         if getattr(self._t.device, "uses_live_483_wire", False) is True:
             q = _merge_ios_passport_params(self._t.device, q) or q
             headers = _ios_483_passport_headers(self._t.device)
+        elif _is_android_482_wire(self._t.device):
+            headers = _android_482_passport_headers(self._t.device) or None
         kw: dict[str, Any] = {"params": q, "full_sign": True, "content": b""}
         if headers:
             kw["headers"] = headers
@@ -1861,9 +1903,11 @@ class PassportAPI:
             sdk_version=sdk_version, sdk_name=sdk_name,
         )
         stub = hashlib.md5(urlencode(data).encode()).hexdigest().upper()
+        headers = {"x-ss-stub": stub}
+        headers.update(_android_482_passport_headers(self._t.device))
         return self._t.post(
             "/consent/api/record/create/v2", data=data, full_sign=True,
-            gzip_body=True, headers={"x-ss-stub": stub},
+            gzip_body=True, headers=headers,
         )
 
     def register_verify_login(

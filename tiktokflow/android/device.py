@@ -565,11 +565,18 @@ class Device:
             if response_data.get("token"):
                 self.token = response_data["token"]
 
+    @property
+    def _is_482_build(self) -> bool:
+        parts = str(self.app_version or "").split(".")
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            return (int(parts[0]), int(parts[1])) >= (48, 2)
+        return False
+
     def common_params(self) -> dict[str, str]:
         now = time.time()
         ts_ms = str(int(now * 1000))
         ts_s = str(int(now))
-        return {
+        params = {
             "device_platform": "android",
             "os": "android",
             "ssmix": "a",
@@ -616,6 +623,16 @@ class Device:
             "current_region": self.region,
             "residence": self.region,
         }
+        if self._is_482_build:
+            # Genuine Android 48.2.4 passport/register calls carry these in the
+            # common query (W99-A live: send_code answered error_code=6 until
+            # support_webview=1 / passport-sdk-version=1 and signup-region
+            # params were present on every request).
+            params["passport-sdk-version"] = "1"
+            params["support_webview"] = "1"
+            params["reg_store_region"] = (self.store_country_code or self.region).lower()
+            params["user_selected_region"] = "0"
+        return params
 
     def headers(self, *, method: str = "GET") -> dict[str, str]:
         ts_ms = str(int(time.time() * 1000))
