@@ -642,6 +642,8 @@ class MobileTransport:
                     method=method, use_full_sign=True, skip_app_id=skip_app_id,
                     mode=sign_mode or "default", argus_proto=argus_proto,
                 )
+                if _is_ios_483_write_device(self.device):
+                    sign_hdrs = _strip_ios_483_sign_headers(sign_hdrs)
                 base_hdrs = dict(self.device.headers(method=method))
                 if skip_app_id:
                     base_hdrs.pop("x-ss-dp", None)
@@ -794,6 +796,8 @@ class MobileTransport:
                     use_full_sign=use_full_sign,
                     skip_app_id=skip_app_id,
                 )
+                if _is_ios_483_write_device(self.device):
+                    sign_headers = _strip_ios_483_sign_headers(sign_headers)
 
                 base_hdrs = dict(self.device.headers(method=method))
                 if skip_app_id:

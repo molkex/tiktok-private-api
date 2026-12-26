@@ -858,6 +858,93 @@ def build_consent_data(
     }
 
 
+def _ios_483_passport_params(device: Any) -> dict[str, str]:
+    """Extra AccountSDK/passport query params observed on genuine iOS 48.x.
+
+    Live iOS 48.0.0 capture (W62-C) of ``GET /passport/popup/configuration/``
+    carries ``multi_login=1``, ``from_accountsdk=1``, ``app_id=1233``,
+    ``install_id=<iid>``, ``support_webview=1``, ``ssmix=a`` and
+    ``resolution=<W>*<H>``; W66-A saw the same passport params on an
+    authenticated ``profile_self``. Genuine Android 48.2.4 passport calls
+    (r33/r37/r38) also send ``support_webview=1`` on send_code / code_login /
+    register_verify_login. Our iOS signup previously sent none of these.
+    """
+    if getattr(device, "uses_live_483_wire", False) is not True:
+        return {}
+    out: dict[str, str] = {
+        "support_webview": "1",
+        "multi_login": "1",
+        "from_accountsdk": "1",
+        "app_id": str(getattr(device, "aid", "") or "1233"),
+        "ssmix": "a",
+    }
+    install_id = str(getattr(device, "install_id", "") or "")
+    if install_id:
+        out["install_id"] = install_id
+    res = str(getattr(device, "resolution", "") or "")
+    if res:
+        out["resolution"] = res.replace("x", "*", 1)
+    return out
+
+
+def _ios_483_passport_headers(device: Any) -> dict[str, str]:
+    """Passport/AccountSDK headers observed on genuine iOS 48.x (W62-C/W69).
+
+    ``passport-sdk-settings`` / ``passport-sdk-sign`` are also sent by genuine
+    Android 48.2.4 passport calls (r33/r37/r38). ``passport-sdk-serializer: 1``
+    is iOS-only (W62-C). The remaining headers are the lower TTNet wire layer
+    observed on iOS 48.3.0 HTTP/2 writes (W69/W72/W74): ``x-ss-dp``,
+    ``x-bd-kmsv``, ``x-tt-store-region(-src)``, ``x-tt-trace-id`` and
+    ``accept-encoding``.
+    """
+    if getattr(device, "uses_live_483_wire", False) is not True:
+        return {}
+    hdrs: dict[str, str] = {
+        "passport-sdk-settings": "x-tt-token",
+        "passport-sdk-sign": "x-tt-token",
+        "passport-sdk-serializer": "1",
+        "x-ss-dp": "1233",
+        "x-bd-kmsv": "0",
+        "accept-encoding": "gzip, deflate, br",
+    }
+    tok = str(getattr(device, "passport_csrf_token", "") or "")
+    if tok:
+        hdrs["x-tt-passport-csrf-token"] = tok
+    store_region = str(
+        getattr(device, "store_country_code", "")
+        or getattr(device, "region", "")
+        or ""
+    ).lower()
+    if store_region:
+        hdrs["x-tt-store-region"] = store_region
+        hdrs["x-tt-store-region-src"] = "uid" if getattr(device, "is_authenticated", False) else "did"
+    trace_hex = os.urandom(16).hex()
+    hdrs["x-tt-trace-id"] = f"00-{trace_hex}-{trace_hex[:16]}-01"
+    return hdrs
+
+
+def _merge_ios_passport_params(device: Any, params: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Prepend iOS 48.3 passport query params; explicit ``params`` win."""
+    ios_params = _ios_483_passport_params(device)
+    if not ios_params:
+        return params
+    merged: dict[str, Any] = dict(ios_params)
+    if params:
+        merged.update(params)
+    return merged
+
+
+def _merge_ios_passport_headers(device: Any, headers: dict[str, str] | None) -> dict[str, str] | None:
+    """Prepend iOS 48.3 passport headers; explicit ``headers`` win."""
+    ios_headers = _ios_483_passport_headers(device)
+    if not ios_headers:
+        return headers
+    merged: dict[str, str] = dict(ios_headers)
+    if headers:
+        merged.update(headers)
+    return merged
+
+
 def _passport_base_for(device: Any) -> str:
     """Regional passport host: EU/EEA devices use the no1a EU host.
 
@@ -903,6 +990,8 @@ class PassportAPI:
         for existing accounts with valid credentials.
         """
         is_ios_483 = getattr(self._t.device, "uses_live_483_wire", False) is True
+        headers = _merge_ios_passport_headers(self._t.device, headers)
+        params = _merge_ios_passport_params(self._t.device, params)
         kw: dict[str, Any] = {
             "data": data,
             "raw": True,
@@ -1226,10 +1315,13 @@ class PassportAPI:
         # Genuine 48.2.4 register requests carry the signup region in the
         # query string (``reg_store_region=pl&user_selected_region=0``).
         extra_params: dict[str, Any] = {}
+        if is_ios_483:
+            extra_params.update(_ios_483_passport_params(self._t.device))
         if reg_store_region:
             extra_params["reg_store_region"] = str(reg_store_region).lower()
         if user_selected_region is not None:
             extra_params["user_selected_region"] = str(user_selected_region)
+        extra_headers = _ios_483_passport_headers(self._t.device) or None
 
         def _call(cap: str | None) -> dict[str, Any]:
             data: dict[str, Any] = _email_send_code_data(email, scene)
@@ -1243,6 +1335,8 @@ class PassportAPI:
             }
             if extra_params:
                 kw["params"] = extra_params
+            if extra_headers:
+                kw["headers"] = extra_headers
             return self._t.post(self._p("/passport/email/send_code/"), **kw)
 
         if auto_captcha and scene == "register":
@@ -1642,20 +1736,43 @@ class PassportAPI:
         *,
         update_birthdate_type: Any = 1,
         session_registered: Any = 1,
+        is_guest: Any = "false",
+        birthday_confidence: Any = 0,
+        reg_store_region: str | None = None,
+        user_selected_region: Any = None,
         **params: Any,
     ) -> dict[str, Any]:
         """/aweme/v3/verification/age/ — submit the birthdate collected on
         the signup birthday screen. Returns is_eligible + the resulting
         age bucket. Used by the 48.2.4 email signup flow between
-        email_code_login and register_verify_login."""
+        email_code_login and register_verify_login.
+
+        Genuine 48.2.4 capture (r33/r37): POST with an empty body, query
+        ``birthday, update_birthdate_type=1, session_registered=1,
+        is_guest=false, birthday_confidence=0`` plus signup-region params.
+        The old GET shape answered ``status_msg="url doesn't match"``.
+        """
         q: dict[str, Any] = {
             "birthday": birthday,
             "update_birthdate_type": str(update_birthdate_type),
             "session_registered": str(session_registered),
+            "is_guest": str(is_guest).lower() if isinstance(is_guest, bool) else str(is_guest),
+            "birthday_confidence": str(birthday_confidence),
         }
+        if reg_store_region:
+            q["reg_store_region"] = str(reg_store_region).lower()
+        if user_selected_region is not None:
+            q["user_selected_region"] = str(user_selected_region)
         for k, v in params.items():
             q[k] = v if isinstance(v, str) else str(v)
-        return self._t.get("/aweme/v3/verification/age/", params=q, full_sign=True)
+        headers = None
+        if getattr(self._t.device, "uses_live_483_wire", False) is True:
+            q = _merge_ios_passport_params(self._t.device, q) or q
+            headers = _ios_483_passport_headers(self._t.device)
+        kw: dict[str, Any] = {"params": q, "full_sign": True, "content": b""}
+        if headers:
+            kw["headers"] = headers
+        return self._t.post("/aweme/v3/verification/age/", **kw)
 
     def record_consent(
         self,

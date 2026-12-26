@@ -430,8 +430,12 @@ def register_email_account_48(
         return _record_failure(result, classified)
 
     result.step = "verify_age"
+    age_kw: dict[str, Any] = {}
+    for key, val in reg_params.items():
+        if _accepts_kwarg(client.passport.verify_age, key):
+            age_kw[key] = val
     try:
-        resp = client.passport.verify_age(birthday)
+        resp = client.passport.verify_age(birthday, **age_kw)
     except Exception as exc:
         result.error = f"verify_age:{type(exc).__name__}"
         result.error_class = "exception"
