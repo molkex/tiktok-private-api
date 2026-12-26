@@ -1293,6 +1293,54 @@ class PassportAPI:
             return _captcha_retry(self._t, _call, label="send_sms_code(register)", initial_captcha=captcha)
         return _call(captcha)
 
+    def send_phone_bind_code(
+        self,
+        mobile: str,
+        *,
+        type_: int = 42,
+        captcha: str | None = None,
+        reg_store_region: str | None = None,
+        user_selected_region: Any = None,
+    ) -> dict[str, Any]:
+        """``/passport/mobile/send_code/v1/`` for the conditional phone-bind gate.
+
+        Genuine 48.x capture (r37/r38 ``/passport/mobile/send_code/v1/`` after
+        ``register_verify_login`` answered 2100 ``is_register_for_verify=true``):
+        ``auto_read=0&account_sdk_source=app&unbind_exist=<mix 0>&mix_mode=1&
+        mobile=<mix>&is6Digits=1&multi_login=1&type=<mix 42>`` — i.e. type 42
+        (``ACTIVATION_BIND_V2``) so the mixed value is ``3137``. The legacy
+        :meth:`send_sms_code` body (type 24, ``check_register=1``, plain
+        ``account_sdk_source`` absent) does not match this flow.
+
+        ``mobile`` is the formatted number as typed by the user (e.g.
+        ``"+48 123456789"``); it is XOR-mixed like the genuine client.
+        """
+        data: dict[str, Any] = {
+            "auto_read": "0",
+            "account_sdk_source": "app",
+            "unbind_exist": _mix("0"),
+            "mix_mode": "1",
+            "mobile": _mix(mobile),
+            "is6Digits": "1",
+            "multi_login": "1",
+            "type": _mix(str(type_)),
+        }
+        if captcha:
+            data["captcha"] = captcha
+        params: dict[str, Any] = {}
+        if reg_store_region:
+            params["reg_store_region"] = str(reg_store_region).lower()
+        if user_selected_region is not None:
+            params["user_selected_region"] = str(user_selected_region)
+        kw: dict[str, Any] = {
+            "data": data,
+            "full_sign": True,
+            "sign_mode": "register",
+        }
+        if params:
+            kw["params"] = params
+        return self._t.post(self._p("/passport/mobile/send_code/v1/"), **kw)
+
     def send_email_code(
         self,
         email: str,
@@ -1864,6 +1912,64 @@ class PassportAPI:
             params=params or None,
         )
 
+    def conditional_bind_login(
+        self,
+        email: str,
+        email_code_key: str,
+        mobile: str,
+        sms_code: str,
+        *,
+        birthday: str | None = None,
+        verify_logic_type: Any = 1,
+        phone_number_source: Any = 15,
+        type_: int = 42,
+        mix_mode: str = "1",
+        fixed_mix_mode: str = "1",
+        account_sdk_source: str = "app",
+        multi_login: Any = 1,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """``/passport/mobile/conditional_bind_login/`` — complete the phone gate.
+
+        Genuine 48.x flow (decompiled ``X.14GR`` / ``ForceVerifyPhoneInputCodeFragment``):
+        ``register_verify_login`` answers 2100 with ``is_register_for_verify=true``
+        and a fresh ``email_code_key``; the app asks for an SMS code
+        (:meth:`send_phone_bind_code`, type 42), then replays the original
+        register request params plus the mixed mobile/SMS code:
+
+        - ``originParam`` from ``register_verify_login`` (email, birthday,
+          ``fixed_mix_mode=1``, ``account_sdk_source=app``, ``mix_mode=1``,
+          ``multi_login=1``);
+        - ``email_code_key`` replaced by the fresh key from the 2100 answer;
+        - ``mobile`` / ``sms_code`` XOR-mixed, ``type=mix("42")`` (``3137``);
+        - ``verify_logic_type`` = 1 when ``profile_key`` is absent
+          (``isRegister ? 1 : 3``, bumped by +1 when ``profile_key`` is set);
+        - ``phone_number_source`` = 15 (``DYA_BIND_PHONE_CONDITIONAL_BIND_PHONE``).
+
+        Captures the resulting session cookies/token.
+        """
+        data: dict[str, Any] = {
+            "email_code_key": email_code_key,
+            "fixed_mix_mode": fixed_mix_mode,
+            "account_sdk_source": account_sdk_source,
+            "mix_mode": mix_mode,
+            "multi_login": str(multi_login),
+            "type": _mix(str(type_)),
+            "email": _mix(email),
+        }
+        if birthday is not None:
+            data["birthday"] = birthday
+        data.update({
+            "mobile": _mix(mobile),
+            "sms_code": _mix(sms_code),
+            "verify_logic_type": str(verify_logic_type),
+            "phone_number_source": str(phone_number_source),
+        })
+        data.update({k: v for k, v in extra.items() if v is not None})
+        return self._login_request(
+            "/passport/mobile/conditional_bind_login/", data, sign_mode="register",
+        )
+
     # Backward/alias names for the 48.2.4 steps above.
     age_verify = verify_age
     verification_age = verify_age
@@ -1876,6 +1982,36 @@ class PassportAPI:
     email_register_verify_login = register_verify_login
     email_verify_register_login = register_verify_login
     register_verify = register_verify_login
+
+    def bind_mobile(
+        self,
+        mobile: str,
+        code: str,
+        *,
+        phone_number_source: Any = 15,
+        unbind_exist: Any = "0",
+        mix_mode: str = "1",
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """``/passport/mobile/bind/v1/`` — bind a phone to the logged-in account.
+
+        Decompiled 48.2.4 builder (``X.C298114Al``): ``mobile``, ``code`` and
+        ``unbind_exist`` XOR-mixed with ``mix_mode=1``, plus
+        ``phone_number_source`` (``C14JM.LIZIZ``; 6 = signup, 15 = conditional
+        bind). Fallback when the account was already created directly (iOS
+        48.3.0 ``new_user=1``) and ``conditional_bind_login`` does not apply.
+        """
+        data: dict[str, Any] = {
+            "mobile": _mix(mobile),
+            "code": _mix(code),
+            "unbind_exist": _mix(str(unbind_exist)),
+            "phone_number_source": str(phone_number_source),
+            "mix_mode": mix_mode,
+        }
+        data.update({k: v for k, v in extra.items() if v is not None})
+        return self._login_request(
+            "/passport/mobile/bind/v1/", data, sign_mode="register",
+        )
 
     # ------------------------------------------------------------------
     # ACCOUNT / PASSWORD — code verification tickets, reset, change, set

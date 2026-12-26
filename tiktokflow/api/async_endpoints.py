@@ -2377,6 +2377,35 @@ class AsyncPassportAPI:
             sign_mode="sms" if scene == "login" else "register",
         )
 
+    async def send_phone_bind_code(
+        self,
+        mobile: str,
+        *,
+        type_: int = 42,
+        captcha: str | None = None,
+    ) -> dict[str, Any]:
+        """Async counterpart of ``PassportAPI.send_phone_bind_code`` (type 42 bind gate)."""
+        from .passport import _mix
+
+        data: dict[str, Any] = {
+            "auto_read": "0",
+            "account_sdk_source": "app",
+            "unbind_exist": _mix("0"),
+            "mix_mode": "1",
+            "mobile": _mix(mobile),
+            "is6Digits": "1",
+            "multi_login": "1",
+            "type": _mix(str(type_)),
+        }
+        if captcha:
+            data["captcha"] = captcha
+        return await self._t.post(
+            self._p("/passport/mobile/send_code/v1/"),
+            data=data,
+            full_sign=True,
+            sign_mode="register",
+        )
+
     async def send_email_code(
         self,
         email: str,
@@ -2815,6 +2844,71 @@ class AsyncPassportAPI:
             data["captcha"] = captcha
         data.update({k: v for k, v in extra.items() if v is not None})
         return await self._login_request("/passport/email/register_verify_login/", data, sign_mode="register")
+
+    async def conditional_bind_login(
+        self,
+        email: str,
+        email_code_key: str,
+        mobile: str,
+        sms_code: str,
+        *,
+        birthday: str | None = None,
+        verify_logic_type: Any = 1,
+        phone_number_source: Any = 15,
+        type_: int = 42,
+        mix_mode: str = "1",
+        fixed_mix_mode: str = "1",
+        account_sdk_source: str = "app",
+        multi_login: Any = 1,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        from .passport import _mix
+
+        data: dict[str, Any] = {
+            "email_code_key": email_code_key,
+            "fixed_mix_mode": fixed_mix_mode,
+            "account_sdk_source": account_sdk_source,
+            "mix_mode": mix_mode,
+            "multi_login": str(multi_login),
+            "type": _mix(str(type_)),
+            "email": _mix(email),
+        }
+        if birthday is not None:
+            data["birthday"] = birthday
+        data.update({
+            "mobile": _mix(mobile),
+            "sms_code": _mix(sms_code),
+            "verify_logic_type": str(verify_logic_type),
+            "phone_number_source": str(phone_number_source),
+        })
+        data.update({k: v for k, v in extra.items() if v is not None})
+        return await self._login_request(
+            "/passport/mobile/conditional_bind_login/", data, sign_mode="register",
+        )
+
+    async def bind_mobile(
+        self,
+        mobile: str,
+        code: str,
+        *,
+        phone_number_source: Any = 15,
+        unbind_exist: Any = "0",
+        mix_mode: str = "1",
+        **extra: Any,
+    ) -> dict[str, Any]:
+        from .passport import _mix
+
+        data: dict[str, Any] = {
+            "mobile": _mix(mobile),
+            "code": _mix(code),
+            "unbind_exist": _mix(str(unbind_exist)),
+            "phone_number_source": str(phone_number_source),
+            "mix_mode": mix_mode,
+        }
+        data.update({k: v for k, v in extra.items() if v is not None})
+        return await self._login_request(
+            "/passport/mobile/bind/v1/", data, sign_mode="register",
+        )
 
     # aliases
     age_verify = verify_age

@@ -44,6 +44,10 @@ class RegistrationResult:
     # ``ok and not suspended`` before treating the account as usable.
     suspended: bool = False
     suspension: dict[str, Any] = field(default_factory=dict)
+    # Phone-verification gate: register_verify_login answered 2100
+    # is_register_for_verify=true, or the phone bind completed afterwards.
+    phone_gate: bool = False
+    phone_verified: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +63,8 @@ class RegistrationResult:
             "enrollment": self.enrollment,
             "suspended": self.suspended,
             "suspension": self.suspension,
+            "phone_gate": self.phone_gate,
+            "phone_verified": self.phone_verified,
         }
 
 
@@ -343,6 +349,147 @@ def _extract_email_code_key(resp: Any) -> str:
     return ""
 
 
+@dataclass
+class PhoneBindResult:
+    """Outcome of the conditional phone-bind step (2100 phone gate)."""
+
+    ok: bool = False
+    step: str = ""
+    error: str = ""
+    error_code: str = ""
+    error_class: str = ""
+    error_detail: str = ""
+    phone_verified: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "step": self.step,
+            "error": self.error,
+            "error_code": self.error_code,
+            "error_class": self.error_class,
+            "error_detail": self.error_detail,
+            "phone_verified": self.phone_verified,
+        }
+
+
+def _phone_number(provider: Any) -> str:
+    for name in ("number", "address", "phone"):
+        val = getattr(provider, name, None)
+        if callable(val):
+            out = val()
+            if out:
+                return str(out)
+        elif isinstance(val, str) and val:
+            return val
+    if isinstance(provider, str):
+        return provider
+    return ""
+
+
+def _phone_wait_code(provider: Any, *, timeout: float) -> str:
+    fn = getattr(provider, "wait_code", None)
+    if not callable(fn):
+        return ""
+    for kwargs in ({"timeout": timeout}, {}):
+        try:
+            return str(fn(**kwargs) or "")
+        except TypeError:
+            continue
+        except Exception:
+            return ""
+    return ""
+
+
+def bind_phone_conditional(
+    client: Any,
+    *,
+    email: str,
+    email_code_key: str,
+    mobile: str,
+    sms_code_provider: Any = None,
+    sms_code: str = "",
+    birthday: str | None = "2000-12-22",
+    reg_params: dict[str, Any] | None = None,
+    sms_wait_timeout: float = 180.0,
+    verify_logic_type: Any = 1,
+    phone_number_source: Any = 15,
+) -> PhoneBindResult:
+    """Phone-verification gate after 2100 ``is_register_for_verify=true``.
+
+    Genuine 48.x sequence: ``send_phone_bind_code(mobile)`` (type 42) ->
+    wait for the SMS code -> ``conditional_bind_login`` with the fresh
+    ``email_code_key`` from the 2100 answer. ``sms_code_provider`` is any
+    object exposing ``number()`` (optional when *mobile* is given) and
+    ``wait_code(timeout=...)``; otherwise pass *sms_code* explicitly.
+    """
+    result = PhoneBindResult()
+
+    result.step = "phone_bind_send_code"
+    send_kw: dict[str, Any] = {}
+    for key in ("reg_store_region", "user_selected_region"):
+        if reg_params and key in reg_params:
+            fn = getattr(client.passport, "send_phone_bind_code", None)
+            if _accepts_kwarg(fn, key):
+                send_kw[key] = reg_params[key]
+    try:
+        resp = client.passport.send_phone_bind_code(mobile, **send_kw)
+    except Exception as exc:
+        result.error = f"send_phone_bind_code:{type(exc).__name__}"
+        result.error_class = "exception"
+        result.error_detail = str(exc)
+        return result
+    classified = _classify(resp)
+    if not classified[0]:
+        result.step = "phone_bind_send_code"
+        _ok, why, code, klass, detail = classified
+        result.error = why
+        result.error_code = code
+        result.error_class = klass
+        result.error_detail = detail
+        return result
+
+    result.step = "phone_bind_wait_code"
+    code = str(sms_code or "")
+    if not code and sms_code_provider is not None:
+        code = _phone_wait_code(sms_code_provider, timeout=sms_wait_timeout)
+    if not code:
+        result.error = "no_sms_code"
+        result.error_class = "sms_timeout"
+        result.error_detail = "no SMS verification code arrived before timeout"
+        return result
+
+    result.step = "conditional_bind_login"
+    try:
+        resp = client.passport.conditional_bind_login(
+            email,
+            email_code_key,
+            mobile,
+            code,
+            birthday=birthday,
+            verify_logic_type=verify_logic_type,
+            phone_number_source=phone_number_source,
+        )
+    except Exception as exc:
+        result.error = f"conditional_bind_login:{type(exc).__name__}"
+        result.error_class = "exception"
+        result.error_detail = str(exc)
+        return result
+    classified = _classify(resp)
+    if not classified[0]:
+        _ok, why, cstr, klass, detail = classified
+        result.error = why
+        result.error_code = cstr
+        result.error_class = klass
+        result.error_detail = detail
+        return result
+
+    result.ok = True
+    result.phone_verified = True
+    result.step = "phone_bind_done"
+    return result
+
+
 def register_email_account_48(
     client: Any,
     *,
@@ -357,6 +504,8 @@ def register_email_account_48(
     pre_enroll_wait: float = 15.0,
     consent_fields: dict[str, Any] | None = None,
     check_suspension: bool = True,
+    phone: Any = None,
+    sms_wait_timeout: float = 180.0,
 ) -> RegistrationResult:
     """Register a TikTok account following the real Android 48.2.4 flow:
 
@@ -472,8 +621,40 @@ def register_email_account_48(
         **rvl_kw,
     )
     classified = _classify(resp)
-    if not classified[0]:
+    phone_gate = classified[1] == "phone_gate"
+    result.phone_gate = phone_gate
+    if not classified[0] and not (phone_gate and phone is not None):
         return _record_failure(result, classified)
+
+    # 2100 answers carry a fresh email_code_key for conditional_bind_login.
+    bind_key = _extract_email_code_key(resp) or email_code_key or ""
+
+    if phone is not None:
+        mobile = _phone_number(phone)
+        if not mobile:
+            result.step = "phone_bind_send_code"
+            result.error = "no_phone_number"
+            result.error_class = "phone_provider"
+            result.error_detail = "phone provider returned no mobile number"
+            return result
+        bind = bind_phone_conditional(
+            client,
+            email=email,
+            email_code_key=bind_key,
+            mobile=mobile,
+            sms_code_provider=phone,
+            birthday=birthday,
+            reg_params=reg_params,
+            sms_wait_timeout=sms_wait_timeout,
+        )
+        result.phone_verified = bind.phone_verified
+        if not bind.ok:
+            result.step = bind.step
+            result.error = bind.error
+            result.error_code = bind.error_code
+            result.error_class = bind.error_class
+            result.error_detail = bind.error_detail
+            return result
 
     device = getattr(client, "device", None)
     result.session_id = str(getattr(device, "session_id", "") or "")

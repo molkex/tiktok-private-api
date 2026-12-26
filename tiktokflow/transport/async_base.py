@@ -343,9 +343,6 @@ class AsyncMobileTransport:
                     use_full_sign=use_full_sign,
                     skip_app_id=skip_app_id,
                 )
-                if getattr(self.device, "uses_live_483_wire", False) is True:
-                    sign_headers = _strip_ios_483_sign_headers(sign_headers)
-
                 base_hdrs = dict(self.device.headers(method=method))
                 if skip_app_id:
                     base_hdrs.pop("x-ss-dp", None)

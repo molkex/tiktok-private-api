@@ -212,11 +212,13 @@ class IosTransportDeviceGuardTests(unittest.TestCase):
         )
         return {k.lower(): v for k, v in seen["headers"].items()}
 
-    def test_ios_483_generic_path_strips_device_guard_headers(self):
+    def test_ios_483_generic_path_keeps_device_guard_headers(self):
+        # W99-D live finding: stripping device-guard on passport calls makes
+        # send_email_code answer error_code=31 with tt-device-guard-result=1101.
         dev = IOSDevice(app_version="48.3.0", region="PL", language="pl")
         hdrs = self._run(dev)
-        self.assertNotIn("tt-device-guard-client-data", hdrs)
-        self.assertNotIn("tt-device-guard-iteration-version", hdrs)
+        self.assertEqual(hdrs["tt-device-guard-client-data"], "guard")
+        self.assertEqual(hdrs["tt-device-guard-iteration-version"], "1")
         self.assertEqual(hdrs["x-argus"], "A" * 10)
         self.assertEqual(hdrs["tt-ticket-guard-version"], "3")
 
