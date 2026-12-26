@@ -420,14 +420,17 @@ class PassportAPI:
     ) -> dict[str, Any]:
         """Send a login request, capture session cookies, update device.
 
-        Uses skip_app_id to bypass the Janus gateway on login endpoints and
-        signs with the ``login`` Argus proto set by default (register flows
-        override it).
+        Signs with the ``login`` Argus proto set by default (register flows
+        override it). On the live iOS 48.3.0 wire the request must keep
+        aid/app_name (and the aid inside X-Argus): stripping them via
+        skip_app_id makes Passport answer 1011 "Account doesn't exist" even
+        for existing accounts with valid credentials.
         """
+        is_ios_483 = getattr(self._t.device, "uses_live_483_wire", False) is True
         kw: dict[str, Any] = {
             "data": data,
             "raw": True,
-            "skip_app_id": True,
+            "skip_app_id": not is_ios_483,
             "sign_mode": sign_mode,
         }
         if headers:

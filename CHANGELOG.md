@@ -4,6 +4,11 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-26
+
+### Fixed
+- **iOS `48.3.0` Passport login `1011 Account doesn't exist` (`api/passport.py`, `api/async_endpoints.py`):** keep `aid`/`app_name` in the query and `aid` in X-Argus on live 48.3.0 login requests instead of setting `skip_app_id=True`. Existing Android, iOS 48.0/48.2, and mock paths are unchanged.
+
 ## [0.9.6] - 2026-12-26
 
 ### Added

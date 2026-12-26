@@ -147,6 +147,23 @@ class TestPassportAPIFixes(unittest.TestCase):
         client_cls.assert_called_once_with(timeout=30.0, proxy="http://proxy.local:8888")
         self.assertEqual(fake_client.get.call_count, 2)
 
+    def test_ios_483_login_keeps_app_id(self) -> None:
+        tr = _StrictTransport()
+        tr.device.uses_live_483_wire = True
+        api = PassportAPI(tr)
+
+        api.email_login("user@example.com", "pw123")
+        self.assertFalse(tr.calls[-1]["skip_app_id"])
+        self.assertEqual(tr.calls[-1]["sign_mode"], "login")
+
+        api.username_login("user", "pw123")
+        self.assertFalse(tr.calls[-1]["skip_app_id"])
+
+        # Legacy devices keep the historical skip_app_id=True login shape.
+        tr.device.uses_live_483_wire = False
+        api.username_login("user", "pw123")
+        self.assertTrue(tr.calls[-1]["skip_app_id"])
+
     def test_send_email_code_email_register_and_check_email(self) -> None:
         tr = _StrictTransport()
         api = PassportAPI(tr)

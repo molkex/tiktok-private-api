@@ -2093,10 +2093,14 @@ class AsyncPassportAPI:
         sign_mode: str = "login",
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        # iOS 48.3.0 must keep aid/app_name (and the aid inside X-Argus):
+        # skip_app_id=True makes Passport answer 1011 "Account doesn't exist"
+        # for existing accounts on the live iOS 48.3.0 wire.
+        is_ios_483 = getattr(self._t.device, "uses_live_483_wire", False) is True
         kw: dict[str, Any] = {
             "data": data,
             "raw": True,
-            "skip_app_id": True,
+            "skip_app_id": not is_ios_483,
             "sign_mode": sign_mode,
         }
         if headers:
