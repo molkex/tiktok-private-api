@@ -299,13 +299,23 @@ class Device:
             self.store_country_code = self.region
         else:
             self.store_country_code = self.store_country_code.upper()
-        matching_carriers = [c for c in CARRIER_PROFILES if c["region"] == self.region]
-        carrier_profile = (random.choice(matching_carriers) if matching_carriers else random.choice(CARRIER_PROFILES)) if not self.mcc_mnc else None
-        if not self.mcc_mnc and carrier_profile:
-            self.mcc_mnc = carrier_profile["mcc_mnc"]
-        if not self.carrier and carrier_profile:
-            self.carrier = carrier_profile["carrier"]
         reg_prof = resolve_region(self.region)
+        matching_carriers = [c for c in CARRIER_PROFILES if c["region"] == self.region]
+        if not self.mcc_mnc:
+            if matching_carriers:
+                carrier_profile = random.choice(matching_carriers)
+                self.mcc_mnc = carrier_profile["mcc_mnc"]
+                if not self.carrier:
+                    self.carrier = carrier_profile["carrier"]
+            else:
+                # Regions without a CARRIER_PROFILES entry (e.g. PL/UA/RO) must
+                # not fall back to a random foreign carrier/MCC — use the region
+                # profile so carrier/carrier_region/MCC stay geo-consistent.
+                self.mcc_mnc = reg_prof.mcc_mnc
+                if not self.carrier:
+                    self.carrier = reg_prof.carrier
+        elif not self.carrier:
+            self.carrier = reg_prof.carrier
         if not self.language or (self.language == "en" and reg_prof.language != "en" and self.region != "US"):
             self.language = reg_prof.language
         # Geo-consistent timezone (was hardcoded America/New_York in register.py —
