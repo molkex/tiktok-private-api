@@ -2141,11 +2141,16 @@ class AsyncPassportAPI:
         # iOS 48.3.0 must keep aid/app_name (and the aid inside X-Argus):
         # skip_app_id=True makes Passport answer 1011 "Account doesn't exist"
         # for existing accounts on the live iOS 48.3.0 wire.
+        from .passport import _android_482_passport_headers, _is_android_482_wire
+
         is_ios_483 = getattr(self._t.device, "uses_live_483_wire", False) is True
+        is_android_482 = _is_android_482_wire(self._t.device)
+        if is_android_482:
+            headers = {**(headers or {}), **_android_482_passport_headers(self._t.device)}
         kw: dict[str, Any] = {
             "data": data,
             "raw": True,
-            "skip_app_id": not is_ios_483,
+            "skip_app_id": not (is_ios_483 or is_android_482),
             "sign_mode": sign_mode,
         }
         if headers:
@@ -2370,12 +2375,19 @@ class AsyncPassportAPI:
             data["check_register"] = "0"
         if captcha:
             data["captcha"] = captcha
-        return await self._t.post(
-            self._p("/passport/mobile/send_code/v1/"),
-            data=data,
-            full_sign=True,
-            sign_mode="sms" if scene == "login" else "register",
-        )
+        from .passport import _android_482_passport_headers, _is_android_482_wire
+
+        kw: dict[str, Any] = {
+            "data": data,
+            "full_sign": True,
+            "sign_mode": "sms" if scene == "login" else "register",
+        }
+        if _is_android_482_wire(self._t.device):
+            kw["skip_app_id"] = False
+            hdrs = _android_482_passport_headers(self._t.device)
+            if hdrs:
+                kw["headers"] = hdrs
+        return await self._t.post(self._p("/passport/mobile/send_code/v1/"), **kw)
 
     async def send_phone_bind_code(
         self,
@@ -2399,12 +2411,19 @@ class AsyncPassportAPI:
         }
         if captcha:
             data["captcha"] = captcha
-        return await self._t.post(
-            self._p("/passport/mobile/send_code/v1/"),
-            data=data,
-            full_sign=True,
-            sign_mode="register",
-        )
+        from .passport import _android_482_passport_headers, _is_android_482_wire
+
+        kw: dict[str, Any] = {
+            "data": data,
+            "full_sign": True,
+            "sign_mode": "register",
+        }
+        if _is_android_482_wire(self._t.device):
+            kw["skip_app_id"] = False
+            hdrs = _android_482_passport_headers(self._t.device)
+            if hdrs:
+                kw["headers"] = hdrs
+        return await self._t.post(self._p("/passport/mobile/send_code/v1/"), **kw)
 
     async def send_email_code(
         self,

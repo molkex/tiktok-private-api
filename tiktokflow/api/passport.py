@@ -1320,12 +1320,17 @@ class PassportAPI:
                 data["check_register"] = "0"
             if cap:
                 data["captcha"] = cap
-            return self._t.post(
-                self._p("/passport/mobile/send_code/v1/"),
-                data=data,
-                full_sign=True,
-                sign_mode="sms" if scene == "login" else "register",
-            )
+            kw: dict[str, Any] = {
+                "data": data,
+                "full_sign": True,
+                "sign_mode": "sms" if scene == "login" else "register",
+            }
+            if _is_android_482_wire(self._t.device):
+                kw["skip_app_id"] = False
+                android_hdrs = _android_482_passport_headers(self._t.device)
+                if android_hdrs:
+                    kw["headers"] = android_hdrs
+            return self._t.post(self._p("/passport/mobile/send_code/v1/"), **kw)
 
         if auto_captcha and scene == "register":
             return _captcha_retry(self._t, _call, label="send_sms_code(register)", initial_captcha=captcha)
@@ -1377,6 +1382,11 @@ class PassportAPI:
         }
         if params:
             kw["params"] = params
+        if _is_android_482_wire(self._t.device):
+            kw["skip_app_id"] = False
+            android_hdrs = _android_482_passport_headers(self._t.device)
+            if android_hdrs:
+                kw["headers"] = android_hdrs
         return self._t.post(self._p("/passport/mobile/send_code/v1/"), **kw)
 
     def send_email_code(

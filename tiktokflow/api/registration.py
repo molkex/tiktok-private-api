@@ -684,6 +684,95 @@ def register_email_account_48(
     return result
 
 
+def register_phone_account_48(
+    client: Any,
+    *,
+    sms_provider: Any,
+    password: str = "",
+    captcha: str | None = None,
+    type_: int = 24,
+    wait_code_timeout: float = 180.0,
+    check_suspension: bool = True,
+) -> RegistrationResult:
+    """Register a TikTok account by phone (SMS) following the Android 48.x flow.
+
+    ``send_sms_code(scene="register")`` (type 24, mixed ``mobile``/``type``/
+    ``unbind_exist`` + ``check_register=1``; genuine APK builder ``X.148u``)
+    -> wait for the 6-digit SMS code -> ``mobile_register()``
+    (``/passport/mobile/register/``) -> optional read-only standing probe.
+    ``sms_provider`` exposes ``number()`` and ``wait_code(timeout=...)``
+    (e.g. a HeroSMS activation wrapper). Failures are reported in ``step`` /
+    ``error`` instead of raising.
+    """
+    result = RegistrationResult(password=password)
+
+    mobile = ""
+    for attr in ("number", "mobile", "address"):
+        fn = getattr(sms_provider, attr, None)
+        if callable(fn):
+            mobile = str(fn() or "")
+            if mobile:
+                break
+    if not mobile:
+        result.step = "send_sms_code"
+        result.error = "no_phone_number"
+        result.error_class = "phone_provider"
+        result.error_detail = "sms provider returned no mobile number"
+        return result
+
+    result.step = "send_sms_code"
+    try:
+        resp = client.passport.send_sms_code(
+            mobile, scene="register", type_=type_, captcha=captcha,
+        )
+    except Exception as exc:
+        result.error = f"send_sms_code:{type(exc).__name__}"
+        result.error_class = "exception"
+        result.error_detail = str(exc)
+        return result
+    classified = _classify(resp)
+    if not classified[0]:
+        return _record_failure(result, classified)
+
+    result.step = "wait_sms_code"
+    code = ""
+    wait = getattr(sms_provider, "wait_code", None)
+    if callable(wait):
+        code = str(wait(timeout=wait_code_timeout) or "")
+    if not code:
+        result.error = "no_sms_code"
+        result.error_class = "sms_timeout"
+        result.error_detail = "no SMS verification code arrived before timeout"
+        return result
+
+    result.step = "mobile_register"
+    try:
+        resp = client.passport.mobile_register(
+            mobile, code, password=password or None, captcha=captcha,
+            auto_captcha=False,
+        )
+    except Exception as exc:
+        result.error = f"mobile_register:{type(exc).__name__}"
+        result.error_class = "exception"
+        result.error_detail = str(exc)
+        return result
+    classified = _classify(resp)
+    if not classified[0]:
+        return _record_failure(result, classified)
+
+    device = getattr(client, "device", None)
+    result.session_id = str(getattr(device, "session_id", "") or "")
+    result.user_id = str(getattr(device, "user_id", "") or "")
+
+    if check_suspension:
+        result.step = "check_suspension"
+        _apply_suspension_probe(result, client)
+
+    result.ok = True
+    result.step = "done"
+    return result
+
+
 def _call_enroll(client: Any, *, include_dc: bool = True) -> Any:
     """Run client.enroll(), enabling iOS 48.3 dsign (device guard) when present.
 

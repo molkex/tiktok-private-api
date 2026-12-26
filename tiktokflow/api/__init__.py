@@ -55,6 +55,7 @@ from .registration import (
     probe_account_suspension,
     register_email_account,
     register_email_account_48,
+    register_phone_account_48,
 )
 from .search import SearchAPI
 from .shop import AsyncShopAPI, ShopAPI
