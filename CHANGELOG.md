@@ -4,6 +4,14 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-26
+
+### Added
+- **iOS `upload_photo(..., gzip_body=True)` (sync + async):** opt-in gzip body for 48.3.0 photo create with `x-bd-content-encoding: gzip` only, plain-body signing and `X-SS-STUB=MD5(plain)`; default remains plain. Live-verified against prod (`status_code=0`, `bd-tt-error-code=0`).
+
+### Fixed
+- **iOS session/region consistency (`ios/device.py`, `core/session.py`):** `IOSDevice.from_dict` now hydrates store (`store-country-code` / `extra_info.account_region`), timezone, language/content, split geo fields (`sys/op/residence/current`), cookie session (`x-tt-store-region-src=uid`), `store_country_sign`, and UA; `SessionBundle` preserves/applies split geo/content/PNS/sign; `common_params_v2` keeps `/` literal (469 B matching live 48.3.0).
+
 ## [0.9.8] - 2026-12-26
 
 ### Added

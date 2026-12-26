@@ -174,6 +174,13 @@ class SessionBundle:
     app_version: str = ""
     build_number: str = ""
     user_agent: str = ""
+    sys_region: str = ""
+    op_region: str = ""
+    residence: str = ""
+    current_region: str = ""
+    content_language: str = ""
+    pns_region: str = ""
+    store_country_sign: str = ""
 
     def __post_init__(self) -> None:
         if not self.cookies and self.raw_cookie_header:
@@ -250,9 +257,20 @@ class SessionBundle:
             if ck_name not in cookies and data.get(src_key):
                 cookies[ck_name] = str(data[src_key])
 
+        extra = data.get("extra_info")
+        extra_info = extra if isinstance(extra, dict) else {}
+
+        def _extra(*names: str) -> str:
+            for name in names:
+                val = extra_info.get(name)
+                if val not in (None, ""):
+                    return str(val).strip()
+            return ""
+
         store_cc = str(
             cookies.get("store-country-code")
             or data.get("store_country_code")
+            or _extra("account_region", "store_country_code")
             or data.get("region")
             or ""
         ).upper()
@@ -263,6 +281,7 @@ class SessionBundle:
             cookies.get("store-idc")
             or cookies.get("tt-target-idc")
             or data.get("store_idc")
+            or _extra("store_idc")
             or ""
         ).lower()
         install_id = str(
@@ -276,6 +295,32 @@ class SessionBundle:
         if platform == "iphone":
             platform = "ios"
         guard_fields = extract_guard_fields(data)
+        tz_name = str(
+            data.get("tz_name")
+            or data.get("timezone_name")
+            or _extra("tz_name", "timezone_name")
+            or ""
+        )
+        locale = str(data.get("locale") or _extra("locale") or "")
+        language = str(
+            data.get("language") or _extra("language", "app_language") or ""
+        )
+        sys_region = str(data.get("sys_region") or _extra("sys_region") or "").upper()
+        op_region = str(data.get("op_region") or _extra("op_region") or "").upper()
+        residence = str(data.get("residence") or _extra("residence") or "").upper()
+        current_region = str(
+            data.get("current_region") or _extra("current_region") or ""
+        ).upper()
+        content_language = str(
+            data.get("content_language") or _extra("content_language") or ""
+        )
+        pns_region = str(data.get("pns_region") or _extra("pns_region") or "")
+        store_country_sign = str(
+            data.get("store_country_sign")
+            or _extra("store_country_sign")
+            or cookies.get("store-country-sign")
+            or ""
+        )
 
         return cls(
             device_id=device_id,
@@ -290,9 +335,9 @@ class SessionBundle:
             dtoken_sign=guard_fields["dtoken_sign"],
             guard_priv_d=guard_fields["guard_priv_d"],
             platform=platform,
-            tz_name=str(data.get("tz_name") or data.get("timezone_name") or ""),
-            locale=str(data.get("locale") or ""),
-            language=str(data.get("language") or ""),
+            tz_name=tz_name,
+            locale=locale,
+            language=language,
             device_type=str(data.get("device_type") or ""),
             os_version=str(data.get("os_version") or ""),
             resolution=str(data.get("resolution") or ""),
@@ -305,6 +350,13 @@ class SessionBundle:
             app_version=str(data.get("app_version") or ""),
             build_number=str(data.get("build_number") or ""),
             user_agent=str(data.get("user_agent") or data.get("custom_user_agent") or ""),
+            sys_region=sys_region,
+            op_region=op_region,
+            residence=residence,
+            current_region=current_region,
+            content_language=content_language,
+            pns_region=pns_region,
+            store_country_sign=store_country_sign,
         )
 
     @classmethod
@@ -452,6 +504,21 @@ class SessionBundle:
                 device.timezone_offset = int(off)
             else:
                 device.timezone_offset = off
+        # Preserve export-split geo fields (network vs account/store region)
+        for attr in ("sys_region", "op_region", "residence", "current_region"):
+            value = getattr(self, attr, "")
+            if value and hasattr(device, attr):
+                setattr(device, attr, value)
+        if self.content_language and hasattr(device, "content_language"):
+            device.content_language = self.content_language
+        if self.pns_region and hasattr(device, "pns_region"):
+            device.pns_region = self.pns_region
+        elif hasattr(device, "pns_region"):
+            net_region = self.sys_region or self.current_region or self.residence
+            if net_region:
+                device.pns_region = resolve_region(net_region).pns_region
+        if self.store_country_sign and hasattr(device, "store_country_sign"):
+            device.store_country_sign = self.store_country_sign
         if self.openudid:
             device.openudid = self.openudid
         if self.cdid:

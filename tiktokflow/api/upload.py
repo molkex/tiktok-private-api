@@ -799,6 +799,7 @@ class UploadAPI:
         strip_gps: bool = True,
         create_endpoint: str | None = None,
         photo_payload_mode: Literal["default", "v084"] = "default",
+        gzip_body: bool = False,
     ) -> dict[str, Any]:
         """Photo & iOS Live Photo carousel: authkey -> ImageX ApplyImageUpload ->
         POST bytes -> ImageX CommitImageUpload per still (plus VOD upload per
@@ -845,7 +846,13 @@ class UploadAPI:
         create payload shape: it omits ``image_post_info``, ``photo_mode`` and
         an empty ``music_id`` key from the create request (all other fields,
         including Live Photo metadata and carousel fields, are unchanged).
-        ``"default"`` keeps the current payload verbatim."""
+        ``"default"`` keeps the current payload verbatim.
+
+        Pass ``gzip_body=True`` to gzip-compress the create form body. On
+        iOS 48.3.0 this matches the genuine wire shape (``x-bd-content-encoding:
+        gzip``, no ``Content-Encoding`` header) while signing still uses the
+        plain form body (``X-SS-STUB = MD5(plain)``). ``False`` (default)
+        keeps the legacy plain body."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
         slides = [_normalize_photo_slide(entry) for entry in paths]
@@ -938,6 +945,10 @@ class UploadAPI:
             creation_source_overrides=creation_source_overrides,
         )
         endpoint = _photo_create_endpoint(self._t.device, create_endpoint)
+        if gzip_body:
+            return self._t.post(
+                endpoint, data=data_params, write=True, full_sign=True, gzip_body=True,
+            )
         return self._t.post(endpoint, data=data_params, write=True, full_sign=True)
 
     # ------------------------------------------------------------------

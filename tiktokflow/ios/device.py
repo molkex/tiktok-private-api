@@ -589,7 +589,8 @@ class IOSDevice:
         """Wire-order ``x-common-params-v2`` string for iOS 48.3.0 writes.
 
         Matches the captured 469-byte header: 28 keys, values URL-encoded
-        with ``%20`` for spaces and literal commas (``content_language=ru,uk``).
+        with ``%20`` for spaces, literal commas (``content_language=ru,uk``)
+        and literal slashes (``tz_name=Europe/Moscow``).
         """
         from urllib.parse import quote
 
@@ -597,7 +598,7 @@ class IOSDevice:
         parts: list[str] = []
         for key in IOS_483_COMMON_V2_ORDER:
             value = str(raw.get(key, ""))
-            encoded = quote(value, safe=",")
+            encoded = quote(value, safe=",/")
             parts.append(f"{key}={encoded}")
         return "&".join(parts)
 
@@ -688,33 +689,154 @@ class IOSDevice:
         return hdrs
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        # Preserve whether carrier_region/mcc_mnc were caller-supplied vs
+        # auto-filled by _apply_region_defaults, so a save/load round-trip
+        # keeps the iOS 48.3.0 common block byte-identical (blank by default).
+        data["_carrier_region_explicit"] = bool(
+            getattr(self, "_carrier_region_explicit", bool(self.carrier_region))
+        )
+        data["_mcc_mnc_explicit"] = bool(
+            getattr(self, "_mcc_mnc_explicit", bool(self.mcc_mnc))
+        )
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "IOSDevice":
         kwargs = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         extra = data.get("extra_info")
-        if isinstance(extra, dict):
+        extra_info = extra if isinstance(extra, dict) else {}
+        raw_cookies_field = data.get("cookies")
+        cookie_map: dict[str, str] = {}
+        if isinstance(raw_cookies_field, dict):
+            cookie_map = {
+                str(k): str(v)
+                for k, v in raw_cookies_field.items()
+                if v is not None and str(v) != ""
+            }
+        if not kwargs.get("_raw_cookies"):
+            for candidate in (
+                data.get("raw_cookie_header"),
+                data.get("cookie_string"),
+                raw_cookies_field if isinstance(raw_cookies_field, str) else "",
+            ):
+                if isinstance(candidate, str) and candidate.strip():
+                    kwargs["_raw_cookies"] = candidate.strip()
+                    break
+        raw_cookie_pairs: dict[str, str] = {}
+        if isinstance(kwargs.get("_raw_cookies"), str) and kwargs["_raw_cookies"]:
+            for _part in kwargs["_raw_cookies"].split(";"):
+                _k, _, _v = _part.strip().partition("=")
+                if _k.strip():
+                    raw_cookie_pairs[_k.strip()] = _v.strip()
+        # If only a cookie dict was supplied, preserve it as the raw header so
+        # cookie_string() does not drop fields the dataclass has no attribute
+        # for (store-country-code-src, tt_ticket_guard_has_set_public_key, …).
+        if not kwargs.get("_raw_cookies") and cookie_map:
+            kwargs["_raw_cookies"] = "; ".join(
+                f"{k}={v}" for k, v in cookie_map.items() if v
+            )
+            raw_cookie_pairs = dict(cookie_map)
+        cookie_ci = {str(k).lower(): v for k, v in cookie_map.items()}
+        raw_ci = {str(k).lower(): v for k, v in raw_cookie_pairs.items()}
+
+        def _cookie(name: str) -> str:
+            return str(cookie_ci.get(name.lower()) or raw_ci.get(name.lower()) or "").strip()
+
+        def _from_extra(*names: str) -> str:
+            for name in names:
+                val = extra_info.get(name)
+                if val not in (None, ""):
+                    return str(val).strip()
+            return ""
+
+        # Session cookies hydrate the dataclass' auth/guard fields. Without this
+        # a phone export loaded via IOSDevice.from_dict() has session_id="" so
+        # is_authenticated is False and x-tt-store-region-src falls back to
+        # "did" instead of the genuine "uid" on iOS 48.3.0 writes.
+        for cookie_name, field_name in (
+            ("sessionid", "session_id"),
+            ("sessionid_ss", "session_id"),
+            ("sid_tt", "sid_tt"),
+            ("uid_tt", "uid_tt"),
+            ("multi_sids", "multi_sids"),
+            ("ttreq", "ttreq"),
+            ("odin_tt", "odin_tt"),
+            ("msToken", "msToken"),
+            ("d_ticket", "d_ticket"),
+            ("cmpl_token", "cmpl_token"),
+            ("sid_guard", "sid_guard"),
+            ("BUYER_TOKEN", "buyer_token"),
+            ("passport_csrf_token", "passport_csrf_token"),
+            ("passport_csrf_token_default", "passport_csrf_token_default"),
+            ("tt_session_tlb_tag", "tt_session_tlb_tag"),
+            ("install_id", "install_id"),
+        ):
+            value = _cookie(cookie_name)
+            if value and not kwargs.get(field_name):
+                kwargs[field_name] = value
+
+        # Store/account region is uid-bound (cookie store-country-code, else
+        # extra_info.account_region), distinct from the network/export region.
+        store_cc = _cookie("store-country-code")
+        if not store_cc:
+            store_cc = str(
+                kwargs.get("store_country_code")
+                or _from_extra("account_region", "store_country_code")
+                or ""
+            ).strip()
+        if store_cc:
+            kwargs["store_country_code"] = store_cc.upper()
+        store_idc = _cookie("store-idc") or _cookie("tt-target-idc") or str(
+            kwargs.get("store_idc") or _from_extra("store_idc") or ""
+        ).strip()
+        if store_idc:
+            kwargs["store_idc"] = store_idc.lower()
+
+        if not kwargs.get("store_country_sign"):
+            sign = _cookie("store-country-sign") or _from_extra("store_country_sign")
+            if sign:
+                kwargs["store_country_sign"] = sign
+        if isinstance(extra_info, dict):
             for field_name in (
                 "sys_region", "op_region", "residence", "current_region",
-                "store_country_sign", "content_language", "pns_region",
+                "content_language", "pns_region",
             ):
-                if not kwargs.get(field_name) and extra.get(field_name):
-                    kwargs[field_name] = str(extra[field_name]).strip()
-        if not kwargs.get("_raw_cookies"):
-            raw_hdr = data.get("raw_cookie_header") or data.get("cookie_string")
-            if isinstance(raw_hdr, str) and raw_hdr.strip():
-                kwargs["_raw_cookies"] = raw_hdr.strip()
-        if not kwargs.get("store_country_sign"):
-            raw_ck = data.get("cookies")
-            if isinstance(raw_ck, dict) and raw_ck.get("store-country-sign"):
-                kwargs["store_country_sign"] = str(raw_ck["store-country-sign"]).strip()
-            elif kwargs.get("_raw_cookies"):
-                for _part in str(kwargs["_raw_cookies"]).split(";"):
-                    _k, _, _v = _part.strip().partition("=")
-                    if _k.strip() == "store-country-sign" and _v.strip():
-                        kwargs["store_country_sign"] = _v.strip()
-                        break
+                if not kwargs.get(field_name) and extra_info.get(field_name):
+                    kwargs[field_name] = str(extra_info[field_name]).strip()
+            if not kwargs.get("language"):
+                lang = _from_extra("language", "app_language")
+                if lang:
+                    kwargs["language"] = lang
+            if not kwargs.get("locale"):
+                loc = _from_extra("locale")
+                if loc:
+                    kwargs["locale"] = loc
+        if not kwargs.get("timezone_name"):
+            tz = str(
+                data.get("tz_name")
+                or data.get("timezone_name")
+                or _from_extra("tz_name", "timezone_name")
+                or ""
+            ).strip()
+            if tz:
+                kwargs["timezone_name"] = tz
+        if not kwargs.get("timezone_offset"):
+            off = data.get("tz_offset")
+            if off in (None, ""):
+                off = extra_info.get("tz_offset")
+            if off not in (None, ""):
+                kwargs["timezone_offset"] = str(off).strip()
+            elif kwargs.get("timezone_name"):
+                from ..core.region import live_utc_offset_seconds
+
+                kwargs["timezone_offset"] = live_utc_offset_seconds(
+                    str(kwargs["timezone_name"]), fallback="0",
+                )
+        if not kwargs.get("custom_user_agent"):
+            ua = data.get("custom_user_agent") or data.get("user_agent")
+            if isinstance(ua, str) and ua.strip():
+                kwargs["custom_user_agent"] = ua.strip()
         guard_fields = extract_guard_fields(data)
         for field_name, value in guard_fields.items():
             if value and (field_name not in kwargs or not kwargs[field_name] or isinstance(kwargs[field_name], (bytes, bytearray))):
@@ -731,7 +853,12 @@ class IOSDevice:
             kwargs["record"] = SessionRecord.from_dict(kwargs["record"])
         if isinstance(kwargs.get("domain_selection"), dict):
             kwargs["domain_selection"] = DomainSelection.from_dict(kwargs["domain_selection"])
-        return cls(**kwargs)
+        dev = cls(**kwargs)
+        if "_carrier_region_explicit" in data:
+            dev._carrier_region_explicit = bool(data["_carrier_region_explicit"])
+        if "_mcc_mnc_explicit" in data:
+            dev._mcc_mnc_explicit = bool(data["_mcc_mnc_explicit"])
+        return dev
 
     def save(self, path: str) -> None:
         import os

@@ -1018,6 +1018,7 @@ class AsyncUploadAPI:
         strip_gps: bool = True,
         create_endpoint: str | None = None,
         photo_payload_mode: Literal["default", "v084"] = "default",
+        gzip_body: bool = False,
     ) -> dict[str, Any]:
         """Photo & iOS Live Photo carousel: authkey -> ImageX ApplyImageUpload ->
         POST bytes -> CommitImageUpload per still (plus VOD upload per companion
@@ -1031,7 +1032,10 @@ class AsyncUploadAPI:
 
         Pass ``photo_payload_mode="v084"`` to opt into the pre-v0.8.5 photo
         create payload shape (omit ``image_post_info``, ``photo_mode`` and an
-        empty ``music_id`` key; see :meth:`UploadAPI.upload_photo`)."""
+        empty ``music_id`` key; see :meth:`UploadAPI.upload_photo`).
+
+        Pass ``gzip_body=True`` to gzip-compress the create form body (see
+        :meth:`UploadAPI.upload_photo`); default ``False`` keeps plain body."""
         if not paths:
             raise InvalidRequest("upload_photo requires at least one path")
         slides = [await asyncio.to_thread(_normalize_photo_slide, entry) for entry in paths]
@@ -1120,6 +1124,10 @@ class AsyncUploadAPI:
             creation_source_overrides=creation_source_overrides,
         )
         endpoint = _photo_create_endpoint(self._t.device, create_endpoint)
+        if gzip_body:
+            return await self._t.post(
+                endpoint, data=data_params, write=True, full_sign=True, gzip_body=True,
+            )
         return await self._t.post(endpoint, data=data_params, write=True, full_sign=True)
 
     async def _authkey(self) -> dict[str, Any]:
