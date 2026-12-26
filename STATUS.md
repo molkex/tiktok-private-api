@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana).
 
-Last updated: 2026-12-26 (`v0.9.11`).
+Last updated: 2026-12-26 (`v0.9.12`).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -156,7 +156,11 @@ live-verified on a real Android Pixel 4 device).
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
 
-## Platform updates (`v0.9.5`–`v0.9.11`)
+## Platform updates (`v0.9.5`–`v0.9.12`)
+
+- **Full live DM inbox & pure-HTTP Live room discovery (`v0.9.12`, live-verified):**
+  - `DMAPI` / `AsyncDMAPI` `conversations()`, `unread_count()`, `stranger_conversations()`, `conversation_detail()`, and `messages()` now send `POST` ByteDance IM `Request` protobuf envelopes (`cmd=203` `/v1/message/get_by_user_init/`, `cmd=1001` `/v1/stranger/get_conversation_list/`, `cmd=608` `/v1/conversation/get_info_v2/`, `cmd=301` `/v1/message/get_by_conversation/`), fixing `200001` gateway errors and returning **`status_code=0 OK`** (**live-verified** on iOS `48.3.0` via prod signer + PL proxy, sync & async).
+  - Pure-HTTP Live room discovery (`WebLiveRoom`, `discover_web_rooms`, `async_discover_web_rooms`, `parse_web_room`, `parse_web_feed`) fetches live rooms from `https://webcast.tiktok.com/webcast/feed/` with zero browser, cookies, or signing required (**live-verified** via GB/PL proxy).
 
 - **Live WebSocket, DM protobuf & iOS session fixes (`v0.9.11`, live-verified):**
   - `AsyncLiveStreamClient` adds `proxy`, `cookies`, `headers` forwarding, `encode_enter_room_frame(...)`, and opt-in `send_enter_room=True` / `enter_room_frame=` on connect/reconnect (**live-verified** against `webcast-ws.tiktok.com` via GB proxy: 20 live `chat`/`like`/`member`/`viewer_count` events without custom wrappers).

@@ -4,6 +4,14 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.12] - 2026-12-26
+
+### Added
+- **Pure-HTTP Live room discovery (`api/live_ws.py`, re-exported in `api/live.py`):** added `WebLiveRoom`, `parse_web_room`, `parse_web_feed`, `discover_web_rooms`, and `async_discover_web_rooms` backed by `https://webcast.tiktok.com/webcast/feed/` — no browser, cookies, or signing required. **Live-verified** via GB/PL proxy (9–13 live rooms with `room_id`, `unique_id`, and FLV/RTMP pull URLs).
+
+### Fixed
+- **DMAPI / AsyncDMAPI live inbox (`api/dm.py`, `api/async_endpoints.py`):** switched `conversations()`, `unread_count()`, `stranger_conversations()`, `conversation_detail()`, and `messages()` from legacy `GET` calls (`200001`) to `POST` ByteDance IM `Request` protobuf envelopes (`cmd=203`, `cmd=1001`, `cmd=608`, `cmd=301`). All five read-only DM inbox methods are **live-verified `HTTP 200 / status_code=0 OK`** against prod + PL proxy (sync & async).
+
 ## [0.9.11] - 2026-12-26
 
 ### Added
