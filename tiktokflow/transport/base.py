@@ -76,6 +76,149 @@ GZIP_FORM_HEADERS: dict[str, str] = {
     "x-bd-content-encoding": "gzip",
 }
 
+# iOS 48.3.0 live write wire (W69/W72): TTNet moves all 28 common query
+# params into ``x-common-params-v2`` and leaves the HTTP :path query empty
+# (trailing "?"), gzip-compresses follow/comment form bodies with only
+# ``x-bd-content-encoding: gzip`` (no Content-Encoding), uses
+# ``x-tt-request-tag: n=0;s=-1``, and omits tt-device-guard / ObjC-only headers.
+IOS_483_REQUEST_TAG = "n=0;s=-1"
+IOS_483_GZIP_WRITE_PREFIXES = (
+    "/aweme/v1/commit/follow/",
+    "/aweme/v1/comment/",
+    "/tiktok/comment/",
+)
+IOS_483_OPTI_UT_PREFIXES = (
+    "/aweme/v1/commit/item/digg/",
+)
+IOS_483_GZIP_HEADERS: dict[str, str] = {
+    "x-bd-content-encoding": "gzip",
+}
+
+
+def _is_ios_483_write_device(device: Any) -> bool:
+    """True only for an explicit iOS 48.3.0 device (never a mock/other platform)."""
+    try:
+        return getattr(device, "uses_live_483_wire", False) is True
+    except Exception:
+        return False
+
+
+def _ios_483_common_v2(device: Any) -> str:
+    fn = getattr(device, "common_params_v2", None)
+    if callable(fn):
+        try:
+            return str(fn())
+        except TypeError:
+            pass
+    return ""
+
+
+def _ios_483_should_gzip(device: Any, path: str, gzip_body: bool) -> bool:
+    if not _is_ios_483_write_device(device):
+        return gzip_body
+    if gzip_body:
+        return True
+    return any(path.startswith(prefix) for prefix in IOS_483_GZIP_WRITE_PREFIXES)
+
+
+def _header_set(headers: dict[str, str], name: str, value: str) -> None:
+    for key in list(headers):
+        if key.lower() == name.lower():
+            headers.pop(key, None)
+    headers[name] = value
+
+
+def _header_pop(headers: dict[str, str], name: str) -> None:
+    for key in list(headers):
+        if key.lower() == name.lower():
+            headers.pop(key, None)
+
+
+def _ios_483_write_base_headers(device: Any, *, path: str) -> dict[str, str]:
+    """Build the wire header set observed on iOS 48.3.0 writes."""
+    hdrs = dict(device.headers(method="POST"))
+    for key in list(hdrs):
+        kl = key.lower()
+        if kl.startswith("x-metasec-") or kl in (
+            "x-ttnet-request-api-type",
+            "x-ss-cookie",
+            "tt-request-time",
+            "x-opti-ut",
+        ):
+            hdrs.pop(key, None)
+
+    _header_set(hdrs, "accept-encoding", "gzip, deflate, br")
+    _header_set(hdrs, "content-type", "application/x-www-form-urlencoded")
+    _header_set(hdrs, "x-ss-dp", TIKTOK_AID)
+    _header_set(hdrs, "x-bd-kmsv", "0")
+    _header_set(hdrs, "x-tt-request-tag", IOS_483_REQUEST_TAG)
+    _header_set(hdrs, "rpc-persist-pyxis-policy-1", "1")
+    _header_set(hdrs, "rpc-persist-pyxis-policy-v-tnc", "1")
+    store_region = str(getattr(device, "store_country_code", "") or "").lower()
+    if store_region:
+        _header_set(hdrs, "x-tt-store-region", store_region)
+        _header_set(
+            hdrs,
+            "x-tt-store-region-src",
+            "uid" if getattr(device, "is_authenticated", False) else "did",
+        )
+    trace_hex = f"{random.getrandbits(128):032x}"
+    _header_set(hdrs, "x-tt-trace-id", f"00-{trace_hex}-{trace_hex[:16]}-01")
+
+    opti_ut = str(getattr(device, "opti_ut", "") or "")
+    if opti_ut and any(path.startswith(prefix) for prefix in IOS_483_OPTI_UT_PREFIXES):
+        _header_set(hdrs, "x-opti-ut", opti_ut)
+    return hdrs
+
+
+def _strip_ios_483_sign_headers(sign_headers: Mapping[str, str] | None) -> dict[str, str]:
+    """Drop tt-device-guard-* which is absent on iOS 48.3.0 writes."""
+    out: dict[str, str] = {}
+    for key, value in (sign_headers or {}).items():
+        if key.lower().startswith("tt-device-guard"):
+            continue
+        out[key] = value
+    return out
+
+
+def _ios_483_write_plan(
+    device: Any,
+    path: str,
+    query_params: Mapping[str, Any] | None,
+    *,
+    body: bytes | None,
+    gzip_body: bool,
+    skip_app_id: bool,
+    extra_headers: Mapping[str, str] | None,
+) -> dict[str, Any] | None:
+    """Return the iOS 48.3.0 write wire plan, or None for other platforms/builds."""
+    if not _is_ios_483_write_device(device):
+        return None
+    params = {key: str(value) for key, value in (query_params or {}).items()}
+    if skip_app_id:
+        params.pop("aid", None)
+        params.pop("app_name", None)
+    wire_query = urlencode(params) if params else ""
+    common_v2 = _ios_483_common_v2(device)
+    use_gzip = _ios_483_should_gzip(device, path, gzip_body)
+    base_hdrs = _ios_483_write_base_headers(device, path=path)
+    if skip_app_id:
+        _header_pop(base_hdrs, "x-ss-dp")
+
+    extra = dict(extra_headers or {})
+    if common_v2:
+        _header_set(extra, "x-common-params-v2", common_v2)
+    if use_gzip and body:
+        extra = _merge_headers(extra, IOS_483_GZIP_HEADERS)
+
+    return {
+        "wire_query": wire_query,
+        "signer_query": wire_query + common_v2,
+        "use_gzip": use_gzip,
+        "base_headers": base_hdrs,
+        "extra_headers": extra,
+    }
+
 
 def _prepare_wire_body(body: bytes | None, gzip_body: bool) -> bytes | None:
     """Return the bytes actually sent on the wire for ``body``."""
@@ -435,31 +578,55 @@ class MobileTransport:
 
         last_resp = None
         for attempt in range(retries):
-            merged = _device_common_params(self.device, common_variant)
-            if skip_app_id:
-                merged.pop("aid", None)
-                merged.pop("app_name", None)
-            merged.update(query_params)
-            qs = urlencode(merged)
-            full_url = f"{path}?{qs}" if is_abs else f"{self.base_url}{path}?{qs}"
-
-            sign_hdrs, _ts = self._sign_and_guard(
-                query_string=qs, body=body, path=api_path,
-                method=method, use_full_sign=True, skip_app_id=skip_app_id,
-                mode=sign_mode or "default", argus_proto=argus_proto,
+            plan = _ios_483_write_plan(
+                self.device, api_path, query_params,
+                body=body, gzip_body=gzip_body,
+                skip_app_id=skip_app_id, extra_headers=extra_headers,
             )
-            base_hdrs = dict(self.device.headers(method=method))
-            if skip_app_id:
-                base_hdrs.pop("x-ss-dp", None)
-            if gzip_body and body:
-                extra_headers = _merge_headers(extra_headers, GZIP_FORM_HEADERS)
-            hdrs = _merge_headers(base_hdrs, sign_hdrs, extra_headers)
+            if plan is not None:
+                qs = plan["signer_query"]
+                full_url = (
+                    f"{path}?{plan['wire_query']}"
+                    if is_abs
+                    else f"{self.base_url}{path}?{plan['wire_query']}"
+                )
+                sign_hdrs, _ts = self._sign_and_guard(
+                    query_string=qs, body=body, path=api_path,
+                    method=method, use_full_sign=True, skip_app_id=skip_app_id,
+                    mode=sign_mode or "default", argus_proto=argus_proto,
+                )
+                sign_hdrs = _strip_ios_483_sign_headers(sign_hdrs)
+                hdrs = _merge_headers(
+                    plan["base_headers"], sign_hdrs, plan["extra_headers"],
+                )
+                use_gzip = plan["use_gzip"]
+            else:
+                merged = _device_common_params(self.device, common_variant)
+                if skip_app_id:
+                    merged.pop("aid", None)
+                    merged.pop("app_name", None)
+                merged.update(query_params)
+                qs = urlencode(merged)
+                full_url = f"{path}?{qs}" if is_abs else f"{self.base_url}{path}?{qs}"
+
+                sign_hdrs, _ts = self._sign_and_guard(
+                    query_string=qs, body=body, path=api_path,
+                    method=method, use_full_sign=True, skip_app_id=skip_app_id,
+                    mode=sign_mode or "default", argus_proto=argus_proto,
+                )
+                base_hdrs = dict(self.device.headers(method=method))
+                if skip_app_id:
+                    base_hdrs.pop("x-ss-dp", None)
+                if gzip_body and body:
+                    extra_headers = _merge_headers(extra_headers, GZIP_FORM_HEADERS)
+                hdrs = _merge_headers(base_hdrs, sign_hdrs, extra_headers)
+                use_gzip = gzip_body
             if body is None:
                 for k in list(hdrs.keys()):
                     if k.lower() == "x-ss-stub":
                         hdrs.pop(k, None)
 
-            wire_body = _prepare_wire_body(body, gzip_body)
+            wire_body = _prepare_wire_body(body, use_gzip)
             _wproxy = self._next_proxy()
             sess = self._get_cffi_session(_wproxy)
             try:

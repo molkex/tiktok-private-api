@@ -13,6 +13,11 @@ from ..errors import InvalidRequest, ServerError, TikTokError
 from ..transport.base import MobileTransport
 
 
+def _uses_ios_483_write(transport: Any) -> bool:
+    dev = getattr(transport, "device", None)
+    return getattr(dev, "uses_live_483_wire", False) is True
+
+
 class CommentAPI:
     def __init__(
         self,
@@ -133,6 +138,20 @@ class CommentAPI:
         if reply_id:
             params["reply_id"] = reply_id
         from urllib.parse import urlencode as _ue
+        if _uses_ios_483_write(self._t):
+            # iOS 48.3.0 write wire (W69/W72): all form fields in body, empty
+            # query with common params in x-common-params-v2, gzip body.
+            fields = {"aweme_id": str(aweme_id), "text": text}
+            if reply_id:
+                fields["reply_id"] = str(reply_id)
+            return self._t.post(
+                "/aweme/v1/comment/publish/",
+                data=_ue(fields).encode("utf-8"),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+            )
         body = _ue({"text": text, "aweme_id": aweme_id}).encode()
         return self._t.post(
             "/aweme/v1/comment/publish/",
@@ -152,6 +171,19 @@ class CommentAPI:
         owns; verified live against emulator (@1232140499y) that switching
         the body key to ``cid`` returns status_code=0."""
         from urllib.parse import urlencode as _ue
+        if _uses_ios_483_write(self._t):
+            body = _ue({
+                "aweme_id": str(aweme_id),
+                "cid": str(comment_id),
+            }).encode("utf-8")
+            return self._t.post(
+                "/aweme/v1/comment/delete/",
+                data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+            )
         body = _ue({"aweme_id": aweme_id, "cid": comment_id}).encode()
         return self._t.post("/aweme/v1/comment/delete/", params={
             "aweme_id": aweme_id,
@@ -162,6 +194,15 @@ class CommentAPI:
         """/aweme/v1/comment/digg/ — like (1) or unlike (0) a comment."""
         from urllib.parse import urlencode as _ue
         body = _ue({"aweme_id": aweme_id, "comment_id": comment_id, "digg_type": str(digg_type)}).encode()
+        if _uses_ios_483_write(self._t):
+            return self._t.post(
+                "/aweme/v1/comment/digg/",
+                data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+            )
         return self._t.post("/aweme/v1/comment/digg/", params={
             "aweme_id": aweme_id,
             "comment_id": comment_id,
@@ -193,6 +234,15 @@ class CommentAPI:
         pin was obtainable in this session."""
         from urllib.parse import urlencode as _ue
         body = _ue({"item_id": aweme_id, "comment_id": comment_id, "op": str(op)}).encode()
+        if _uses_ios_483_write(self._t):
+            return self._t.post(
+                "/tiktok/comment/pin/v1",
+                data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+            )
         return self._t.post("/tiktok/comment/pin/v1", params={
             "item_id": aweme_id,
             "comment_id": comment_id,

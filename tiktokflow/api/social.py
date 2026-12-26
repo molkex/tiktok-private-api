@@ -11,6 +11,11 @@ from ..errors import InvalidRequest
 from ..transport.base import MobileTransport
 
 
+def _uses_ios_483_write(transport: Any) -> bool:
+    dev = getattr(transport, "device", None)
+    return getattr(dev, "uses_live_483_wire", False) is True
+
+
 class SocialAPI:
     def __init__(
         self,
@@ -69,6 +74,7 @@ class SocialAPI:
         channel_id: int = 3,
         from_page: int = 19,
         from_pre: int = 0,
+        item_id: str = "",
         raw: bool = False,
         via_oracle: bool | None = None,
         account_uid: str = "",
@@ -94,6 +100,33 @@ class SocialAPI:
         from urllib.parse import urlencode
 
         action_time = int(time.time() * 1000)
+        if _uses_ios_483_write(self._t):
+            # Live iOS 48.3.0 follow/unfollow form body (W69/W72): no
+            # previous_page, write fields in body, common params moved to
+            # x-common-params-v2 by the transport, gzip on the wire.
+            form_data = {
+                "action_time": str(action_time),
+                "channel_id": str(channel_id),
+                "from": str(from_page),
+                "from_pre": str(from_pre),
+                "is_network_available": "true",
+            }
+            if item_id:
+                form_data["item_id"] = str(item_id)
+            if sec_user_id:
+                form_data["sec_user_id"] = sec_user_id
+            form_data["type"] = str(action)
+            form_data["user_id"] = str(user_id)
+            body = urlencode(form_data).encode("utf-8")
+            return self._t.post(
+                "/aweme/v1/commit/follow/user/",
+                data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+                raw=raw,
+            )
         form_data = {
             "action_time": str(action_time),
             "channel_id": str(channel_id),
@@ -165,6 +198,25 @@ class SocialAPI:
                 account_uid=account_uid,
                 wait=oracle_wait,
                 timeout=oracle_timeout,
+            )
+        if _uses_ios_483_write(self._t):
+            # Live iOS 48.3.0 digg form body (W69/W72): plain, no gzip, no
+            # query; Like carries dm_share_scene=0, Unlike omits it.
+            from urllib.parse import urlencode as _ue
+            fields: dict[str, str] = {
+                "aweme_id": str(aweme_id),
+                "channel_id": str(channel_id),
+            }
+            if int(action) == 1:
+                fields["dm_share_scene"] = "0"
+            fields["enter_from"] = enter_from
+            fields["type"] = str(action)
+            return self._t.post(
+                "/aweme/v1/commit/item/digg/",
+                data=_ue(fields).encode("utf-8"),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
             )
         return self._t.post("/aweme/v1/commit/item/digg/", params={
             "aweme_id": aweme_id,

@@ -53,6 +53,18 @@ from ..profiles.ios import (
 
 TIKTOK_CHANNEL = "App Store"
 
+# Exact key order of the wire ``x-common-params-v2`` header captured on iOS
+# 48.3.0 writes (W72/W69). Same 28 common values as the ``search_stream``
+# variant (no openudid/cdid/idfv/idfa), but in TTNet's wire order.
+IOS_483_COMMON_V2_ORDER = (
+    "residence", "device_id", "os_version", "iid", "app_name", "locale",
+    "sys_region", "channel", "op_region", "os_api", "device_platform",
+    "tz_offset", "app_language", "carrier_region", "build_number", "aid",
+    "mcc_mnc", "uoo", "content_language", "current_region", "app_version",
+    "ac", "language", "version_code", "account_region", "screen_width",
+    "device_type", "tz_name",
+)
+
 
 def _random_hex(length: int) -> str:
     return "".join(random.choices("0123456789abcdef", k=length))
@@ -554,6 +566,22 @@ class IOSDevice:
             for key in ("openudid", "cdid", "idfv", "idfa"):
                 params.pop(key, None)
         return params
+
+    def common_params_v2(self) -> str:
+        """Wire-order ``x-common-params-v2`` string for iOS 48.3.0 writes.
+
+        Matches the captured 469-byte header: 28 keys, values URL-encoded
+        with ``%20`` for spaces and literal commas (``content_language=ru,uk``).
+        """
+        from urllib.parse import quote
+
+        raw = self._common_params_483(variant="search_stream")
+        parts: list[str] = []
+        for key in IOS_483_COMMON_V2_ORDER:
+            value = str(raw.get(key, ""))
+            encoded = quote(value, safe=",")
+            parts.append(f"{key}={encoded}")
+        return "&".join(parts)
 
     def headers(self, *, method: str = "GET") -> dict[str, str]:
         if self.uses_live_483_wire:

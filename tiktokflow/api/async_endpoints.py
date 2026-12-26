@@ -100,6 +100,11 @@ from .video import (
 )
 
 
+def _uses_ios_483_write(transport: Any) -> bool:
+    dev = getattr(transport, "device", None)
+    return getattr(dev, "uses_live_483_wire", False) is True
+
+
 def _read_file_bytes(path: str | Path) -> bytes:
     with open(path, "rb") as fh:
         return fh.read()
@@ -1644,6 +1649,18 @@ class AsyncCommentAPI(_AsyncOracleMixin):
         params: dict[str, Any] = {"aweme_id": aweme_id}
         if reply_id:
             params["reply_id"] = reply_id
+        if _uses_ios_483_write(self._t):
+            fields: dict[str, Any] = {"aweme_id": aweme_id, "text": text}
+            if reply_id:
+                fields["reply_id"] = reply_id
+            return await self._t.post(
+                "/aweme/v1/comment/publish/",
+                data=fields,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+            )
         return await self._t.post(
             "/aweme/v1/comment/publish/",
             params=params,
@@ -1656,11 +1673,31 @@ class AsyncCommentAPI(_AsyncOracleMixin):
         """/aweme/v1/comment/delete/ — the POST body field must be named
         ``cid``, NOT ``comment_id`` (query params still use ``comment_id``);
         see comment.py:delete for the full rationale."""
+        if _uses_ios_483_write(self._t):
+            return await self._t.post(
+                "/aweme/v1/comment/delete/",
+                data={"aweme_id": aweme_id, "cid": comment_id},
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+            )
         return await self._t.post("/aweme/v1/comment/delete/", params={
             "aweme_id": aweme_id, "comment_id": comment_id,
         }, data={"aweme_id": aweme_id, "cid": comment_id}, write=True, full_sign=True)
 
     async def digg(self, aweme_id: str, comment_id: str, *, digg_type: int = 1) -> dict[str, Any]:
+        if _uses_ios_483_write(self._t):
+            return await self._t.post(
+                "/aweme/v1/comment/digg/",
+                data={
+                    "aweme_id": aweme_id, "comment_id": comment_id, "digg_type": digg_type,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+            )
         return await self._t.post("/aweme/v1/comment/digg/", params={
             "aweme_id": aweme_id, "comment_id": comment_id, "digg_type": digg_type,
         }, data={
@@ -1668,6 +1705,15 @@ class AsyncCommentAPI(_AsyncOracleMixin):
         }, write=True, full_sign=True)
 
     async def pin(self, aweme_id: str, comment_id: str, *, op: int = 1) -> dict[str, Any]:
+        if _uses_ios_483_write(self._t):
+            return await self._t.post(
+                "/tiktok/comment/pin/v1",
+                data={"item_id": aweme_id, "comment_id": comment_id, "op": str(op)},
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+            )
         return await self._t.post("/tiktok/comment/pin/v1", params={
             "item_id": aweme_id, "comment_id": comment_id, "op": op,
         }, data={
@@ -1701,6 +1747,7 @@ class AsyncSocialAPI(_AsyncOracleMixin):
         channel_id: int = 3,
         from_page: int = 19,
         from_pre: int = 0,
+        item_id: str = "",
         raw: bool = False,
         via_oracle: bool | None = None,
         account_uid: str = "",
@@ -1725,6 +1772,30 @@ class AsyncSocialAPI(_AsyncOracleMixin):
         import time
         from urllib.parse import urlencode
 
+        if _uses_ios_483_write(self._t):
+            form_data = {
+                "action_time": str(int(time.time() * 1000)),
+                "channel_id": str(channel_id),
+                "from": str(from_page),
+                "from_pre": str(from_pre),
+                "is_network_available": "true",
+            }
+            if item_id:
+                form_data["item_id"] = str(item_id)
+            if sec_user_id:
+                form_data["sec_user_id"] = sec_user_id
+            form_data["type"] = str(action)
+            form_data["user_id"] = str(user_id)
+            body = urlencode(form_data).encode("utf-8")
+            return await self._t.post(
+                "/aweme/v1/commit/follow/user/",
+                data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
+                gzip_body=True,
+                raw=raw,
+            )
         form_data = {
             "action_time": str(int(time.time() * 1000)),
             "channel_id": str(channel_id),
@@ -1793,6 +1864,23 @@ class AsyncSocialAPI(_AsyncOracleMixin):
                 account_uid=account_uid,
                 wait=oracle_wait,
                 timeout=oracle_timeout,
+            )
+        if _uses_ios_483_write(self._t):
+            from urllib.parse import urlencode as _ue
+            fields: dict[str, str] = {
+                "aweme_id": str(aweme_id),
+                "channel_id": str(channel_id),
+            }
+            if int(action) == 1:
+                fields["dm_share_scene"] = "0"
+            fields["enter_from"] = enter_from
+            fields["type"] = str(action)
+            return await self._t.post(
+                "/aweme/v1/commit/item/digg/",
+                data=_ue(fields).encode("utf-8"),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                write=True,
+                full_sign=True,
             )
         return await self._t.post("/aweme/v1/commit/item/digg/", params={
             "aweme_id": aweme_id,

@@ -25,11 +25,13 @@ from .base import (
     GZIP_FORM_HEADERS,
     _device_common_params,
     _device_signing_id_kwargs,
+    _ios_483_write_plan,
     _merge_headers,
     _parse_aweme_envelope,
     _prepare_wire_body,
     _parse_retry_after,
     _raw_http_error,
+    _strip_ios_483_sign_headers,
 )
 
 DEFAULT_TIMEOUT = 30.0
@@ -276,6 +278,7 @@ class AsyncMobileTransport:
             else:
                 body_bytes = urlencode(data).encode()
 
+        wire_gzip = gzip_body
         if bare:
             merged_params: dict[str, str] = {}
             if params:
@@ -291,37 +294,61 @@ class AsyncMobileTransport:
                 base_hdrs["Cookie"] = cookie
             hdrs = _merge_headers(base_hdrs, headers)
         else:
-            merged_params = _device_common_params(self.device, common_variant)
-            if skip_app_id:
-                merged_params.pop("aid", None)
-                merged_params.pop("app_name", None)
-            if params:
-                merged_params.update({k: str(v) for k, v in params.items()})
-            query_string = urlencode(merged_params)
-            full_url = f"{url}?{query_string}"
-
             use_full_sign = self.full_sign if full_sign is None else full_sign
             api_path = path.split("?")[0] if "?" in path else path
             if not api_path.startswith("/"):
                 from urllib.parse import urlparse
                 api_path = urlparse(api_path).path
-            sign_headers, _ts = await self._sign_and_guard(
-                mode=sign_mode or getattr(self, "_sign_mode", "default") or "default",
-                argus_proto=argus_proto,
-                query_string=query_string,
-                body=body_bytes,
-                path=api_path,
-                method=method,
-                use_full_sign=use_full_sign,
-                skip_app_id=skip_app_id,
-            )
+            plan = _ios_483_write_plan(
+                self.device, api_path, params,
+                body=body_bytes, gzip_body=gzip_body,
+                skip_app_id=skip_app_id, extra_headers=headers,
+            ) if (write and method.upper() == "POST") else None
+            if plan is not None:
+                query_string = plan["signer_query"]
+                full_url = f"{url}?{plan['wire_query']}"
+                sign_headers, _ts = await self._sign_and_guard(
+                    mode=sign_mode or getattr(self, "_sign_mode", "default") or "default",
+                    argus_proto=argus_proto,
+                    query_string=query_string,
+                    body=body_bytes,
+                    path=api_path,
+                    method=method,
+                    use_full_sign=use_full_sign,
+                    skip_app_id=skip_app_id,
+                )
+                sign_headers = _strip_ios_483_sign_headers(sign_headers)
+                hdrs = _merge_headers(
+                    plan["base_headers"], sign_headers, plan["extra_headers"],
+                )
+                wire_gzip = plan["use_gzip"]
+            else:
+                merged_params = _device_common_params(self.device, common_variant)
+                if skip_app_id:
+                    merged_params.pop("aid", None)
+                    merged_params.pop("app_name", None)
+                if params:
+                    merged_params.update({k: str(v) for k, v in params.items()})
+                query_string = urlencode(merged_params)
+                full_url = f"{url}?{query_string}"
 
-            base_hdrs = dict(self.device.headers(method=method))
-            if skip_app_id:
-                base_hdrs.pop("x-ss-dp", None)
-            if gzip_body and body_bytes:
-                headers = _merge_headers(headers, GZIP_FORM_HEADERS)
-            hdrs = _merge_headers(base_hdrs, sign_headers, headers)
+                sign_headers, _ts = await self._sign_and_guard(
+                    mode=sign_mode or getattr(self, "_sign_mode", "default") or "default",
+                    argus_proto=argus_proto,
+                    query_string=query_string,
+                    body=body_bytes,
+                    path=api_path,
+                    method=method,
+                    use_full_sign=use_full_sign,
+                    skip_app_id=skip_app_id,
+                )
+
+                base_hdrs = dict(self.device.headers(method=method))
+                if skip_app_id:
+                    base_hdrs.pop("x-ss-dp", None)
+                if gzip_body and body_bytes:
+                    headers = _merge_headers(headers, GZIP_FORM_HEADERS)
+                hdrs = _merge_headers(base_hdrs, sign_headers, headers)
             if body_bytes is None and json is None:
                 for k in list(hdrs.keys()):
                     if k.lower() == "x-ss-stub":
@@ -338,7 +365,7 @@ class AsyncMobileTransport:
                     resp = await client.request(
                         method, full_url,
                         json=json if body_bytes is None and json is not None else None,
-                        content=_prepare_wire_body(body_bytes, gzip_body),
+                        content=_prepare_wire_body(body_bytes, wire_gzip),
                         headers=hdrs,
                     )
                     break
