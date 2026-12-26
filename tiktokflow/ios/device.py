@@ -683,10 +683,20 @@ class IOSDevice:
             ):
                 if not kwargs.get(field_name) and extra.get(field_name):
                     kwargs[field_name] = str(extra[field_name]).strip()
+        if not kwargs.get("_raw_cookies"):
+            raw_hdr = data.get("raw_cookie_header") or data.get("cookie_string")
+            if isinstance(raw_hdr, str) and raw_hdr.strip():
+                kwargs["_raw_cookies"] = raw_hdr.strip()
         if not kwargs.get("store_country_sign"):
             raw_ck = data.get("cookies")
             if isinstance(raw_ck, dict) and raw_ck.get("store-country-sign"):
                 kwargs["store_country_sign"] = str(raw_ck["store-country-sign"]).strip()
+            elif kwargs.get("_raw_cookies"):
+                for _part in str(kwargs["_raw_cookies"]).split(";"):
+                    _k, _, _v = _part.strip().partition("=")
+                    if _k.strip() == "store-country-sign" and _v.strip():
+                        kwargs["store_country_sign"] = _v.strip()
+                        break
         guard_fields = extract_guard_fields(data)
         for field_name, value in guard_fields.items():
             if value and (field_name not in kwargs or not kwargs[field_name] or isinstance(kwargs[field_name], (bytes, bytearray))):

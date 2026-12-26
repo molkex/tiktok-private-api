@@ -260,5 +260,95 @@ class TestAsyncIOSGuardExportMapping(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"kTTAccountTokenGuardPrivD={'99' * 32}", text)
 
 
+class TestIOSRawCookieAndIDCMapping(unittest.TestCase):
+    def test_ios_device_from_dict_maps_raw_cookie_header(self) -> None:
+        raw_hdr = (
+            "sessionid=sid-full; sid_tt=st-1; store-idc=ycru; "
+            "store-country-code=ru; store-country-sign=MEIE-test-sign; odin_tt=od-1"
+        )
+        dev = IOSDevice.from_dict({
+            "device_id": "7001",
+            "install_id": "7002",
+            "region": "RU",
+            "store_idc": "ycru",
+            "raw_cookie_header": raw_hdr,
+        })
+        self.assertEqual(dev._raw_cookies, raw_hdr)
+        self.assertEqual(dev.cookie_string(), raw_hdr)
+        self.assertEqual(dev.store_country_sign, "MEIE-test-sign")
+
+        # Round-trip through to_dict/from_dict preserves full raw cookie header.
+        restored = IOSDevice.from_dict(dev.to_dict())
+        self.assertEqual(restored.cookie_string(), raw_hdr)
+
+        # Explicit _raw_cookies wins over raw_cookie_header.
+        dev_explicit = IOSDevice.from_dict({
+            "device_id": "7001",
+            "install_id": "7002",
+            "_raw_cookies": "sessionid=explicit",
+            "raw_cookie_header": raw_hdr,
+        })
+        self.assertEqual(dev_explicit.cookie_string(), "sessionid=explicit")
+
+        # cookie_string fallback also works when neither _raw_cookies nor raw_cookie_header is set.
+        dev_cs = IOSDevice.from_dict({
+            "device_id": "7001",
+            "install_id": "7002",
+            "cookie_string": "sessionid=from-cs; store-country-sign=sig-cs",
+        })
+        self.assertEqual(dev_cs.cookie_string(), "sessionid=from-cs; store-country-sign=sig-cs")
+        self.assertEqual(dev_cs.store_country_sign, "sig-cs")
+
+    def test_session_bundle_from_dict_reads_raw_cookie_header(self) -> None:
+        raw_hdr = "sessionid=sid-bundle; store-idc=useastred; store-country-code=pl"
+        bundle = SessionBundle.from_dict({
+            "device_id": "7001",
+            "install_id": "7002",
+            "raw_cookie_header": raw_hdr,
+        })
+        self.assertEqual(bundle.raw_cookie_header, raw_hdr)
+        self.assertEqual(bundle.cookies["sessionid"], "sid-bundle")
+        self.assertEqual(bundle.store_idc, "useastred")
+        self.assertEqual(bundle.region, "PL")
+
+    def test_region_idc_ycru_and_useastred(self) -> None:
+        from tiktokflow.core.region import (
+            IDC_BASE_URLS,
+            IDC_DOMAIN_SELECTION,
+            resolve_domain_selection,
+            resolve_idc_base_url,
+            resolve_search_base_url,
+        )
+
+        self.assertEqual(IDC_BASE_URLS["ycru"], "https://api16-normal-ycru.tiktokv.com")
+        self.assertEqual(
+            resolve_idc_base_url("ycru", default="https://fallback.invalid"),
+            "https://api16-normal-ycru.tiktokv.com",
+        )
+        self.assertEqual(
+            resolve_domain_selection("ycru")["normal"],
+            "https://api16-normal-ycru.tiktokv.com",
+        )
+        self.assertIn("ycru", IDC_DOMAIN_SELECTION)
+
+        self.assertEqual(
+            IDC_BASE_URLS["useastred"],
+            "https://api16-normal-useastred.tiktokv.eu",
+        )
+        self.assertEqual(
+            resolve_idc_base_url("USEASTRED", default="https://fallback.invalid"),
+            "https://api16-normal-useastred.tiktokv.eu",
+        )
+        eu_domains = resolve_domain_selection("useastred")
+        self.assertEqual(eu_domains["normal"], "https://api16-normal-useastred.tiktokv.eu")
+        self.assertEqual(eu_domains["applog"], "https://log16-normal-no1a.tiktokv.eu")
+        self.assertEqual(eu_domains["mssdk"], "https://mssdk16-normal-no1a.tiktokv.eu")
+        self.assertEqual(eu_domains["search"], "https://search16-normal-no1a.tiktokv.eu")
+        self.assertEqual(
+            resolve_search_base_url("useastred"),
+            "https://search16-normal-no1a.tiktokv.eu",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

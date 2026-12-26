@@ -215,7 +215,12 @@ class SessionBundle:
     def from_dict(cls, data: dict[str, Any]) -> "SessionBundle":
         """Build from either `{device_id, install_id, cookies: {...}}` or flat `Device.to_dict()`."""
         raw_cookies_field = data.get("cookies")
-        raw_header = str(data.get("_raw_cookies") or data.get("cookie_string") or "")
+        raw_header = str(
+            data.get("_raw_cookies")
+            or data.get("raw_cookie_header")
+            or data.get("cookie_string")
+            or ""
+        )
         cookies: dict[str, str] = {}
         if isinstance(raw_cookies_field, dict):
             cookies = {str(k): str(v) for k, v in raw_cookies_field.items() if v is not None and v != ""}
