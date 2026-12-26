@@ -152,8 +152,30 @@ class AsyncAndroidClient:
                 pass
         return bind_res
 
+    async def refresh_device_guard(
+        self, *, force: bool = False, dsign_url: str | None = None,
+    ) -> dict:
+        """Async Android ``POST /service/2/dsign/`` device-guard bootstrap."""
+        from .dsign import refresh_device_guard_async
+
+        proxies = getattr(self.transport, "_proxy_list", None) or None
+        proxy = (
+            self.transport._next_proxy()
+            if hasattr(self.transport, "_next_proxy")
+            else (proxies[0] if proxies else None)
+        )
+        return await refresh_device_guard_async(
+            self.device,
+            signer=self._signer,
+            force=force,
+            dsign_url=dsign_url,
+            proxy=proxy,
+            proxies=proxies,
+        )
+
     async def enroll(
         self, *, include_dc: bool = True, include_did_cert: bool = False,
+        include_dsign: bool = False,
     ):
         """Mint a device when needed, then run the MSSDK cold start asynchronously."""
         from ..api.enrollment import AsyncEnrollment
@@ -164,9 +186,23 @@ class AsyncAndroidClient:
             minted = await register_device_async(signer=self._signer)
             self.device = minted
             self.transport.device = minted
-        return await AsyncEnrollment(self.transport, self.mssdk).run(
+        report = await AsyncEnrollment(self.transport, self.mssdk).run(
             include_dc=include_dc, include_did_cert=include_did_cert,
         )
+        if include_dsign:
+            try:
+                res = await self.refresh_device_guard()
+                report.diagnostics["dsign"] = str(res.get("status") or "")
+                if not res.get("ok"):
+                    detail = str(res.get("error") or "dsign_failed")
+                    if res.get("http_status"):
+                        detail = f"http={res.get('http_status')} {detail}"
+                    report.diagnostics["dsign"] = detail[:160]
+            except Exception as exc:
+                report.diagnostics["dsign"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+            report.dtoken_sign_ok = bool(getattr(self.device, "dtoken_sign", "") or "")
+            report.ts_sign_ok = bool(getattr(self.device, "ts_sign", "") or "")
+        return report
 
     async def write_sticky(
         self,

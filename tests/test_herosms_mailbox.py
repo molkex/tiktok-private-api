@@ -248,6 +248,11 @@ class HeroSmsPollingTests(unittest.TestCase):
         self.assertEqual(HeroSmsMailbox.extract_code({"status": "SENT code 111222"}), "111222")
         self.assertEqual(HeroSmsMailbox.extract_code({"value": "12345"}), "")
         self.assertEqual(HeroSmsMailbox.extract_code({}), "")
+        # TikTok mail HTML splits the code across styled spans (2+1+3 digits)
+        html = ('<div><span style="letter-spacing:2px">12</span>'
+                '<span style="letter-spacing:2px">3</span>'
+                '<span style="letter-spacing:2px">456</span></div>')
+        self.assertEqual(HeroSmsMailbox.extract_code({"message": html}), "123456")
 
     def test_code_split_across_letter_spacing_spans(self):
         # Live 11675668 format: deeplink URL in `value`, 2+1+3 digits in spans,

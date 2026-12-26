@@ -25,6 +25,9 @@ import httpx
 logger = logging.getLogger(__name__)
 
 CODE_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+# Real TikTok emails sometimes split the 6 digits across styled spans (e.g.
+# 2+1+3): <span style="letter-spacing…">12</span><span>3</span><span>456</span>.
+SPAN_DIGITS_RE = re.compile(r"<span[^>]*>\s*(\d{1,6})\s*</span>", re.I)
 _EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})")
 _SECRETS_PATH = os.path.expanduser("~/.secrets.env")
 # TikTok verification emails render the 6-digit code inside adjacent
@@ -442,6 +445,11 @@ class HeroSmsMailbox(Mailbox):
             if field == "value" and text.strip().lower().startswith(("http://", "https://")):
                 deferred_url = text
                 continue
+            spans = SPAN_DIGITS_RE.findall(text)
+            if spans:
+                joined = "".join(spans)
+                if len(joined) == 6 and joined.isdigit():
+                    return joined
             match = CODE_RE.search(text)
             if match:
                 return match.group(1)

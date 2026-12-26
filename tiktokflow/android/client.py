@@ -150,10 +150,37 @@ class AndroidClient:
                 pass
         return bind_res
 
+    def refresh_device_guard(
+        self, *, force: bool = False, dsign_url: str | None = None,
+    ) -> dict:
+        """Bootstrap ``device_token``/``dtoken_sign`` via Android ``/service/2/dsign/``."""
+        from .dsign import refresh_device_guard
+
+        proxies = getattr(self.transport, "_proxy_list", None) or None
+        proxy = (
+            self.transport._next_proxy()
+            if hasattr(self.transport, "_next_proxy")
+            else (proxies[0] if proxies else None)
+        )
+        return refresh_device_guard(
+            self.device,
+            signer=self._signer,
+            force=force,
+            dsign_url=dsign_url,
+            proxy=proxy,
+            proxies=proxies,
+        )
+
     def enroll(
         self, *, include_dc: bool = True, include_did_cert: bool = False,
+        include_dsign: bool = False,
     ):
         """Mint a device when needed, then run the MSSDK cold start.
+
+        With ``include_dsign=True`` an Android device also runs
+        ``POST /service/2/dsign/`` so ``device_token``/``dtoken_sign``/
+        ``guard_priv_d`` are populated for the signing server's
+        ``tt-device-guard-client-data`` header.
 
         Returns :class:`tiktokflow.api.enrollment.EnrollmentReport`; check
         ``report.ready`` before attempting an engagement write.
@@ -192,9 +219,23 @@ class AndroidClient:
             )
             self.device = minted
             self.transport.device = minted
-        return Enrollment(self.transport, self.mssdk).run(
+        report = Enrollment(self.transport, self.mssdk).run(
             include_dc=include_dc, include_did_cert=include_did_cert,
         )
+        if include_dsign:
+            try:
+                res = self.refresh_device_guard()
+                report.diagnostics["dsign"] = str(res.get("status") or "")
+                if not res.get("ok"):
+                    detail = str(res.get("error") or "dsign_failed")
+                    if res.get("http_status"):
+                        detail = f"http={res.get('http_status')} {detail}"
+                    report.diagnostics["dsign"] = detail[:160]
+            except Exception as exc:  # network/signing errors stay diagnostic
+                report.diagnostics["dsign"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+            report.dtoken_sign_ok = bool(getattr(self.device, "dtoken_sign", "") or "")
+            report.ts_sign_ok = bool(getattr(self.device, "ts_sign", "") or "")
+        return report
 
     def write_sticky(
         self,

@@ -23,7 +23,7 @@ from ..core.constants import (
     YCRU_BASE,
     YCRU_HOST,
 )
-from ..core.region import resolve_region
+from ..core.region import EU_EEA_REGIONS, resolve_region
 from ..core.session import merge_raw_cookies
 from ..core.telemetry import (
     DomainSelection,
@@ -328,7 +328,17 @@ class Device:
             if not self.manifest_version_code or (self.manifest_version_code == TIKTOK_MANIFEST_VERSION_CODE and build.app_version != TIKTOK_APP_VERSION):
                 self.manifest_version_code = build.manifest_version_code
         if self.domain_selection is None:
-            self.domain_selection = DomainSelection.for_idc(self.store_idc or reg_prof.default_idc)
+            idc = self.store_idc or reg_prof.default_idc
+            # EU/EEA devices live in the no1a IDC: device_register/dsign and
+            # MSSDK must agree on the EU hosts (useast1a mssdk answers 403 and
+            # dsign refuses a device registered on log.snssdk.com).
+            if (
+                not self.store_idc
+                and self.region in EU_EEA_REGIONS
+                and str(self.app_version).startswith("48.")
+            ):
+                idc = "no1a"
+            self.domain_selection = DomainSelection.for_idc(idc)
         if any(x is None for x in (self.hardware_info, self.system_info, self.network_info, self.mssdk, self.record)):
             hw_p, sys_p, net_p, mssdk_p, rec_p = build_android_telemetry(
                 self.device_type,

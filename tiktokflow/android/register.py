@@ -137,6 +137,33 @@ def _make_seed_device() -> Device:
     return Device(device_id="0", install_id="0", iid="0")
 
 
+def resolve_register_url(device: Device) -> str:
+    """Return the ``/service/2/device_register/`` URL for ``device``.
+
+    EU/EEA devices register on the EU applog host
+    (``log16-normal-no1a.tiktokv.eu``) just like the live app; Android
+    ``/service/2/dsign/`` is derived from this same host and only issues
+    guard server-data (``device_token`` + ``dtoken_sign``) there. Other
+    regions keep the device's applog host when one is selected, falling back
+    to the legacy global ``log.snssdk.com`` endpoint.
+    """
+    from ..core.region import EU_EEA_REGIONS, EU_IDCS, resolve_domain_selection
+
+    dom = getattr(device, "domain_selection", None)
+    applog = ""
+    if dom is not None:
+        applog = str(
+            dom.get("applog", "") if isinstance(dom, dict) else getattr(dom, "applog", "") or ""
+        ).strip()
+    region = str(getattr(device, "region", "") or "").strip().upper()
+    store_idc = str(getattr(device, "store_idc", "") or "").strip().lower()
+    if region in EU_EEA_REGIONS and store_idc not in EU_IDCS:
+        applog = str(resolve_domain_selection("no1a").get("applog", "") or applog)
+    if applog and "tiktokv" in applog:
+        return f"{applog.rstrip('/')}/service/2/device_register/"
+    return DEVICE_REGISTER_URL
+
+
 def _sign_and_build_request(
     device: Device,
     signer: Any,
@@ -156,7 +183,7 @@ def _sign_and_build_request(
     params.setdefault("SdkToken", "all")
     params.setdefault("GetSeed", "all")
     query_string = urlencode(params)
-    full_url = f"{DEVICE_REGISTER_URL}?{query_string}"
+    full_url = f"{resolve_register_url(device)}?{query_string}"
 
     body, sign_headers, _ts = signer.register(
         payload_json=payload_json,

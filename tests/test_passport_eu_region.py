@@ -186,7 +186,7 @@ class RegistrationEnrollTests(unittest.TestCase):
 
         c = _Client()
         _call_enroll(c, include_dc=True)
-        self.assertEqual(c.calls, [{"include_dc": True}])
+        self.assertEqual(c.calls, [{"include_dc": True, "include_dsign": True}])
 
 
 if __name__ == "__main__":
