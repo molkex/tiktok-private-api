@@ -105,10 +105,15 @@ from .telemetry import (
 from .registration_profile import (
     ANDROID_REGISTRATION_VERSION,
     IOS_REGISTRATION_VERSION,
+    REGISTER_WIRE_IDC,
+    RegisterWireSnapshot,
     RegistrationProfileFactory,
     create_registration_profile,
     find_shared_identities,
     identity_hashes,
+    prepare_for_register,
+    register_wire_issues,
+    restore_after_register,
     validate_device_profile,
 )
 
@@ -157,6 +162,11 @@ __all__ = [
     "find_shared_identities",
     "identity_hashes",
     "validate_device_profile",
+    "REGISTER_WIRE_IDC",
+    "RegisterWireSnapshot",
+    "prepare_for_register",
+    "register_wire_issues",
+    "restore_after_register",
     "SessionBundle",
     "SessionRecord",
     "SystemProfile",

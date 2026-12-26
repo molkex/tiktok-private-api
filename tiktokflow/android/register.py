@@ -31,6 +31,10 @@ from ..core.constants import (
     TIKTOK_AID,
     TIKTOK_APP_NAME,
 )
+from ..core.registration_profile import (
+    prepare_for_register,
+    restore_after_register,
+)
 from .device import Device
 
 TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
@@ -315,38 +319,39 @@ def register_device(
     if signer is None:
         raise ValueError(_HOSTED_HINT)
 
+    # Always register the *same* profile (never a stripped default Device on
+    # retry): a 48.2.4 factory profile must keep app_version/os/store_idc/
+    # carrier/telemetry across retries. Only the two register-incompatible
+    # wire fields are normalized, then restored for enroll/passport.
+    d = device if device is not None else _make_seed_device()
+    snapshot = prepare_for_register(d)
     last_err: Exception | None = None
-    for attempt in range(max_retries):
-        if device is not None:
-            d = device if attempt == 0 else Device(
-                device_id="0", install_id="0", iid="0",
-                region=device.region, language=device.language,
-                device_type=device.device_type,
-            )
-        else:
-            d = _make_seed_device()
-        url, body, headers = _sign_and_build_request(d, signer=signer)
+    try:
+        for attempt in range(max_retries):
+            url, body, headers = _sign_and_build_request(d, signer=signer)
 
-        try:
-            if client is not None:
-                resp = client.post(url, content=body, headers=headers)
-            else:
-                client_kwargs: dict[str, Any] = {"timeout": timeout}
-                sel_proxy = proxy or (random.choice(proxies) if proxies else None)
-                if sel_proxy:
-                    client_kwargs["proxy"] = sel_proxy
-                with httpx.Client(**client_kwargs) as c:
-                    resp = c.post(url, content=body, headers=headers)
-            result = _parse_register_response(resp, d)
-            if persist_cookies:
-                persist_register_cookies(resp, d)
-            return result
-        except RuntimeError as e:
-            last_err = e
-            if attempt < max_retries - 1:
-                time.sleep(0.5 * (attempt + 1))
-                continue
-            raise
+            try:
+                if client is not None:
+                    resp = client.post(url, content=body, headers=headers)
+                else:
+                    client_kwargs: dict[str, Any] = {"timeout": timeout}
+                    sel_proxy = proxy or (random.choice(proxies) if proxies else None)
+                    if sel_proxy:
+                        client_kwargs["proxy"] = sel_proxy
+                    with httpx.Client(**client_kwargs) as c:
+                        resp = c.post(url, content=body, headers=headers)
+                result = _parse_register_response(resp, d)
+                if persist_cookies:
+                    persist_register_cookies(resp, d)
+                return result
+            except RuntimeError as e:
+                last_err = e
+                if attempt < max_retries - 1:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                raise
+    finally:
+        restore_after_register(d, snapshot)
 
     raise last_err or RuntimeError("device_register failed")
 
@@ -360,46 +365,47 @@ async def register_device_async(
     client: httpx.AsyncClient | None = None,
     timeout: float = 30.0,
     max_retries: int = 4,
+    persist_cookies: bool = False,
 ) -> Device:
     """Register a fresh device with TikTok (async)."""
     if signer is None:
         raise ValueError(_HOSTED_HINT)
 
+    d = device if device is not None else _make_seed_device()
+    snapshot = prepare_for_register(d)
     last_err: Exception | None = None
-    for attempt in range(max_retries):
-        if device is not None:
-            d = device if attempt == 0 else Device(
-                device_id="0", install_id="0", iid="0",
-                region=device.region, language=device.language,
-                device_type=device.device_type,
+    try:
+        for attempt in range(max_retries):
+            url, body, headers = await asyncio.to_thread(
+                _sign_and_build_request, d, signer,
             )
-        else:
-            d = _make_seed_device()
-        url, body, headers = await asyncio.to_thread(
-            _sign_and_build_request, d, signer,
-        )
 
-        close_client = False
-        sel_client = client
-        if sel_client is None:
-            client_kwargs: dict[str, Any] = {"timeout": timeout}
-            sel_proxy = proxy or (random.choice(proxies) if proxies else None)
-            if sel_proxy:
-                client_kwargs["proxy"] = sel_proxy
-            sel_client = httpx.AsyncClient(**client_kwargs)
-            close_client = True
+            close_client = False
+            sel_client = client
+            if sel_client is None:
+                client_kwargs: dict[str, Any] = {"timeout": timeout}
+                sel_proxy = proxy or (random.choice(proxies) if proxies else None)
+                if sel_proxy:
+                    client_kwargs["proxy"] = sel_proxy
+                sel_client = httpx.AsyncClient(**client_kwargs)
+                close_client = True
 
-        try:
-            resp = await sel_client.post(url, content=body, headers=headers)
-            return _parse_register_response(resp, d)
-        except RuntimeError as e:
-            last_err = e
-            if attempt < max_retries - 1:
-                await asyncio.sleep(0.5 * (attempt + 1))
-                continue
-            raise
-        finally:
-            if close_client:
-                await sel_client.aclose()
+            try:
+                resp = await sel_client.post(url, content=body, headers=headers)
+                result = _parse_register_response(resp, d)
+                if persist_cookies:
+                    persist_register_cookies(resp, d)
+                return result
+            except RuntimeError as e:
+                last_err = e
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(0.5 * (attempt + 1))
+                    continue
+                raise
+            finally:
+                if close_client:
+                    await sel_client.aclose()
+    finally:
+        restore_after_register(d, snapshot)
 
     raise last_err or RuntimeError("device_register failed")

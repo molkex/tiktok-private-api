@@ -419,6 +419,14 @@ def validate_registration_profile(
             add("info", "language_differs_from_region_default",
                 f"device.language={lang} differs from region default {prof.language!r} (allowed, not an error)")
 
+    # Android 48.x register-wire compatibility: non-empty rom_version or a
+    # non-maliva store-idc cookie makes /device_register answer empty {}.
+    # register_device() normalizes both on the request and restores after.
+    from .registration_profile import register_wire_issues
+
+    for issue in register_wire_issues(device):
+        add("info" if issue.severity == "warning" else issue.severity, issue.code, issue.message)
+
     return PolicyReport(issues=issues, egress=probe, region=region)
 
 

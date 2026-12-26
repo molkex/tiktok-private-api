@@ -186,6 +186,16 @@ counted as links.
    x-tt-token`; `skip_app_id=False`. Fresh prod enroll for 48.2.4 was broken
    in the signer (`get_seed` 13 / empty f24) — a server-side blocker, not a
    reason to clone f24.
+   **Register-time fields (W106-A/W106-C):** `/service/2/device_register`
+   returns HTTP 200 `{}` (`device_id=0`) if the Android request carries a
+   non-empty `rom_version` (e.g. `A546BXXU9CXK1`) or a cookie
+   `store-idc=no1a`. `register_device()` now normalizes both on the register
+   request (`rom_version=""`, cookie `store-idc=maliva`), retries the SAME
+   profile object (never a stripped default `Device`, which used to downgrade
+   48.2.4→48.0.4 and cause `send_email_code error_code=6`) and restores
+   `rom_version`/`store_idc` after register so enroll/passport keep 48.2.4 and
+   `store_idc=no1a`. No manual clearing is needed; `register_wire_issues()`
+   reports these fields in pre-flight (`validate_registration_profile` info).
 9. **W103-C formats**: `export_session`/`import_session` (json/bundle/env/
    account-export/store) round-trip factory profiles losslessly: identity
    hashes, UA and non-timestamp common params are identical and validation
@@ -241,7 +251,9 @@ MSSDK tokens, zero record counters, fresh `mssdk_id`, `dyn_version=None`).
    `find_shared_identities([new_dev, *existing_devs]) == {}`.
 6. Confirm fresh state: `dev.mssdk.f16_token/f18_token/f24_blob/f32_token == ""`,
    `dev.record.sign_count == 0`, `dev.session_id == ""`, `dev.device_token == ""`.
-7. Run `device_register`; then per-device MSSDK/dsign enrollment: verify the
+7. Run `device_register` (factory profile needs no rom_version/store_idc
+   workaround: `register_device` applies and restores the register-safe wire
+   automatically); then per-device MSSDK/dsign enrollment: verify the
    resulting `f16/f24/f32` and `mssdk_id` are this device's own (decode one
    X-Argus sample; no env-default capture session, no other device's values).
    Save with W103-C bundle/json/env (mode 0600) as that account's exclusive

@@ -904,6 +904,142 @@ def _issue(severity: str, code: str, message: str) -> AuditIssue:
     return AuditIssue(severity=severity, code=code, message=message)
 
 
+# ---------------------------------------------------------------------------
+# Register-time wire compatibility (Android 48.x /service/2/device_register/)
+# ---------------------------------------------------------------------------
+#
+# Live A/B evidence (W106-A, Android 48.2.4, PL):
+#   * factory profile with non-empty ``rom_version`` -> HTTP 200 {} (device_id=0)
+#   * factory profile with ``store-idc=no1a`` cookie  -> HTTP 200 {} (device_id=0)
+#   * rom_version="" + cookie store-idc=maliva        -> first-try register OK,
+#     app_version 48.2.4 and MSSDK 05.03.05 preserved; store_idc=no1a restored
+#     after enroll for passport calls.
+# ``prepare_for_register`` applies exactly that normalization on the wire while
+# ``restore_after_register`` puts the profile's post-enroll fields back, so a
+# factory profile works with no manual workaround and passport keeps no1a.
+
+REGISTER_WIRE_IDC = "maliva"
+_REGISTER_WIRE_COOKIE_KEYS = frozenset({"store-idc", "tt-target-idc"})
+
+
+@dataclass
+class RegisterWireSnapshot:
+    """Saved device fields overwritten for the device_register request."""
+
+    rom_version: str = ""
+    store_idc: str = ""
+    raw_cookies: str = ""
+
+
+def _is_android_wire_device(device: Any, platform: str | None = None) -> bool:
+    if platform is not None:
+        try:
+            return _normalize_platform(platform) == "android"
+        except ValueError:
+            return False
+    if hasattr(device, "rom_version"):
+        return True
+    try:
+        params = device.common_params()
+    except Exception:
+        params = {}
+    return str(params.get("device_platform", "") or "").strip().lower() == "android"
+
+
+def _rewrite_register_raw_cookies(raw: str) -> str:
+    out: list[str] = []
+    for part in str(raw or "").split(";"):
+        item = part.strip()
+        if not item:
+            continue
+        key, sep, _value = item.partition("=")
+        key = key.strip()
+        if sep and key.lower() in _REGISTER_WIRE_COOKIE_KEYS:
+            out.append(f"{key}={REGISTER_WIRE_IDC}")
+        else:
+            out.append(item)
+    return "; ".join(out)
+
+
+def register_wire_issues(device: Any, *, platform: str | None = None) -> list[AuditIssue]:
+    """Report Android 48.x fields that device_register cannot accept as-is.
+
+    These are findings about the *stored* profile: :func:`prepare_for_register`
+    (called automatically by ``register_device``) clears ``rom_version`` and
+    forces the register-time store-idc cookie to ``maliva``, then restores the
+    original values afterwards. iOS is not affected and returns no issues.
+    """
+    if not _is_android_wire_device(device, platform):
+        return []
+    issues: list[AuditIssue] = []
+    rom_version = str(getattr(device, "rom_version", "") or "")
+    if rom_version:
+        issues.append(_issue(
+            "warning",
+            "register_wire_rom_version_sanitized",
+            f"rom_version={rom_version!r} makes /device_register return empty {{}}; "
+            "register_device() clears it on the register request and restores it after",
+        ))
+    store_idc = str(getattr(device, "store_idc", "") or "").strip()
+    if store_idc and store_idc.lower() != REGISTER_WIRE_IDC:
+        issues.append(_issue(
+            "warning",
+            "register_wire_store_idc_sanitized",
+            f"store_idc={store_idc!r} sends cookie store-idc={store_idc.lower()} which makes "
+            "/device_register return empty {}; register_device() registers with "
+            f"store-idc={REGISTER_WIRE_IDC!r} and restores store_idc afterwards",
+        ))
+    raw_cookies = str(getattr(device, "_raw_cookies", "") or "")
+    if raw_cookies:
+        for part in raw_cookies.split(";"):
+            key, sep, value = part.strip().partition("=")
+            if (
+                sep
+                and key.strip().lower() in _REGISTER_WIRE_COOKIE_KEYS
+                and value.strip().lower() != REGISTER_WIRE_IDC
+            ):
+                issues.append(_issue(
+                    "warning",
+                    "register_wire_raw_cookie_idc_sanitized",
+                    f"raw cookie {key.strip()}={value.strip()} is rewritten to "
+                    f"{REGISTER_WIRE_IDC} for /device_register and restored afterwards",
+                ))
+                break
+    return issues
+
+
+def prepare_for_register(device: Any) -> RegisterWireSnapshot:
+    """Normalize an Android device for ``/service/2/device_register``.
+
+    Returns a snapshot for :func:`restore_after_register`. Non-Android devices
+    are returned untouched. Safe to call multiple times (idempotent).
+    """
+    snapshot = RegisterWireSnapshot(
+        rom_version=str(getattr(device, "rom_version", "") or ""),
+        store_idc=str(getattr(device, "store_idc", "") or ""),
+        raw_cookies=str(getattr(device, "_raw_cookies", "") or ""),
+    )
+    if not _is_android_wire_device(device):
+        return snapshot
+    if hasattr(device, "rom_version"):
+        device.rom_version = ""
+    if hasattr(device, "store_idc"):
+        device.store_idc = REGISTER_WIRE_IDC
+    if snapshot.raw_cookies:
+        device._raw_cookies = _rewrite_register_raw_cookies(snapshot.raw_cookies)
+    return snapshot
+
+
+def restore_after_register(device: Any, snapshot: RegisterWireSnapshot) -> None:
+    """Restore the profile fields saved by :func:`prepare_for_register`."""
+    if hasattr(device, "rom_version"):
+        device.rom_version = snapshot.rom_version
+    if hasattr(device, "store_idc"):
+        device.store_idc = snapshot.store_idc
+    if hasattr(device, "_raw_cookies"):
+        device._raw_cookies = snapshot.raw_cookies
+
+
 def validate_device_profile(
     device: Any,
     *,
@@ -1064,6 +1200,27 @@ def validate_device_profile(
         issues.extend(_validate_ios(device, params, region, allowed_carriers, store_cc))
     else:
         issues.extend(_validate_android(device, params, region, allowed_carriers, store_cc))
+        # Raw imported cookies must agree with the profile's store_idc; a
+        # no1a/maliva or conflicting raw header is a register-wire hazard
+        # (register_device() rewrites store-idc to maliva while registering).
+        raw_cookie_idcs: list[str] = []
+        for part in str(getattr(device, "_raw_cookies", "") or "").split(";"):
+            key, sep, val = part.strip().partition("=")
+            if sep and key.strip().lower() in _REGISTER_WIRE_COOKIE_KEYS and val.strip():
+                raw_cookie_idcs.append(val.strip().lower())
+        if len(set(raw_cookie_idcs)) > 1:
+            issues.append(_issue(
+                "error", "profile_raw_cookie_idc_conflict",
+                f"_raw_cookies carries conflicting store-idc values {sorted(set(raw_cookie_idcs))}",
+            ))
+        elif raw_cookie_idcs:
+            expected_raw_idc = got_idc or resolve_region(region).default_idc
+            if raw_cookie_idcs[0] != expected_raw_idc:
+                issues.append(_issue(
+                    "error", "profile_raw_cookie_idc_mismatch",
+                    f"_raw_cookies store-idc={raw_cookie_idcs[0]!r} != profile store_idc "
+                    f"{expected_raw_idc!r} for {region}/{app_version}",
+                ))
 
     # ---- fresh-state check (no copied session/MSSDK/guard state) ----
     if fresh:
@@ -1458,9 +1615,14 @@ def _validate_fresh(device: Any, plat: str) -> list[AuditIssue]:
 __all__ = [
     "ANDROID_REGISTRATION_VERSION",
     "IOS_REGISTRATION_VERSION",
+    "REGISTER_WIRE_IDC",
+    "RegisterWireSnapshot",
     "RegistrationProfileFactory",
     "create_registration_profile",
     "find_shared_identities",
     "identity_hashes",
+    "prepare_for_register",
+    "register_wire_issues",
+    "restore_after_register",
     "validate_device_profile",
 ]
