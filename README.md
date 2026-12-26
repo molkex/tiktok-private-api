@@ -73,6 +73,7 @@ tiktokflow video 7295000000000000000
 tiktokflow search "ai video" --count 10
 tiktokflow feed --count 10
 tiktokflow live-decode --hex <PUSH_FRAME_HEX>   # offline pure-Python PushFrame decoder
+tiktokflow direct-post-accounts                 # list stored OAuth accounts (masked tokens)
 tiktokflow direct-post-creator-info            # OAuth Direct Post (uses TIKTOK_ACCESS_TOKEN)
 tiktokflow direct-post-status <PUBLISH_ID>     # check existing OAuth Direct Post job
 tiktokflow direct-post-publish clip.mp4 --title "My clip" --privacy SELF_ONLY --duration-sec 14.2 --consent
@@ -220,7 +221,7 @@ Public reads work on a freshly minted device, no TikTok account needed:
 | `tt.user`       | `profile_other`, `info`, `resolve_username`, `follower_list`, `following_list`              |
 | `tt.video`      | `detail`, `multi_detail`, `stats`                                                           |
 | `tt.comment`    | `list`, `replies` (auto `web_api` fallback)                                                 |
-| `tt.search`     | `general`, `users`, `videos`, `suggestions`, `hot_list`, `hashtag_search`, `hashtag_detail`, `hashtag_videos`, `music` |
+| `tt.search`     | `general`, `general_stream` (`/aweme/v2/search/general/stream/` with legacy fallback), `users`, `videos`, `suggestions`, `hot_list`, `hashtag_search`, `hashtag_detail`, `hashtag_videos`, `music` |
 | `tt.music`      | `detail`, `videos`, `search`, `recommended`, `hot`                                          |
 | `tt.live`       | `recommend`, `check_alive`, `gift_list`, `room_info`, `search` (`/webcast/*`)               |
 | `tt.effect`     | `detail`, `videos`                                                                          |
@@ -301,6 +302,47 @@ ticket manually, or set `RUCAPTCHA_API_KEY` for external 2captcha/rucaptcha solv
 For email account registration + MSSDK cold-start enrollment, see
 `tiktokflow.api.registration.register_email_account` and `tt.enroll()`.
 
+#### Passport IDV (`error_code=2135`) handling (`v0.9.8`–`v0.9.10`)
+
+On iOS `48.3.0`, Passport login keeps `aid`/`app_name` in the query and `aid`
+in `X-Argus` (preventing false `1011 Account doesn't exist` errors). When TikTok
+accepts credentials from a new device/IP but requests Identity Verification
+(`error_code=2135`, header `x-tt-verify-idv-decision-conf`), the SDK **does
+not** treat it as a captcha: it attaches normalized `resp["idv"]` and lets you
+opt into `IdentityVerificationRequired` via `PassportAPI.raise_if_idv(resp)`:
+
+```python
+from tiktokflow.api.passport import PassportAPI, idv_factor, idv_factors
+from tiktokflow.errors import IdentityVerificationRequired
+
+try:
+    resp = tt_ios.passport.user_login(email="user@example.com", password="password")
+    PassportAPI.raise_if_idv(resp)
+except IdentityVerificationRequired as exc:
+    # Read-only challenge probe (live-verified on iOS 48.3.0):
+    challenges = tt_ios.passport.idv_challenges(exc.passport_ticket)
+    email = idv_factor(challenges, factor="email") or idv_factor(exc.decision_conf, factor="email")
+    # Completion + replay helpers (covered by offline mocked tests only):
+    if email:
+        tt_ios.passport.idv_authenticate(exc.passport_ticket, email["pseudo_id"], email["type"], action=3)
+        # ... after receiving the OTP code:
+        tt_ios.passport.idv_authenticate(
+            exc.passport_ticket, email["pseudo_id"], email["type"], action=4, code="123456"
+        )
+        if exc.need_replay:
+            resp = tt_ios.passport.replay_login(
+                email="user@example.com",
+                password="password",
+                passport_ticket=exc.passport_ticket,
+                verify_ticket=exc.verify_ticket,
+            )
+```
+
+Verification status: `idv_challenges()` is **live-verified**; full
+`idv_authenticate()` + `replay_login()` completion is **covered by offline tests
+only** (live end-to-end IDV completion has not yet been re-run against a real
+account challenge). See [`examples/ios_publish_and_idv.py`](examples/ios_publish_and_idv.py).
+
 ## Publish a video over HTTP with Direct Post
 
 `DirectPostAPI` and `AsyncDirectPostAPI` use the [TikTok Content Posting
@@ -357,6 +399,25 @@ MP4, MOV or WebM file. The SDK checks the current creator settings again
 before submitting. The last upload chunk confirms transfer only.
 `published` requires `PUBLISH_COMPLETE`. A private post can have no public ID.
 
+#### Multi-account OAuth Direct Post & queue (`v0.9.5`)
+
+`tiktokflow.api.direct_post_oauth` adds refresh-token persistence (owner-only
+`chmod 600` JSON store with masked token output), automatic token refresh with
+rotation, account selection, retry handling, status polling, and
+`DirectPostQueue` / `AsyncDirectPostQueue` for batched video publishing. Both
+the CLI (`tiktokflow direct-post-accounts`, plus `--account` / `--accounts-file`
+on `direct-post-*` commands) and MCP (`account` / `accounts_file` arguments on
+`direct_post_*` tools) support multi-account OAuth stores.
+
+```bash
+tiktokflow direct-post-accounts --accounts-file ~/.config/tiktokflow/oauth_accounts.json
+tiktokflow direct-post-creator-info --account creator_a --accounts-file ~/.config/tiktokflow/oauth_accounts.json
+```
+
+Verification status: OAuth Direct Post, token refresh, and queue orchestration
+are **covered by offline tests** (live publication requires your own approved
+TikTok app and `video.publish` OAuth token).
+
 ## The write caveat (read this before shipping anything)
 
 Follow, like, comment publish, favorite — pure-HTTP writes return **200 OK**
@@ -379,6 +440,8 @@ For MSSDK cold-start enrollment and verified writes, use `tt.enroll()` /
 `tt.write_sticky()`. For guaranteed engagement persist (`follow`/`unfollow`/
 `like`/`unlike`/`comment`), route writes through an attached on-device worker via
 `HybridOracleClient` / `AsyncHybridOracleClient` (`oracle="http://127.0.0.1:8920"`).
+For zero-device video publishing without mobile cookies or a signing key, use
+TikTok's official OAuth `DirectPostAPI` / `DirectPostQueue` (above).
 Ping [`@mxmtkchk`](https://t.me/mxmtkchk) for the on-device worker integration.
 
 ## Android vs iOS vs Web
@@ -397,8 +460,10 @@ tt_web = TikTokAPI(api_key="sk_live_...", platform="web")
 
 Android and iOS share 100% sync/async parity across all 13 API modules, plus
 `client.shop` (`ShopAPI` / `AsyncShopAPI`).
-iOS includes the `48.2.0` (`build_number="482000"`) app profile and
-`iOS 16.7.16` (`20H392`) OS build ID alongside `48.0.0`, `47.9.0`, and `47.1.0`.
+iOS includes the **`48.3.0`** (`build_number="483034"`, `IOSDevice(app_version="48.3.0")`)
+and `48.2.0` (`build_number="482000"`) app profiles and
+`iOS 16.7.16` (`20H392`) OS build ID alongside `48.0.0`, `47.9.0`,
+and `47.1.0` (`IOS_APP_VERSION` remains `"48.0.0"` for backwards compatibility).
 Call `client.refresh_device_guard()` (or pass `enroll(include_dsign=True)`) on
 `IOSClient` / `AsyncIOSClient` to bootstrap or refresh `device_token` /
 `dtoken_sign` via `/service/2/dsign/` while preserving existing `guard_priv_d` /
@@ -408,6 +473,32 @@ regions (`DE`, `PL`, `FR`, `GB`, etc.) and EU IDCs route to
 `https://log16-normal-no1a.tiktokv.eu/service/2/dsign/` with automatic one-shot
 alternate-host retry on `HTTP 403` (verified live on `DE` and `PL`: `HTTP 200`,
 `device_token` + `dtoken_sign` issued).
+
+#### iOS `48.3.0` pure-HTTP publishing & session parity (`v0.9.3`–`v0.9.9`)
+
+- **Photo & Live Photo carousels (live-verified on imported iOS sessions through prod sign-service):**
+  `upload_photo(..., photo_payload_mode="v084", gzip_body=True)` (sync + async)
+  sends `x-bd-content-encoding: gzip` with plain-body signing and
+  `X-SS-STUB=MD5(plain)` to `/aweme/v1/create/photo/` (default remains plain).
+  Supports mixed static + `LivePhotoSlide` carousels (`.pvt` bundles or
+  `(still, motion)` pairs). Verified live against prod (`status_code=0`,
+  `bd-tt-error-code=0`).
+- **Video publishing (live-verified on imported iOS sessions through prod sign-service):**
+  `upload_video(..., video_parity=True, gzip_body=True)` enables iOS `48.3.0`
+  write wire parity (`x-common-params-v2`, gzip body, form serialization, and
+  omitting the spurious `rpc-persist-pyxis-policy-1` header).
+- **Network/store region alignment & session hydration:**
+  `IOSDevice.set_network_region("DE")` and
+  `IOSClient.from_session(..., build="48.3.0", network_region="DE")` align
+  `residence` / `current_region` / `sys_region` / PNS with the proxy egress
+  country without altering the account's store region. `IOSDevice.from_dict` and
+  `SessionBundle` preserve `raw_cookie_header`, split geo/content/PNS fields,
+  `store_country_sign`, and `useastred` IDC routing.
+- **Delete parity:** `VideoAPI.delete()` / `AsyncVideoAPI.delete()` now route
+  through `write=True` and send `delete_type=1` matching live iOS `48.3.0` deletes.
+- **Search stream:** `SearchAPI.general_stream()` (and
+  `SearchAPI.general(endpoint="auto"|"legacy"|"stream")`) posts to
+  `/aweme/v2/search/general/stream/` with legacy fallback.
 
 On Android, `RemoteSigner.sign` / `AsyncRemoteSigner.sign` (and
 `MobileTransport` / `AsyncMobileTransport`) forward optional `aid` and
@@ -453,6 +544,8 @@ Need higher throughput or dedicated capacity? Ping [`@mxmtkchk`](https://t.me/mx
 
 Runnable end-to-end examples live in [`examples/`](examples/):
 
+- [`ios_publish_and_idv.py`](examples/ios_publish_and_idv.py) — import an iOS `48.3.0` session with `network_region`, publish a photo (`photo_payload_mode="v084"`, `gzip_body=True`), `LivePhotoSlide` carousel, or video (`video_parity=True`, `gzip_body=True`), and handle Passport `2135` (`IdentityVerificationRequired`, `idv_challenges()`, `idv_authenticate()`, `replay_login()`).
+- [`ios_live_photo_carousel.py`](examples/ios_live_photo_carousel.py) — pure-HTTP iOS mixed static + Live Photo carousel publisher with post-publish `verify_live_photo_slide` verification.
 - [`fleet_stats_collector.py`](examples/fleet_stats_collector.py) — bulk creator-profile, video-stats and transcript collector built on `JsonAccountStore`, `AsyncAccountFleet` and the reusable `tiktokflow.fleet_stats` helpers (`from tiktokflow import fleet_stats`).
 - [`upload_video_proxy.py`](examples/upload_video_proxy.py) — upload a local video through one proxy or a rotating HTTP/SOCKS5 pool, sync or async, with quota reporting and dry-run validation.
 - [`direct_post_publish.py`](examples/direct_post_publish.py) — zero-device OAuth Direct Post CLI (`--creator-info`, `--video-file`, `--publish-id`, `--poll-status`, `--dry-run`; uses `TIKTOK_OAUTH_ACCESS_TOKEN` or `TIKTOK_ACCESS_TOKEN`, safe read-only default).

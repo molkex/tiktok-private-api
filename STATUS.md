@@ -15,11 +15,13 @@ With just an API key — no phone, no emulator, no login — these work: all pub
 media to storage.
 
 These do **not** work zero-device, no matter how the request is shaped — they
-need a real logged-in device running the app:
+need a real logged-in device running the app (or, for video publishing without
+a mobile session, TikTok's official OAuth `DirectPostAPI`):
 
-- add-engagement: `follow`, `like`, `repost`, `comment.publish`, `comment.digg`, `video.collect`
-- publishing a post (`create`) and editing your own profile fields
-- fresh account registration (device-trust wall)
+- add-engagement: `follow`, `like`, `repost`, `comment.publish`, `comment.digg`, `video.collect` (use `HybridOracleClient` for guaranteed engagement persistence)
+- editing your own profile fields without a logged-in session
+- publishing a post without a logged-in session (use imported iOS `48.3.0` sessions or official OAuth `DirectPostAPI` for zero-device video publishing)
+- fresh account registration (device-trust / Play Integrity wall)
 
 The call returns `status_code: 0` and looks successful, but TikTok silently
 drops it unless it came from an on-device execution context. That is the wall.
@@ -49,16 +51,16 @@ Access levels:
 |---|---|---|---|
 | **feed** | ✅ `for_you`, `iter_for_you` (sync & async auto-pagination) | ✅ `following`, `friends` | — |
 | **user** | ✅ `profile_other` (`username`, `sec_user_id`, and `user_id` with automatic web/share fallback), `by_id`, `resolve_username`, `info`, `followers` / `following`, `iter_followers` / `iter_following` (`aid=1988` `web_api` fallbacks) | ✅ `block`, `unblock` | ✅ `profile_self`, `settings`, edits (`nickname`, `signature`, `avatar`, `privacy`, `dm_privacy`, `link_social`) — server throttles rapid edits |
-| **video** | ✅ `detail`, `multi_detail`, `stats`, `related`, `public_posts`, `iter_public_posts` (`creator_embed` / authenticated `my_posts`), `transcript` (WebVTT parser + `subtitleInfos` fallback), `download` | 🔴 `collect` (returns ok, does not persist) | ✅ `my_posts`, `iter_my_posts`, `favorites`, `liked`, `watch_history`, `collections`, `insights`, `delete`, `pin`, `unpin` |
-| **search** | ✅ `suggestions` (USDS fallback), `hot_list` (USDS fallback), `users`, `videos` / `hashtags` (`web_fallback=True`) | 🟡 `general`, `videos`, `music`, `hashtags` (often empty without login; `videos`/`hashtags` fall back to Web) | ✅ `search_history` |
+| **video** | ✅ `detail`, `multi_detail`, `stats`, `related`, `public_posts`, `iter_public_posts` (`creator_embed` / authenticated `my_posts`), `transcript` (WebVTT parser + `subtitleInfos` fallback), `download` | 🔴 `collect` (returns ok, does not persist) | ✅ `my_posts`, `iter_my_posts`, `favorites`, `liked`, `watch_history`, `collections`, `insights`, `delete` (`write=True`, `delete_type=1`, iOS `48.3.0` parity), `pin`, `unpin` |
+| **search** | ✅ `suggestions` (USDS fallback), `hot_list` (USDS fallback), `users`, `videos` / `hashtags` (`web_fallback=True`) | 🟡 `general`, `general_stream` (`POST /aweme/v2/search/general/stream/` with legacy fallback), `videos`, `music`, `hashtags` (often empty without login; `videos`/`hashtags` fall back to Web) | ✅ `search_history` |
 | **music** | ✅ `detail`, `videos`, `search`, `hot` (USDS), `recommended` (`/aweme/v1/music/choices/`) | — | ✅ `collect`, `collection`, `user_collected` |
 | **comment** | ✅ `list`, `iter_list`, `replies` (`aid=1988` `web_api` fallbacks) | 🔴 `publish`, `digg` (pure HTTP drops; use `HybridOracleClient`) | ✅ `delete`, `pin`, `unpin` |
 | **social** | ✅ `digg_list` | 🔴 `follow`, `like`, `repost`, `dislike`<br>✅ `unfollow`, `unlike`, `unrepost`, `block`, `remove_follower` (removals persist) | ✅ `friend_list`, `recommend_users` |
 | **live** | 🟡 `recommend` (`/webcast/feed/` — W55-B PL residential check returned HTTP 200 empty body / USDS `{"code":100000}`; Live WS remains provisional pending US/GB residential proxy + live capture), `check_alive`, `gift_list`, `search` | 🟡 `room_enter`, `room_info`, `comment_list`, `comment_send`, `like`, `gift_send`, `room_audience` (migrated to `/webcast/*`) | ✅ `room_create`, `room_finish` (`/webcast/room/create/`, `/webcast/room/ping/anchor/`) |
 | **dm** | — | ✅ `send` · 🟡 `send_media`, `mute`, `delete_*`, `recall`, `stranger_*` (not re-verified) | ✅ `conversations`, `messages`, `unread_count`, `mark_read` |
-| **upload** | — | — | ✅ `creator_info`, `upload_video` (VOD + opt-in `validate_video_file`), `upload_photo` (ImageX) — sync & `AsyncUploadAPI` 100% parity (creator account required); privacy modes 0/1/2/4 and create payload parity fixed for iOS+Android; plus OAuth `DirectPostAPI` / `AsyncDirectPostAPI` |
+| **upload** | — | — | ✅ `creator_info`, `upload_video` (VOD + opt-in `validate_video_file`, `video_parity=True`, `gzip_body=True`), `upload_photo` (ImageX, `LivePhotoSlide`, opt-in `photo_payload_mode="v084"` + `gzip_body=True`) — sync & `AsyncUploadAPI` 100% parity; iOS `48.3.0` publish **live-verified** on imported sessions through prod sign-service; plus multi-account OAuth `DirectPostAPI` / `AsyncDirectPostAPI` / `DirectPostQueue` |
 | **notice** | — | — | ✅ `multi`, `count`, `inbox`, `delete`, `shield` |
-| **passport** | — | ✅ `email_login`, `sms_login`, `user_login`, `mobile_login`, `oauth_login`, `qr_*` (sessions)<br>🟡 `email_register` + `register_email_account()` flow (mailbox -> code -> register -> enroll), local slide-captcha solver; device-trust wall still rejects many fresh IPs<br>🔴 `register_mobile`, `register_username` (captcha + device-trust wall, pure HTTP success rate is very low) | ✅ `change_password`, `TOTP`, `logout`, `refresh_session`, `switch_account` |
+| **passport** | — | ✅ `email_login`, `sms_login`, `user_login`, `mobile_login`, `oauth_login`, `qr_*` (sessions; iOS `48.3.0` keeps `aid`/`app_name` in query + `X-Argus` to avoid false `1011`)<br>🟡 `IdentityVerificationRequired` (`2135`): `idv_challenges()` **live-verified**; full `idv_authenticate()` + `replay_login()` **offline tests only**<br>🟡 `email_register` + `register_email_account()` flow (mailbox -> code -> register -> enroll), local slide-captcha solver; device-trust wall still rejects many fresh IPs<br>🔴 `register_mobile`, `register_username` (captcha + device-trust wall, pure HTTP success rate is very low) | ✅ `change_password`, `TOTP`, `logout`, `refresh_session`, `switch_account` |
 | **shop** | 🟡 `product_detail`, `product_reviews`, `seller_products`, `seller_info`, `search_products` (`ShopAPI` / `AsyncShopAPI`; W55-B PL residential check returned HTTP 200 empty body / USDS `{"code":100000}`; provisional pending US/GB residential proxy + live capture) | — | — |
 
 ## Known dead ends on pure HTTP
@@ -131,9 +133,9 @@ For guaranteed engagement persist (`follow`/`unfollow`/`like`/`unlike`/`comment`
 pass `oracle="http://127.0.0.1:8920"` (`HybridOracleClient` / `AsyncHybridOracleClient`,
 live-verified on a real Android Pixel 4 device).
 
-## OAuth Direct Post (`v0.7.0`)
+## OAuth Direct Post (`v0.7.0`–`v0.9.5`)
 
-`DirectPostAPI` and `AsyncDirectPostAPI` (`tiktokflow.api.direct_post`) wrap TikTok's official [Direct Post API](https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post) using a creator's OAuth `video.publish` token independently of mobile sessions, cookies, or signing keys. Local HTTP transport tests verify creator limits, chunk boundaries, transfer failures, and `get_status()`; live publication remains unverified.
+`DirectPostAPI` and `AsyncDirectPostAPI` (`tiktokflow.api.direct_post`) wrap TikTok's official [Direct Post API](https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post) using a creator's OAuth `video.publish` token independently of mobile sessions, cookies, or signing keys. As of `v0.9.5`, `tiktokflow.api.direct_post_oauth` adds multi-account refresh-token storage (`chmod 600` JSON + secret masking), automatic refresh with rotation, `DirectPostQueue` / `AsyncDirectPostQueue` (retries + status polling), CLI `direct-post-accounts` + `--account` / `--accounts-file`, and MCP `account` / `accounts_file` arguments. Local HTTP transport tests verify creator limits, chunk boundaries, transfer failures, token refresh, queueing, and `get_status()`; live publication remains unverified.
 
 ## Platforms & DX
 
@@ -143,7 +145,7 @@ live-verified on a real Android Pixel 4 device).
 | transport | ✅ sync + async (`bare=True` MSSDK, `AsyncUploadAPI` VOD/ImageX parity, 100% parity) | ✅ sync + async (100% parity) |
 | 13 API modules | ✅ same for both (incl. `effect`, `/webcast/*` `live`, `transcript`/`download`/`iter_*`, `validate_video_file`) | ✅ same for both |
 | engagement writes | ✅ `HybridOracleClient` / `AsyncHybridOracleClient` (live-verified) | 🟡 reads/enrollment live; UI oracle Android-only |
-| CLI & MCP | ✅ `tiktokflow` (`user`, `video`, `search`, `feed`, `user-posts`, `creator-posts`, `full-profile`, `managed-profile`, `managed-comments`, `managed-video-detail`, `managed-transcript`, `comments`, `transcript`, `trending`, `music`, `hashtag`, `quota`, `doctor`, `live-decode`, `direct-post-creator-info`, `direct-post-status`, `direct-post-publish`) & `tiktokflow-mcp` (26 tools, `[mcp]`) | ✅ same (`--platform ios`) |
+| CLI & MCP | ✅ `tiktokflow` (`user`, `video`, `search`, `feed`, `user-posts`, `creator-posts`, `full-profile`, `managed-profile`, `managed-comments`, `managed-video-detail`, `managed-transcript`, `comments`, `transcript`, `trending`, `music`, `hashtag`, `quota`, `doctor`, `live-decode`, `direct-post-accounts`, `direct-post-creator-info`, `direct-post-status`, `direct-post-publish`) & `tiktokflow-mcp` (26 tools, `[mcp]`) | ✅ same (`--platform ios`) |
 | Web & Fleet | ✅ `WebClient` / `AsyncWebClient` (full read, media, and iterator parity); OS-agnostic `AccountStore` (`Memory` / `Json` / `Redis` / `Postgres`), `AsyncAccountFleet`, and unified `from_session()` across all 4 mobile clients | ✅ same |
 | select | `TikTokAPI(platform="android")` (default) | `TikTokAPI(platform="ios")` |
 
@@ -153,6 +155,20 @@ live-verified on a real Android Pixel 4 device).
 - **Quota DX:** Signing responses carry `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, `X-Quota-Reset` (`signer.last_quota`), warn once at `<= 20%` remaining, and raise `QuotaExceededError` (subclass of `RateLimitError`) on HTTP `402`. Run `tiktokflow doctor` to verify key, quota, and live reads.
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
+
+## Platform updates (`v0.9.5`–`v0.9.10`)
+
+- **iOS `48.3.0` pure-HTTP publishing & session parity (live-verified on imported iOS sessions through prod sign-service):**
+  - `upload_photo(..., photo_payload_mode="v084", gzip_body=True)` (sync + async) sends `x-bd-content-encoding: gzip` with plain-body signing and `X-SS-STUB=MD5(plain)` to `/aweme/v1/create/photo/` (default remains plain). Verified live against prod (`status_code=0`, `bd-tt-error-code=0`).
+  - `upload_video(..., video_parity=True, gzip_body=True)` enables iOS `48.3.0` write wire parity (`x-common-params-v2`, gzip body, form serialization, removing spurious `rpc-persist-pyxis-policy-1`).
+  - `LivePhotoSlide` mixed carousels (`.pvt` bundles or `(still, motion)` pairs) keep static slides untouched with zero VOD calls.
+  - `IOSDevice.set_network_region()` and `IOSClient.from_session(..., network_region=...)` align `residence` / `current_region` / `sys_region` / PNS with proxy egress without changing store region. `IOSDevice.from_dict` and `SessionBundle` preserve `raw_cookie_header`, split geo/content/PNS fields, `store_country_sign`, and `useastred` IDC routing.
+  - `VideoAPI.delete()` / `AsyncVideoAPI.delete()` route through `write=True` with `delete_type=1` matching live iOS `48.3.0` deletes.
+- **iOS `48.3.0` Passport login + IDV `2135` (`v0.9.7`–`v0.9.10`):**
+  - Keeps `aid`/`app_name` in query and `aid` in `X-Argus` on live `48.3.0` login requests (fixes false `1011 Account doesn't exist`).
+  - Parses `x-tt-verify-idv-decision-conf`, attaches `resp["idv"]`, excludes `2135` from captcha detection, and adds `IdentityVerificationRequired` + `raise_if_idv()`, `idv_factors()` / `idv_factor()`, `idv_challenges()` (**live-verified**), `idv_authenticate()` (`POST /passport/aaas/authenticate/`), and `replay_login()` (**offline tests only** for full completion + replay).
+- **Multi-account OAuth `DirectPostAPI` (`v0.9.5`, offline tests):** `DirectPostQueue` / `AsyncDirectPostQueue`, owner-only (`chmod 600`) JSON token store with refresh rotation and secret masking, `tiktokflow direct-post-accounts`, `--account` / `--accounts-file` CLI flags, and MCP `account` / `accounts_file` parameters.
+- **`SearchAPI.general_stream()` (`v0.9.5`):** `POST /aweme/v2/search/general/stream/` with `search_stream` common params (28 keys) and legacy fallback (`SearchAPI.general(endpoint="auto"|"legacy"|"stream")`).
 
 ## Platform updates (`v0.8.7`–`v0.9.1`)
 
@@ -201,6 +217,8 @@ All five managed reads are public REST (`GET /v1/data/creator_posts`, `/v1/data/
 ## Examples & fleet helpers (`v0.8.1`)
 
 `tiktokflow/fleet_stats.py` is part of the installed package and imports cleanly with `from tiktokflow import fleet_stats`. Runnable examples live in [`examples/`](examples/):
+
+- [`ios_publish_and_idv.py`](examples/ios_publish_and_idv.py) — import an iOS `48.3.0` session with `network_region`, publish photo (`photo_payload_mode="v084"`, `gzip_body=True`), `LivePhotoSlide` carousel, or video (`video_parity=True`, `gzip_body=True`), and handle Passport `2135` (`IdentityVerificationRequired`, `idv_challenges()`, `idv_authenticate()`, `replay_login()`).
 
 - [`creator_monitor.py`](examples/creator_monitor.py) — poll creators for new posts, persist seen `aweme_id`s in JSON state, and deliver each new post as a webhook POST or JSONL (`--once`, `--dry-run`, `--backend signer|web`). Uses `RemoteSigner.creator_posts` (or `WebClient` fallback); CLI: `tiktokflow creator-posts @handle --count 20` (all plans incl. Free; 2 quota units per page).
 
