@@ -19,7 +19,7 @@ API_KEY = "test-api-key-do-not-log"
 BASE_ACTIVATION = {
     "id": 11675484,
     "site": "tiktok.com",
-    "email": "azpaniqogom64@gmail.com",
+    "email": "testuser@example.com",
     "status": "WAIT",
     "value": None,
     "message": None,
@@ -226,7 +226,7 @@ class HeroSmsPollingTests(unittest.TestCase):
         self.assertEqual(mb.status, "READY")
         logs = "\n".join(cm.output)
         self.assertNotIn("483920", logs)
-        self.assertNotIn("azpaniqogom64@gmail.com", logs)
+        self.assertNotIn("testuser@example.com", logs)
         self.assertNotIn(API_KEY, logs)
 
     def test_wait_code_from_message_and_nested_value(self):
@@ -398,12 +398,12 @@ class HeroSmsPollingTests(unittest.TestCase):
 
 class HeroSmsMaskingTests(unittest.TestCase):
     def test_mask_email(self):
-        self.assertEqual(mask_email("azpaniqogom64@gmail.com"), "a***@gmail.com")
+        self.assertEqual(mask_email("testuser@example.com"), "t***@example.com")
         self.assertEqual(mask_email(""), "")
 
     def test_mask_text(self):
-        s = mask_text("mail azpaniqogom64@gmail.com code 123456")
-        self.assertIn("a***@gmail.com", s)
+        s = mask_text("mail testuser@example.com code 123456")
+        self.assertIn("t***@example.com", s)
         self.assertNotIn("123456", s)
 
 

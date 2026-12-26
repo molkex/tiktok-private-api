@@ -24,22 +24,22 @@ from tiktokflow.core.network_policy import (
 from tiktokflow.ios.device import IOSDevice
 
 PL_RESIDENTIAL = EgressInfo(
-    ip="193.108.10.20", country_code="PL", region="Mazovia", city="Kotuń",
+    ip="192.0.2.20", country_code="PL", region="Mazovia", city="Kotuń",
     isp="STIMO.NET SP. Z O.O.", org="STIMO.NET SP. Z O.O.", asn="AS202050 STIMO.NET",
     timezone="Europe/Warsaw", is_hosting=False, is_proxy_vpn=False, is_mobile=False, latency_ms=180,
 )
 PL_MOBILE = EgressInfo(
-    ip="79.184.243.23", country_code="PL", region="Silesia", city="Katowice",
+    ip="198.51.100.23", country_code="PL", region="Silesia", city="Katowice",
     isp="Orange Polska", org="Orange Polska Spolka Akcyjna", asn="AS5617 Orange Polska",
     timezone="Europe/Warsaw", is_mobile=True, latency_ms=210,
 )
 PL_DATACENTER = EgressInfo(
-    ip="217.182.74.70", country_code="PL", region="Mazovia", city="Warsaw",
+    ip="203.0.113.70", country_code="PL", region="Mazovia", city="Warsaw",
     isp="OVH SAS", org="OVH Sp. z o. o", asn="AS16276 OVH SAS",
     timezone="Europe/Warsaw", is_hosting=True, latency_ms=40,
 )
 GB_RESIDENTIAL = EgressInfo(
-    ip="86.167.1.2", country_code="GB", region="England", city="Northampton",
+    ip="203.0.113.2", country_code="GB", region="England", city="Northampton",
     isp="BT Public Internet Service", org="British Telecommunications", asn="AS2856 British Telecommunications",
     timezone="Europe/London", latency_ms=90,
 )
@@ -62,7 +62,7 @@ class TestRedaction:
         assert mask_proxy_url("") == ""
 
     def test_mask_ip(self) -> None:
-        assert mask_ip("79.184.243.23") == "79.184.x.x"
+        assert mask_ip("198.51.100.23") == "198.51.x.x"
         assert mask_ip("2001:db8:abcd::1") == "2001:db8::x"
         assert mask_ip("") == ""
 
@@ -99,8 +99,8 @@ class TestEgressInfo:
 
     def test_safe_dict_masks_ip(self) -> None:
         d = PL_MOBILE.safe_dict()
-        assert d["ip"] == "79.184.x.x"
-        assert "79.184.243.23" not in json.dumps(d)
+        assert d["ip"] == "198.51.x.x"
+        assert "198.51.100.23" not in json.dumps(d)
 
 
 class TestProbeEgress:
@@ -114,7 +114,7 @@ class TestProbeEgress:
             calls.append(url)
             assert proxy == "http://u:p@pool.example:10000"
             return {
-                "status": "success", "query": "193.108.10.20", "countryCode": "PL",
+                "status": "success", "query": "192.0.2.20", "countryCode": "PL",
                 "regionName": "Mazovia", "city": "Kotuń", "isp": "STIMO.NET", "org": "STIMO.NET",
                 "as": "AS202050 STIMO.NET", "proxy": False, "hosting": False, "mobile": False,
                 "timezone": "Europe/Warsaw",
@@ -135,7 +135,7 @@ class TestProbeEgress:
             if "ip-api" in url:
                 raise RuntimeError("blocked")
             return {
-                "success": True, "ip": "79.184.243.23", "country_code": "PL", "region": "Silesia",
+                "success": True, "ip": "198.51.100.23", "country_code": "PL", "region": "Silesia",
                 "city": "Katowice", "connection": {"isp": "Orange", "org": "Orange", "asn": 5617},
                 "timezone": {"id": "Europe/Warsaw"},
             }
@@ -245,7 +245,7 @@ class TestValidateRegistrationProfile:
     def test_probes_proxy_when_no_egress(self) -> None:
         def http_get(url: str, proxy: str | None, timeout: float) -> dict:
             assert proxy == "http://u:p@pool.example:10000"
-            return {"status": "success", "query": "217.182.74.70", "countryCode": "PL",
+            return {"status": "success", "query": "203.0.113.70", "countryCode": "PL",
                     "isp": "OVH SAS", "org": "OVH", "as": "AS16276 OVH SAS",
                     "hosting": True, "proxy": False, "mobile": False, "timezone": "Europe/Warsaw"}
 
@@ -323,7 +323,7 @@ class TestProxyPool:
 
     def test_one_account_per_proxy_and_ledger_has_no_secrets(self, tmp_path) -> None:
         ledger = tmp_path / "ledger.json"
-        mapping = {self.PROXY_A: self._payload("79.184.243.23"), self.PROXY_B: self._payload("79.184.243.24")}
+        mapping = {self.PROXY_A: self._payload("198.51.100.23"), self.PROXY_B: self._payload("198.51.100.24")}
         pool = ProxyPool([self.PROXY_A, self.PROXY_B], ledger_path=ledger, http_get=self._getter(mapping))
         lease = pool.lease("acc-1", country="PL")
         assert lease.proxy == self.PROXY_A
@@ -353,9 +353,9 @@ class TestProxyPool:
 
     def test_country_and_datacenter_filter(self) -> None:
         mapping = {
-            self.PROXY_A: self._payload("86.167.1.2", cc="GB"),
-            self.PROXY_B: self._payload("217.182.1.1", cc="PL", hosting=True),
-            self.PROXY_C: self._payload("193.108.10.20", cc="PL"),
+            self.PROXY_A: self._payload("203.0.113.2", cc="GB"),
+            self.PROXY_B: self._payload("203.0.113.1", cc="PL", hosting=True),
+            self.PROXY_C: self._payload("192.0.2.20", cc="PL"),
         }
         pool = ProxyPool([self.PROXY_A, self.PROXY_B, self.PROXY_C], http_get=self._getter(mapping))
         lease = pool.lease("acc-1", country="PL")
@@ -364,7 +364,7 @@ class TestProxyPool:
 
     def test_cooldown(self) -> None:
         now = [1000.0]
-        mapping = {self.PROXY_A: self._payload("79.184.243.23")}
+        mapping = {self.PROXY_A: self._payload("198.51.100.23")}
         pool = ProxyPool([self.PROXY_A], max_accounts_per_proxy=2, cooldown_s=600.0,
                          clock=lambda: now[0], http_get=self._getter(mapping))
         pool.lease("acc-1")
@@ -375,14 +375,14 @@ class TestProxyPool:
 
     def test_records_new_egress_ip_when_login_rotates_egress(self) -> None:
         # same login keeps working if the exit IP changed (sticky pool rotated)
-        mapping = {self.PROXY_A: self._payload("79.184.243.23"), self.PROXY_B: self._payload("79.184.243.24")}
+        mapping = {self.PROXY_A: self._payload("198.51.100.23"), self.PROXY_B: self._payload("198.51.100.24")}
         pool = ProxyPool([self.PROXY_A, self.PROXY_B], http_get=self._getter(mapping))
         pool.lease("acc-1")
-        mapping[self.PROXY_A] = self._payload("79.184.243.24")
+        mapping[self.PROXY_A] = self._payload("198.51.100.24")
         # A is burned for new accounts, B now exits on .24 which no other account used -> allowed
         lease = pool.lease("acc-2")
         assert lease.proxy == self.PROXY_B
-        assert lease.egress.ip_hash == EgressInfo(ip="79.184.243.24").ip_hash
+        assert lease.egress.ip_hash == EgressInfo(ip="198.51.100.24").ip_hash
 
     def test_probe_failure_rejected_for_geo_leads(self) -> None:
         def http_get(url: str, proxy: str | None, timeout: float) -> dict:

@@ -68,7 +68,7 @@ hash only.
 | **Same hardware everywhere** | 9/10 saved iOS states were `iPhone15,2` / iOS 18.1 / PL / Warsaw / Orange; W102-A a1 used legacy `iPhone9,4/15.8.8` | farm-like uniformity + legacy JB device. Factory varies model, OS, carrier, timezone per seed. |
 | **Same proxy IP** | W99-F and W101-A shared one PL residential proxy id; W101-C run1/run2 shared another; W102-A used a third | accounts on the same IP are linkable at network level even with distinct devices. Use a fresh egress IP per account where possible. |
 | **Synthetic f24** | W102-A: synthetic `f24` → `device_register` returns `device_id=0`; synthetic `f16/f32` with genuine `f24` passed | f24 is server-validated at device_register. Do not hand-craft/replace f24. |
-| **Android 48.2.4 enroll** | W102-B/W103-A: fresh prod enroll returned empty f24 (`get_seed status 13`); own fresh f24 was rejected by `send_email_code`, old W99-A f24 was accepted | private-core signer blocker; never “fix” by borrowing another device's f24. |
+| **Android 48.2.4 enroll** | W102-B/W103-A: fresh prod enroll returned empty f24 (`get_seed status 13`); own fresh f24 was rejected by `send_email_code`, old W99-A f24 was accepted | signer-server blocker; never “fix” by borrowing another device's f24. |
 
 ## 2. Fresh-device rules (`RegistrationProfileFactory`)
 

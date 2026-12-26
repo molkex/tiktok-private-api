@@ -1,8 +1,7 @@
 # iOS zero-device / jailbreak / emulator / debug audit (W100-B)
 
-Date: 2026-12-26. Scope: `public-sdk` zero-device iOS profile + `private-core` X-Argus signer
-defaults and `tools/ios_spoof/jb_hide.m`. Redacted: no tokens, cookies, device ids, keys or UDIDs
-are reproduced here. No device/Frida runs were performed.
+Date: 2026-12-26. Scope: `public-sdk` zero-device iOS profile and X-Argus signer defaults.
+Redacted: no tokens, cookies, device ids, keys or UDIDs are reproduced here.
 
 ## 1. TL;DR
 
@@ -17,13 +16,12 @@ are reproduced here. No device/Frida runs were performed.
 - The remaining jailbreak risk is **not a field name** but **default values captured on the
   jailbroken, device-flagged iPhone 7+** and reused by the private signer for every zero-device
   iOS 48.3 request: `X-Argus f23` fallback `D111AP` + fixed `f2/f4/f5`, and static
-  `f16/f18/f24/f32` session tokens. These live in `private-core` and are listed in §5 for a
+  `f16/f18/f24/f32` session tokens. These are signer defaults and are listed in §5 for a
   follow-up (not changed here).
 - On-device `jb_hide.m` covered the known Dopamine/preboot/`sysctl`/`getenv` vectors but had gaps
   (`open/openat` defined but not hooked, `KERN_PROC_ALL` did not clear `P_TRACED`, no
   `sysctlbyname`/`kern.bootargs`, short DYLD list, IPv4-only frida port block, no dyld header/slide
-  hiding). A safe patch is in `/private/tmp/w100b/jb_hide.m.patch`; it is not a complete stealth
-  guarantee (see §6).
+  hiding). A safe patch is outlined in §4; it is not a complete stealth guarantee (see §6).
 
 ## 2. What actually goes on the wire (zero-device iOS)
 
@@ -57,7 +55,7 @@ are reproduced here. No device/Frida runs were performed.
   `sign_count`, `mode=register`. Only `hw_model` reaches X-Argus `f23.1`; `mssdk`/`record` feed
   session/attestation fields.
 
-### 2.2 X-Argus protobuf `f1..f36` (iOS 48.x, from `private-core/tiktokflow/signing/common/protobuf.py`)
+### 2.2 X-Argus protobuf `f1..f36` (iOS 48.x)
 
 | Field | Content | Device/JB relevance |
 |---|---|---|
@@ -117,7 +115,7 @@ Known non-JB consistency caveats (not changed): `IPHONE_MODELS` has 11 models wi
 Zero-device random defaults never hit this. `SystemProfile.rom_compile_utc` is a fixed 2023
 timestamp for every OS version. These are spoof-consistency issues, not JB leaks.
 
-## 3. Fixes applied (public-sdk worktree)
+## 3. Fixes applied (public-sdk)
 
 - `tiktokflow/ios/register.py`: `is_jailbroken: 0`, `is_upgrade_user: 0` (integer AppLog flags).
 - `tiktokflow/core/audit.py`: `audit_device()` now fails on iOS jailbreak markers
@@ -141,8 +139,7 @@ sshd/etc.; `sysctl` P_TRACED clear for `KERN_PROC_PID`, process-name renaming fo
 `connect` block for IPv4 Frida/SSH ports; `_dyld_get_image_name`; `canOpenURL` scheme hiding;
 VPN interface/proxy `__SCOPED__` hiding; locale/timezone/carrier/storefront/IDFV spoofs.
 
-Gaps found and patched (patch file `/private/tmp/w100b/jb_hide.m.patch`, syntax-checked with
-`clang -fsyntax-only`; **not compiled/installed**):
+Gaps found and patched (syntax-checked with `clang -fsyntax-only`; **not compiled/installed**):
 
 - `hook_open` existed but was never installed; added `open`, `open$UNIX2003`, `openat`,
   `openat$UNIX2003`, `fstatat`, `fstatat$INODE64`, `realpath`, `stat$INODE64`/`lstat$INODE64`/
@@ -174,9 +171,9 @@ Residual gaps (not patched, documented for on-device):
   leaves jailbreak process state if TikTok inspects lower-level ports beyond the hooks.
 - `jb_hide.json` and the dylib remain under `/var/jb/...`; if TikTok reads raw files via an
   un-hooked syscall (`__open`, `openbyid`, `getattrlist`, `statx`-style) the path hooks are bypassed.
-- The on-device install path (`ios_provision.py` / `tt_inst` / `/var/mobile/Media/...`) itself lives
-  outside TikTok's sandbox, but a decompiled/re-signed IPA or plain `tt_inst` install changes the
-  code-signing team/bundle environment; prefer stock App Store install when possible.
+- The on-device install path itself lives outside TikTok's sandbox, but a decompiled/re-signed
+  IPA or non-store install changes the code-signing team/bundle environment; prefer stock App
+  Store install when possible.
 
 ## 5. Recommendations for the private signer (zero-device)
 
@@ -193,7 +190,7 @@ Residual gaps (not patched, documented for on-device):
    genuine non-jailbroken iPhone on a current model/OS to validate per-model f23 values before
    using them as defaults.
 3. **Capture a genuine non-jailbroken iPhone baseline.** All available raw/decoded Argus captures
-   (W62, W66, W69–W83, `frida/captures/ios_device_register_body.txt`, exported session) are from
+   (W62, W66, W69–W83, exported session) are from
    the same jailbroken iPhone 7+ (some with `jb_hide`/Frida/safe-mode history). There is no
    clean-device raw capture in either repo, so the comparison "genuine non-JB vs our iPhone" is
    currently not possible byte-for-byte; at minimum record one clean-device register + 48.3

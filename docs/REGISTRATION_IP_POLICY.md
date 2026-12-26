@@ -163,7 +163,7 @@ Proxy.Market inventory endpoints used for planning (token from env/secret
 store, never logged): `/dev-api/v2/packages/{token}`,
 `/dev-api/v2/products/{token}?type=resident&country=pl`,
 `/dev-api/v2/package/countries/{token}`, `/dev-api/v2/package/create-proxy/{token}`
-(`country`, `rotation=-1` for sticky). Reuse `tools/ios_spoof/proxy_market.py`
+(`country`, `rotation=-1` for sticky). Reuse the Proxy.Market client
 on the ops side (private repo); keep only `ProxyPool`/ledger in the SDK.
 
 ## 7. Minimal A/B plans for the next live check
