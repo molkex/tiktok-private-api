@@ -2912,11 +2912,33 @@ class AsyncDMAPI:
     def __init__(self, transport: AsyncMobileTransport):
         self._t = transport
 
-    async def conversations(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
-        from .dm import _normalize_im_response
-        return _normalize_im_response(await self._t.get("/v1/conversation/list/", params={
-            "cursor": cursor, "count": count,
-        }, proto_mode="generic"))
+    async def conversations(
+        self,
+        *,
+        cursor: int = 0,
+        count: int = 20,
+        inbox_type: int = 0,
+    ) -> dict[str, Any]:
+        from .dm import (
+            _CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            _IM_HEADERS,
+            _build_im_request,
+            _decode_init_v2_response,
+        )
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            body_field=_CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            body_fields={1: cursor, 2: count},
+            inbox_type=inbox_type,
+        )
+        return _decode_init_v2_response(await self._t.post(
+            "/v1/message/get_by_user_init/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     async def conversation_detail(self, conversation_id: str) -> dict[str, Any]:
         from .dm import _normalize_im_response
@@ -2969,9 +2991,27 @@ class AsyncDMAPI:
             payload["read_index"] = read_index
         return _normalize_im_response(await self._t.post("/v3/conversation/mark_read/", data=payload, full_sign=True, proto_mode="generic"))
 
-    async def unread_count(self) -> dict[str, Any]:
-        from .dm import _normalize_im_response
-        return _normalize_im_response(await self._t.get("/v1/client/unread_count/", proto_mode="generic"))
+    async def unread_count(self, *, inbox_type: int = 0) -> dict[str, Any]:
+        from .dm import (
+            _CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            _IM_HEADERS,
+            _build_im_request,
+            _decode_unread_response,
+        )
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            body_field=_CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            body_fields={1: 0},
+            inbox_type=inbox_type,
+        )
+        return _decode_unread_response(await self._t.post(
+            "/v1/message/get_by_user_init/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     async def messages(
         self, conversation_id: str, *, cursor: int = 0, count: int = 20,
@@ -3091,11 +3131,34 @@ class AsyncDMAPI:
             "conversation_id": conversation_id, "message_id": message_id,
         }, full_sign=True, proto_mode="generic"))
 
-    async def stranger_conversations(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
-        from .dm import _normalize_im_response
-        return _normalize_im_response(await self._t.get("/v1/stranger/get_conversation_list/", params={
-            "cursor": cursor, "count": count,
-        }, proto_mode="generic"))
+    async def stranger_conversations(
+        self,
+        *,
+        cursor: int = 0,
+        count: int = 20,
+        inbox_type: int = 0,
+    ) -> dict[str, Any]:
+        from .dm import (
+            _CMD_GET_STRANGER_CONVERSATIONS,
+            _IM_HEADERS,
+            _REQUESTBODY_FIELD_GET_STRANGER_CONVERSATIONS,
+            _build_im_request,
+            _decode_stranger_list_response,
+        )
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_STRANGER_CONVERSATIONS,
+            body_field=_REQUESTBODY_FIELD_GET_STRANGER_CONVERSATIONS,
+            body_fields={1: cursor, 2: count},
+            inbox_type=inbox_type,
+        )
+        return _decode_stranger_list_response(await self._t.post(
+            "/v1/stranger/get_conversation_list/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     async def stranger_messages(
         self, conversation_id: str, *, cursor: int = 0, count: int = 20,

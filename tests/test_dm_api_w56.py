@@ -323,6 +323,125 @@ class TestDMAPISendAndCloudToken(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["_http_status"], 200)
             self.assertEqual(res["_headers"], {"content-type": "application/x-protobuf"})
 
+    async def test_w93b_conversations_unread_and_stranger_use_im_protobuf_envelope(self) -> None:
+        conv_entry = ProtoBuf({
+            1: "0:1:100:200",
+            2: 1234567890123,
+            3: 1,
+            4: "tkt_abc",
+            7: 2,
+            8: 1,
+            11: 0,
+            13: 1700000000000,
+        }).to_buf()
+        badge_entry = ProtoBuf({1: 1234567890123, 2: 3}).to_buf()
+        init_body = ProtoBuf({
+            2: conv_entry,
+            3: 1700000000000000,
+            4: 5,
+            5: 0,
+            9: ProtoBuf({1: "0:1:100:200", 6: 7}).to_buf(),
+            10: badge_entry,
+        }).to_buf()
+        init_wire = ProtoBuf({
+            1: 203,
+            3: 0,
+            4: "OK",
+            6: ProtoBuf({203: init_body}).to_buf(),
+            7: "log_init_ok",
+        }).to_buf()
+        init_reply = decode_generic(init_wire)
+        init_reply["_http_status"] = 200
+
+        st = MagicMock()
+        st.device = MagicMock(
+            device_id="111",
+            channel="App Store",
+            device_platform="iphone",
+            device_type="iPhone",
+            os_version="18.0",
+            version_code="48.3.0",
+        )
+        st.post.return_value = dict(init_reply)
+
+        at = MagicMock()
+        at.device = st.device
+        at.post = AsyncMock(return_value=dict(init_reply))
+
+        cs = DMAPI(st).conversations(cursor=7, count=15, inbox_type=0)
+        ca = await AsyncDMAPI(at).conversations(cursor=7, count=15, inbox_type=0)
+        for res in (cs, ca):
+            self.assertEqual(res["status_code"], 0)
+            self.assertEqual(res["status_msg"], "OK")
+            self.assertEqual(res["log_id"], "log_init_ok")
+            self.assertEqual(len(res["conversations"]), 1)
+            c0 = res["conversations"][0]
+            self.assertEqual(c0["conversation_id"], "0:1:100:200")
+            self.assertEqual(c0["conversation_short_id"], 1234567890123)
+            self.assertEqual(c0["ticket"], "tkt_abc")
+            self.assertEqual(c0["badge_count"], 3)
+            self.assertEqual(res["total_unread_count"], 3)
+            self.assertEqual(res["next_cursor"], 5)
+            self.assertFalse(res["has_more"])
+            self.assertEqual(len(res["messages"]), 1)
+
+        sent_env = decode_raw(st.post.call_args.kwargs["content"])
+        self.assertEqual(sent_env[1], [203])
+        self.assertEqual(sent_env[6], [0])
+        self.assertEqual(sent_env[8][0][203][0][1], [7])
+        self.assertEqual(sent_env[8][0][203][0][2], [15])
+        self.assertEqual(st.post.call_args.args[0], "/v1/message/get_by_user_init/")
+        self.assertEqual(st.post.call_args.kwargs["headers"]["Content-Type"], "application/x-protobuf")
+
+        us = DMAPI(st).unread_count()
+        ua = await AsyncDMAPI(at).unread_count()
+        for res in (us, ua):
+            self.assertEqual(res["status_code"], 0)
+            self.assertEqual(res["unread_count"], 3)
+            self.assertEqual(res["per_conversation"], {"1234567890123": 3})
+
+        # Empty stranger list (ResponseBody.1000 == b"") decodes cleanly to [].
+        stranger_wire = ProtoBuf({
+            1: 1001,
+            3: 0,
+            4: "OK",
+            6: ProtoBuf({1000: b""}).to_buf(),
+            7: "log_stranger",
+        }).to_buf()
+        stranger_reply = decode_generic(stranger_wire)
+        st.post.return_value = dict(stranger_reply)
+        at.post = AsyncMock(return_value=dict(stranger_reply))
+
+        sts = DMAPI(st).stranger_conversations(cursor=0, count=20)
+        sta = await AsyncDMAPI(at).stranger_conversations(cursor=0, count=20)
+        for res in (sts, sta):
+            self.assertEqual(res["status_code"], 0)
+            self.assertEqual(res["conversations"], [])
+            self.assertFalse(res["has_more"])
+        sent_s = decode_raw(st.post.call_args.kwargs["content"])
+        self.assertEqual(sent_s[1], [1001])
+        self.assertEqual(sent_s[8][0][1000][0][2], [20])
+        self.assertEqual(st.post.call_args.args[0], "/v1/stranger/get_conversation_list/")
+
+    async def test_w93b_init_v2_handles_empty_inbox(self) -> None:
+        empty_body = ProtoBuf({3: 0, 4: 0, 5: 0, 6: 3}).to_buf()
+        empty_wire = ProtoBuf({
+            1: 203,
+            3: 0,
+            4: "OK",
+            6: ProtoBuf({203: empty_body}).to_buf(),
+            7: "log_empty",
+        }).to_buf()
+        st = MagicMock()
+        st.device = None
+        st.post.return_value = decode_generic(empty_wire)
+        res = DMAPI(st).unread_count(inbox_type=1)
+        self.assertEqual(res["status_code"], 0)
+        self.assertEqual(res["conversations"], [])
+        self.assertEqual(res["unread_count"], 0)
+        self.assertEqual(res["per_conversation"], {})
+        self.assertEqual(decode_raw(st.post.call_args.kwargs["content"])[6], [1])
+
 
 if __name__ == "__main__":
     unittest.main()

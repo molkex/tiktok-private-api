@@ -78,6 +78,184 @@ _REQUESTBODY_FIELD_SEND_MESSAGE = 1
 # IM RPCs, so the numbering is very likely mirrored 1:1).
 _RESPONSEBODY_FIELD_SEND_MESSAGE = 1
 
+# Confirmed live (W93-B, iOS 48.3.0, api16-normal-c-alisg.tiktokv.com):
+# ByteDance IM HTTP gateway dispatches strictly by protobuf Request.cmd
+# (Content-Type: application/x-protobuf). GET requests or unmapped/invalid cmd
+# values return Response{3: 200001, 4: "200001", 7: log_id}. The previous note
+# claiming IM was blocked account-wide with 200001 was caused by sending GETs
+# without the Request protobuf envelope.
+_CMD_GET_MESSAGES_BY_USER = 200
+_CMD_GET_MESSAGES_BY_USER_INIT_V2 = 203
+_CMD_GET_STRANGER_CONVERSATIONS = 1001
+_REQUESTBODY_FIELD_GET_STRANGER_CONVERSATIONS = 1000
+_IM_SDK_VERSION = "5.0.0"
+_IM_BUILD_NUMBER = "1000"
+_IM_HEADERS: dict[str, str] = {"Content-Type": "application/x-protobuf"}
+
+
+def _build_im_request(
+    transport: Any,
+    *,
+    cmd: int,
+    body_field: int | None = None,
+    body_fields: dict[int, Any] | None = None,
+    inbox_type: int = 0,
+    refer: int = 1,
+    sequence_id: int | None = None,
+) -> bytes:
+    """Build a ``com.bytedance.im.core.proto.Request`` protobuf envelope."""
+    seq = (
+        sequence_id
+        if sequence_id is not None
+        else int(time.time() * 1000) & 0x7FFFFFFF
+    )
+    fields: dict[int, Any] = {
+        1: cmd,
+        2: seq,
+        3: _IM_SDK_VERSION,
+        5: refer,
+        6: inbox_type,
+        7: _IM_BUILD_NUMBER,
+    }
+    if body_field is not None:
+        inner = ProtoBuf(body_fields).to_buf() if body_fields else b""
+        fields[8] = ProtoBuf({body_field: inner}).to_buf()
+
+    device = getattr(transport, "device", None)
+    if device is not None:
+        for field_no, attr in (
+            (9, "device_id"),
+            (10, "channel"),
+            (11, "device_platform"),
+            (12, "device_type"),
+            (13, "os_version"),
+            (14, "version_code"),
+        ):
+            val = getattr(device, attr, None)
+            if isinstance(val, (str, int)) and not isinstance(val, bool) and str(val):
+                fields[field_no] = str(val)
+    return ProtoBuf(fields).to_buf()
+
+
+def _as_list(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, tuple):
+        return list(value)
+    return []
+
+
+def _decode_badge_counts(rb: dict[str, Any]) -> dict[str, int]:
+    """Decode ResponseBody.203 field 10 ({1: conv_short_id, 2: badge_count})."""
+    counts: dict[str, int] = {}
+    for entry in _as_list(rb.get("10")):
+        if not isinstance(entry, dict):
+            continue
+        sid = _raw_first(entry, 1)
+        cnt = _raw_first(entry, 2)
+        if (
+            isinstance(sid, int)
+            and not isinstance(sid, bool)
+            and isinstance(cnt, int)
+            and not isinstance(cnt, bool)
+        ):
+            counts[str(sid)] = cnt
+    return counts
+
+
+def _decode_conversation_info_v2(
+    entry: dict[str, Any],
+    badge_counts: dict[str, int],
+) -> dict[str, Any]:
+    short_id = _raw_first(entry, 2)
+    short_id_key = str(short_id) if isinstance(short_id, int) and not isinstance(short_id, bool) else ""
+    item: dict[str, Any] = {
+        "conversation_id": _raw_first(entry, 1),
+        "conversation_short_id": short_id,
+        "conversation_type": _raw_first(entry, 3),
+        "ticket": _raw_first(entry, 4),
+        "participants_count": _raw_first(entry, 7),
+        "is_participant": bool(_raw_first(entry, 8)) if _raw_first(entry, 8) is not None else None,
+        "inbox_type": _raw_first(entry, 11),
+        "version": _raw_first(entry, 13),
+        "badge_count": badge_counts.get(short_id_key, 0) if short_id_key else 0,
+    }
+    core_info = _raw_first(entry, 50)
+    if isinstance(core_info, dict):
+        item["core_info"] = core_info
+    setting_info = _raw_first(entry, 51)
+    if isinstance(setting_info, dict):
+        item["setting_info"] = setting_info
+    return item
+
+
+def _decode_init_v2_response(result: Any) -> Any:
+    """Normalize and decode ``cmd=203`` (``GET_MESSAGES_BY_USER_INIT_V2``)."""
+    out = _normalize_im_response(result)
+    if not isinstance(out, dict):
+        return out
+    env = out.get("_raw")
+    if not isinstance(env, dict):
+        return out
+    body = _raw_first(env, 6)
+    rb = _raw_first(body, _CMD_GET_MESSAGES_BY_USER_INIT_V2) if isinstance(body, dict) else None
+    if not isinstance(rb, dict):
+        return out
+
+    badge_counts = _decode_badge_counts(rb)
+    conversations = [
+        _decode_conversation_info_v2(c, badge_counts)
+        for c in _as_list(rb.get("2"))
+        if isinstance(c, dict)
+    ]
+    # refer>=1 returns messages in field 9; refer==0 returns them in field 1.
+    messages = _as_list(rb.get("9")) or _as_list(rb.get("1"))
+    has_more_raw = _raw_first(rb, 5)
+
+    out["conversations"] = conversations
+    out["messages"] = messages
+    out["per_user_cursor"] = _raw_first(rb, 3)
+    out["next_cursor"] = _raw_first(rb, 4)
+    out["has_more"] = bool(has_more_raw) if has_more_raw is not None else False
+    out["badge_counts"] = badge_counts
+    out["total_unread_count"] = sum(badge_counts.values())
+    return out
+
+
+def _decode_unread_response(result: Any) -> Any:
+    """Normalize and expose unread counters from ``cmd=203`` init response."""
+    out = _decode_init_v2_response(result)
+    if isinstance(out, dict) and "badge_counts" in out:
+        out["unread_count"] = out["total_unread_count"]
+        out["per_conversation"] = dict(out["badge_counts"])
+    return out
+
+
+def _decode_stranger_list_response(result: Any) -> Any:
+    """Normalize and decode ``cmd=1001`` (``RequestBody.1000``) stranger inbox list."""
+    out = _normalize_im_response(result)
+    if not isinstance(out, dict):
+        return out
+    env = out.get("_raw")
+    if not isinstance(env, dict):
+        return out
+    body = _raw_first(env, 6)
+    rb = _raw_first(body, _REQUESTBODY_FIELD_GET_STRANGER_CONVERSATIONS) if isinstance(body, dict) else None
+    if rb is None:
+        return out
+    if isinstance(rb, (str, bytes)) and len(rb) == 0:
+        out["conversations"] = []
+        out["has_more"] = False
+        out["next_cursor"] = 0
+        return out
+    if isinstance(rb, dict):
+        convs = [c for c in _as_list(rb.get("1")) if isinstance(c, dict)]
+        has_more_raw = _raw_first(rb, 3)
+        out["conversations"] = convs
+        out["next_cursor"] = _raw_first(rb, 2)
+        out["has_more"] = bool(has_more_raw) if has_more_raw is not None else False
+    return out
+
 
 def _raw_first(d: dict[str, Any], key: int | str) -> Any:
     """Return the first value for ``key`` in a ``decode_generic()`` ``_raw`` dict.
@@ -205,12 +383,32 @@ class DMAPI:
 
     # -- conversations --------------------------------------------------
 
-    def conversations(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
-        """/v1/conversation/list — paginated conversation (chat) list."""
-        return _normalize_im_response(self._t.get("/v1/conversation/list/", params={
-            "cursor": cursor,
-            "count": count,
-        }, proto_mode="generic"))
+    def conversations(
+        self,
+        *,
+        cursor: int = 0,
+        count: int = 20,
+        inbox_type: int = 0,
+    ) -> dict[str, Any]:
+        """POST /v1/message/get_by_user_init/ (``cmd=203``) — list conversations.
+
+        Uses ByteDance IM ``Request`` protobuf envelope (``GET /v1/conversation/list/``
+        returns ``status_code=200001`` because the gateway dispatches by ``Request.cmd``).
+        """
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            body_field=_CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            body_fields={1: cursor, 2: count},
+            inbox_type=inbox_type,
+        )
+        return _decode_init_v2_response(self._t.post(
+            "/v1/message/get_by_user_init/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     def conversation_detail(self, conversation_id: str) -> dict[str, Any]:
         """/v1/conversation/get_core_info — single conversation detail."""
@@ -313,9 +511,25 @@ class DMAPI:
             payload["read_index"] = read_index
         return _normalize_im_response(self._t.post("/v3/conversation/mark_read/", data=payload, full_sign=True, proto_mode="generic"))
 
-    def unread_count(self) -> dict[str, Any]:
-        """/v1/client/unread_count — total unread DM count across conversations."""
-        return _normalize_im_response(self._t.get("/v1/client/unread_count/", proto_mode="generic"))
+    def unread_count(self, *, inbox_type: int = 0) -> dict[str, Any]:
+        """POST /v1/message/get_by_user_init/ (``cmd=203``) — unread DM counts.
+
+        Aggregates per-conversation badge counts from ``ResponseBody.203`` field 10.
+        """
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            body_field=_CMD_GET_MESSAGES_BY_USER_INIT_V2,
+            body_fields={1: 0},
+            inbox_type=inbox_type,
+        )
+        return _decode_unread_response(self._t.post(
+            "/v1/message/get_by_user_init/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     # -- messages ---------------------------------------------------------
 
@@ -535,13 +749,28 @@ class DMAPI:
 
     # -- message requests (stranger inbox) ---------------------------------
 
-    def stranger_conversations(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
-        """/v1/stranger/get_conversation_list — DM requests from non-followed
-        users (the "message requests" folder)."""
-        return _normalize_im_response(self._t.get("/v1/stranger/get_conversation_list/", params={
-            "cursor": cursor,
-            "count": count,
-        }, proto_mode="generic"))
+    def stranger_conversations(
+        self,
+        *,
+        cursor: int = 0,
+        count: int = 20,
+        inbox_type: int = 0,
+    ) -> dict[str, Any]:
+        """POST /v1/stranger/get_conversation_list/ (``cmd=1001``, ``RequestBody.1000``)."""
+        req = _build_im_request(
+            self._t,
+            cmd=_CMD_GET_STRANGER_CONVERSATIONS,
+            body_field=_REQUESTBODY_FIELD_GET_STRANGER_CONVERSATIONS,
+            body_fields={1: cursor, 2: count},
+            inbox_type=inbox_type,
+        )
+        return _decode_stranger_list_response(self._t.post(
+            "/v1/stranger/get_conversation_list/",
+            content=req,
+            headers=_IM_HEADERS,
+            full_sign=True,
+            proto_mode="generic",
+        ))
 
     def stranger_messages(self, conversation_id: str, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
         """/v1/stranger/get_messages — messages inside a stranger conversation."""
