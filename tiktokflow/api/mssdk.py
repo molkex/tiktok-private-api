@@ -388,18 +388,94 @@ def _extract_payload(resp: Any) -> dict[str, Any]:
     return resp
 
 
+def _parse_pb_fields(buf: bytes) -> dict[int, Any]:
+    """Minimal protobuf reader for MSSDK get_seed plaintext (scalar/length fields)."""
+    out: dict[int, Any] = {}
+    i, n = 0, len(buf)
+
+    def _varint(pos: int) -> tuple[int, int]:
+        val = shift = 0
+        while pos < n:
+            c = buf[pos]
+            pos += 1
+            val |= (c & 0x7F) << shift
+            if not (c & 0x80):
+                break
+            shift += 7
+            if shift > 63:
+                raise ValueError("varint too long")
+        return val, pos
+
+    while i < n:
+        tag, i = _varint(i)
+        fn, wt = tag >> 3, tag & 7
+        if wt == 0:
+            val, i = _varint(i)
+            out[fn] = val
+        elif wt == 2:
+            ln, i = _varint(i)
+            if i + ln > n:
+                raise ValueError("length-delimited field overflows")
+            out[fn] = buf[i : i + ln]
+            i += ln
+        elif wt == 1:
+            out[fn] = buf[i : i + 8]
+            i += 8
+        elif wt == 5:
+            out[fn] = buf[i : i + 4]
+            i += 4
+        else:
+            raise ValueError(f"unsupported wire type {wt}")
+    return out
+
+
+def _seed_dyn_version_from_plain_hex(plain_hex: Any) -> int | None:
+    """Extract the MSSDK selector k from a get_seed plaintext.
+
+    Live Android 48.2.4 /ms/get_seed responses are
+    ``{1: dyn_seed_b64, 2: {1: <1-byte length-delimited tag>}}``.  That byte is
+    the f26 tag ``2*k`` (even 2..16, e.g. 0x0a -> k=5) generated together with
+    the seed: passport X-Argus only accepts the seed when f26 uses that tag
+    (W102-B2: fresh 48.2.4 seed + tag 8 -> empty 200; same seed + k=5 -> success).
+    Legacy 48.0.4 payloads may carry ``{1: <varint k>}`` instead; accept 1..8.
+    """
+    if not isinstance(plain_hex, str) or not plain_hex:
+        return None
+    try:
+        outer = _parse_pb_fields(bytes.fromhex(plain_hex))
+        sub = outer.get(2)
+        if not isinstance(sub, (bytes, bytearray)):
+            return None
+        inner = _parse_pb_fields(bytes(sub))
+        v = inner.get(1)
+        if isinstance(v, bool):
+            return None
+        if isinstance(v, int) and 1 <= v <= 8:
+            return v
+        if isinstance(v, (bytes, bytearray)) and len(v) == 1:
+            tag = v[0]
+            if 2 <= tag <= 16 and tag % 2 == 0:
+                return tag // 2
+    except Exception:
+        return None
+    return None
+
+
 def _apply_seed_response(device: Any, resp: Any) -> None:
     data = _extract_payload(resp)
     seed = data.get("dynamic_seed") or data.get("dyn_seed") or data.get("seed") or ""
-    # Live Android 48.2.4 /ms/get_seed field 2 is `{1: <1-byte length-delimited>}`
-    # whose value varies per response (even 2..16, e.g. 0x0a/0x0e/0x10/0x02);
-    # it is not the int `dyn_version` selector k (1..8) from the MSSDK dynamic
-    # config (W87-D4B), so only an explicit int in 1..8 is forwarded as k.
     dyn_ver = (
         data.get("dyn_version")
         or data.get("dynamic_version")
         or data.get("version")
     )
+    # Prefer the f26 tag shipped with the seed (0x2a -> k=5 etc). Live 48.2.4
+    # signer /v1/mssdk/parse returns ``_plain_hex``; older signer builds do not
+    # decode field 2 yet, so derive k here without requiring a signer deploy.
+    if not (isinstance(dyn_ver, int) and not isinstance(dyn_ver, bool) and 1 <= dyn_ver <= 8):
+        from_plain = _seed_dyn_version_from_plain_hex(data.get("_plain_hex"))
+        if from_plain is not None:
+            dyn_ver = from_plain
     mssdk = getattr(device, "mssdk", None)
     if mssdk is not None and seed:
         if isinstance(mssdk, dict):

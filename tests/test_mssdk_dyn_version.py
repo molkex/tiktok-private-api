@@ -104,8 +104,8 @@ def test_seed_response_sets_dyn_version_only_in_range():
     assert dev3.mssdk.dyn_version == 8
 
 
-def test_seed_response_live_482_field2_byte_is_not_dyn_version():
-    """W102-C: live 48.2.4 get_seed field 2 is a varying 1-byte value, not k."""
+def test_seed_response_live_482_field2_byte_is_f26_tag_not_raw_k():
+    """W102-B2: live 48.2.4 get_seed field 2 byte is f26 tag 2*k -> k=tag//2."""
     dev = Device(app_version="48.2.4", device_type="Pixel 4", region="PL")
     _apply_seed_response(
         dev,
@@ -113,14 +113,38 @@ def test_seed_response_live_482_field2_byte_is_not_dyn_version():
             "dyn_seed": "MDGj" + "A" * 128,
             "dynamic_seed": "MDGj" + "A" * 128,
             "f24_blob": "MDGj" + "A" * 128,
-            "_plain_hex": "0a8401" + "4d44476a" + "12 03 0a 01 0e".replace(" ", ""),
+            "_plain_hex": (b"\x0a\x84\x01" + b"MDGj" + b"A" * 128 + bytes.fromhex("12030a010e")).hex(),
         }},
     )
     assert dev.mssdk is not None
     assert dev.mssdk.dynamic_seed.startswith("MDGj")
-    assert dev.mssdk.dynamic_version == 4  # legacy placeholder
-    assert dev.mssdk.dyn_version is None
-    assert dev.dyn_version is None
+    assert dev.mssdk.dynamic_version == 7  # tag 14 -> k=7
+    assert dev.mssdk.dyn_version == 7
+    assert dev.dyn_version == 7
+
+    # tag 10 -> k=5 (the common 48.2.4 passport-valid selector)
+    dev_5 = Device(app_version="48.2.4", device_type="Pixel 4", region="PL")
+    _apply_seed_response(
+        dev_5,
+        {"data": {
+            "dyn_seed": "MDGn" + "A" * 128,
+            "f24_blob": "MDGn" + "A" * 128,
+            "_plain_hex": (b"\x0a\x84\x01" + b"MDGn" + b"A" * 128 + bytes.fromhex("12030a010a")).hex(),
+        }},
+    )
+    assert dev_5.mssdk is not None and dev_5.mssdk.dyn_version == 5
+
+    # explicit k from the signer payload wins when valid
+    dev_direct = Device(app_version="48.2.4", device_type="Pixel 4", region="PL")
+    _apply_seed_response(
+        dev_direct,
+        {"data": {
+            "dyn_seed": "MDGn" + "A" * 128,
+            "dyn_version": 3,
+            "_plain_hex": (b"\x0a\x84\x01" + b"MDGn" + b"A" * 128 + bytes.fromhex("12030a010a")).hex(),
+        }},
+    )
+    assert dev_direct.mssdk is not None and dev_direct.mssdk.dyn_version == 3
 
     # Even if a parser exposes the raw field-2 byte as dynamic_version (14),
     # it is out of k range [1, 8] and must not become the selector.
