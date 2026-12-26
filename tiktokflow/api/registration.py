@@ -36,6 +36,12 @@ class RegistrationResult:
     user_id: str = ""
     session_id: str = ""
     enrollment: dict[str, Any] = field(default_factory=dict)
+    # True when TikTok risk control suspended/banned the freshly created
+    # account (envelope status_code=9 / account standing blocked). ``ok`` stays
+    # True because registration + session creation succeeded — check
+    # ``ok and not suspended`` before treating the account as usable.
+    suspended: bool = False
+    suspension: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,6 +55,8 @@ class RegistrationResult:
             "user_id": self.user_id,
             "session_id": self.session_id,
             "enrollment": self.enrollment,
+            "suspended": self.suspended,
+            "suspension": self.suspension,
         }
 
 
@@ -66,6 +74,7 @@ _ERROR_CLASS_BY_CODE: dict[str, str] = {
     "2013": "bad_body_or_flow",
     "2100": "phone_gate",
     "1388": "account_creation_blocked",
+    "9": "account_suspended",
     "1104": "captcha_challenge",
     "1105": "captcha_challenge",
     "1106": "captcha_challenge",
@@ -81,6 +90,7 @@ _ERROR_DETAIL_BY_CLASS: dict[str, str] = {
     "bad_body_or_flow": "register request body/flow rejected (error 2013)",
     "phone_gate": "account pending phone verification (error 2100)",
     "account_creation_blocked": "account creation refused by risk control (error 1388)",
+    "account_suspended": "account suspended/blocked by TikTok risk control (status_code=9)",
     "captcha_challenge": "bdturing captcha challenge required",
     "unknown_error": "unclassified TikTok error",
 }
@@ -132,9 +142,14 @@ def _classify(resp: Any) -> tuple[bool, str, str, str, str]:
         detail = str(
             (data.get("description") if isinstance(data, dict) else "")
             or resp.get("description")
+            or resp.get("status_msg")
             or ""
         ).strip()
-        return False, why, str(code), "status_rejected", detail
+        klass = "status_rejected"
+        if str(code) == "9":
+            klass = "account_suspended"
+            detail = detail or _ERROR_DETAIL_BY_CLASS[klass]
+        return False, why, str(code), klass, detail
     message = str(resp.get("message", "") or "")
     if message and message.lower() not in ("success", "ok"):
         return False, "message=" + message[:60], "", "message_rejected", message[:200]
@@ -155,7 +170,36 @@ def _record_failure(
     result.error_code = code
     result.error_class = klass
     result.error_detail = detail
+    if klass == "account_suspended":
+        result.suspended = True
     return result
+
+
+def probe_account_suspension(client: Any) -> dict[str, Any]:
+    """Read-only post-registration standing probe; never raises.
+
+    Uses ``client.user.suspension_status()`` (profile_self + account status +
+    ban detail) when available and returns its report dict; ``{}`` for clients
+    without a user API (e.g. minimal test doubles).
+    """
+    user = getattr(client, "user", None)
+    fn = getattr(user, "suspension_status", None)
+    if not callable(fn):
+        return {}
+    try:
+        report = fn()
+        return dict(report) if isinstance(report, dict) else {}
+    except Exception as exc:  # diagnostics must never break registration
+        return {"error": type(exc).__name__}
+
+
+def _apply_suspension_probe(result: RegistrationResult, client: Any) -> None:
+    report = probe_account_suspension(client)
+    if not report:
+        return
+    result.suspension = report
+    if report.get("suspended") or report.get("banned") or report.get("blocked"):
+        result.suspended = True
 
 
 def register_email_account(
@@ -169,6 +213,7 @@ def register_email_account(
     include_dc: bool = True,
     pre_enroll: bool = True,
     pre_enroll_wait: float = 15.0,
+    check_suspension: bool = True,
 ) -> RegistrationResult:
     """Register a TikTok account with an email from ``mailbox``.
 
@@ -220,6 +265,10 @@ def register_email_account(
     result.session_id = str(getattr(device, "session_id", "") or "")
     result.user_id = str(getattr(device, "user_id", "") or "")
 
+    if check_suspension:
+        result.step = "check_suspension"
+        _apply_suspension_probe(result, client)
+
     if enroll and hasattr(client, "enroll"):
         result.step = "enroll"
         try:
@@ -265,6 +314,7 @@ def register_email_account_48(
     pre_enroll: bool = True,
     pre_enroll_wait: float = 15.0,
     consent_fields: dict[str, Any] | None = None,
+    check_suspension: bool = True,
 ) -> RegistrationResult:
     """Register a TikTok account following the real Android 48.2.4 flow:
 
@@ -274,6 +324,14 @@ def register_email_account_48(
 
     Backward-compatible: does not alter register_email_account(). A rejected
     step is reported in ``step`` / ``error`` instead of raising.
+
+    After a successful registration a read-only standing probe
+    (``check_suspension=True``, only when the client exposes
+    ``user.suspension_status``) fills ``suspended`` / ``suspension``. TikTok
+    risk control frequently answers ``profile_self`` with ``status_code=9``
+    right after email-only signup; ``ok`` stays True (the account was created
+    and the session is live) — treat the account as usable only when
+    ``ok and not suspended``.
     """
     result = RegistrationResult(password=password)
 
@@ -364,6 +422,10 @@ def register_email_account_48(
     device = getattr(client, "device", None)
     result.session_id = str(getattr(device, "session_id", "") or "")
     result.user_id = str(getattr(device, "user_id", "") or "")
+
+    if check_suspension:
+        result.step = "check_suspension"
+        _apply_suspension_probe(result, client)
 
     if enroll and hasattr(client, "enroll"):
         result.step = "enroll"

@@ -28,7 +28,7 @@ from ..core.media import (
     validate_video_file,
 )
 from ..core.media_meta import prepare_photo_bytes, strip_mp4_metadata
-from ..errors import AuthError, InvalidRequest, ServerError, TikTokError
+from ..errors import AccountSuspendedError, AuthError, InvalidRequest, ServerError, TikTokError
 from ..transport.async_base import AsyncMobileTransport
 from ..transport.base import _parse_aweme_envelope
 from .search import (
@@ -575,7 +575,44 @@ class AsyncUserAPI:
         return result
 
     async def account_status(self) -> dict[str, Any]:
-        return await self._t.get("/tiktok/account/status/get/v1")
+        return await self._t.get("/tiktok/account/status/get/v1", full_sign=True)
+
+    async def ban_detail(self) -> dict[str, Any]:
+        return await self._t.get("/tiktok/account/ban/detail/get/v1/", full_sign=True)
+
+    async def suspension_status(self) -> dict[str, Any]:
+        from ..core.account_standing import summarize_suspension
+
+        profile_resp: Any = None
+        profile_error = ""
+        try:
+            profile_resp = await self.profile_self()
+        except AccountSuspendedError as exc:
+            profile_resp = {
+                "status_code": exc.status_code,
+                "status_msg": exc.status_msg,
+                "_headers": {"x-tt-logid": exc.log_id} if exc.log_id else {},
+            }
+        except TikTokError as exc:
+            profile_error = type(exc).__name__
+        account_resp: Any = None
+        try:
+            account_resp = await self.account_status()
+        except TikTokError as exc:
+            account_resp = {"status_code": None, "_error": type(exc).__name__}
+        ban_resp: Any = None
+        try:
+            ban_resp = await self.ban_detail()
+        except TikTokError as exc:
+            ban_resp = {"status_code": None, "_error": type(exc).__name__}
+        summary = summarize_suspension(
+            profile_resp=profile_resp,
+            account_status_resp=account_resp,
+            ban_detail_resp=ban_resp,
+        )
+        if profile_error:
+            summary["profile_error"] = profile_error
+        return summary
 
     async def get_qrcode(self, object_id: str = "", schema_type: int = 1, meta_params: str = "{}") -> dict[str, Any]:
         params: dict[str, Any] = {"schema_type": schema_type, "meta_params": meta_params}
@@ -2402,6 +2439,10 @@ class AsyncPassportAPI:
 
     async def available_ways(self) -> dict[str, Any]:
         return await self._t.get("/passport/auth/available_ways/", full_sign=True)
+
+    async def raise_if_suspended(self, resp: Any) -> Any:
+        from ..core.account_standing import raise_if_suspended
+        return raise_if_suspended(resp)
 
     async def password_check(self) -> dict[str, Any]:
         return await self._t.get("/passport/password/check/", full_sign=True)

@@ -39,6 +39,7 @@ from .core import (
     hardware as _hardware,
 )
 from .errors import (
+    AccountSuspendedError,
     AuthError,
     InvalidRequest,
     ManagedReadUnavailableError,
@@ -438,6 +439,7 @@ def _create_async_client(
 
 __all__ = [
     "AccountStore",
+    "AccountSuspendedError",
     "AsyncAccountFleet",
     "AsyncHybridOracleClient",
     "AsyncWebClient",

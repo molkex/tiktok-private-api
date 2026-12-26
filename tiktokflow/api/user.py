@@ -32,8 +32,9 @@ from __future__ import annotations
 
 from typing import Any, Iterator
 
+from ..core.account_standing import summarize_suspension
 from ..core.constants import USDS_BASE
-from ..errors import TikTokError, ServerError
+from ..errors import AccountSuspendedError, ServerError, TikTokError
 from ..transport.base import MobileTransport
 
 
@@ -683,8 +684,66 @@ class UserAPI:
     def account_status(self) -> dict[str, Any]:
         """/tiktok/account/status/get/v1 — account standing (in good
         standing / warnings / strikes) and appeal status. CONFIRMED live:
-        returns account_status_info + account_appeal_info + avatarUrl."""
-        return self._t.get("/tiktok/account/status/get/v1", bare=True)
+        returns account_status_info + account_appeal_info + avatarUrl.
+
+        Requires a signed request (the old unsigned ``bare=True`` call
+        returned ``code=2 "User ID Invalid"``). On a suspended account this
+        endpoint still answers ``status_code=0`` and reveals the real
+        standing (e.g. a permanent block) plus ``account_appeal_info``, while
+        ``profile_self`` only says ``status_code=9 "temporarily suspended"``.
+        Use :func:`tiktokflow.core.account_standing.parse_account_status` to
+        normalize it, or :meth:`suspension_status` for the full picture."""
+        return self._t.get("/tiktok/account/status/get/v1", full_sign=True)
+
+    def ban_detail(self) -> dict[str, Any]:
+        """/tiktok/account/ban/detail/get/v1/ — ban restrictions for the
+        current account. CONFIRMED live on a status_code=9 account: returns
+        ``status_code=0`` with ``ban_infos: [{"ban_type": 1}, ..., {"ban_type": 8}]``
+        (all feature bans active) even though ``profile_self`` says the
+        account is only "temporarily suspended"."""
+        return self._t.get("/tiktok/account/ban/detail/get/v1/", full_sign=True)
+
+    def suspension_status(self) -> dict[str, Any]:
+        """Read-only suspension/standing report (never raises on suspension).
+
+        Calls ``profile_self`` (status_code=9 -> :class:`AccountSuspendedError`),
+        ``account_status`` and ``ban_detail`` and merges them through
+        :func:`tiktokflow.core.account_standing.summarize_suspension`.
+        Returns ``suspended``, ``status_msg``, ``ban_types``, ``title``,
+        ``description``, ``appeal_status``, ``appeal_url``, ``links``, ``log_id``.
+        Legitimate next step is the TikTok appeal flow (``appeal_url`` when
+        present, otherwise in-app/support); no client-side unban exists.
+        """
+        profile_resp: Any = None
+        profile_error = ""
+        try:
+            profile_resp = self.profile_self()
+        except AccountSuspendedError as exc:
+            profile_resp = {
+                "status_code": exc.status_code,
+                "status_msg": exc.status_msg,
+                "_headers": {"x-tt-logid": exc.log_id} if exc.log_id else {},
+            }
+        except TikTokError as exc:
+            profile_error = type(exc).__name__
+        account_resp: Any = None
+        try:
+            account_resp = self.account_status()
+        except TikTokError as exc:
+            account_resp = {"status_code": None, "_error": type(exc).__name__}
+        ban_resp: Any = None
+        try:
+            ban_resp = self.ban_detail()
+        except TikTokError as exc:
+            ban_resp = {"status_code": None, "_error": type(exc).__name__}
+        summary = summarize_suspension(
+            profile_resp=profile_resp,
+            account_status_resp=account_resp,
+            ban_detail_resp=ban_resp,
+        )
+        if profile_error:
+            summary["profile_error"] = profile_error
+        return summary
 
     # ------------------------------------------------------------------
     # QR code

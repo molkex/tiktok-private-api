@@ -24,7 +24,7 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 
-from ..errors import (AuthError, InvalidRequest, RateLimitError, ServerError,
+from ..errors import (AccountSuspendedError, AuthError, InvalidRequest, RateLimitError, ServerError,
                       TikTokError)
 from ..core.constants import (
     API_BASE,
@@ -933,6 +933,19 @@ def _parse_aweme_envelope_raw(status_code: int, content: bytes, headers: dict[st
             raise InvalidRequest(f"app version too old: {msg}", code="2146", http_status=status_code)
         if sc == 8:
             raise AuthError(msg or "login expired", http_status=status_code, code="8")
+        if sc == 9:
+            log_id = ""
+            for k, v in headers.items():
+                if str(k).lower() == "x-tt-logid" and v:
+                    log_id = str(v)
+                    break
+            raise AccountSuspendedError(
+                msg,
+                status_msg=msg,
+                log_id=log_id,
+                http_status=status_code,
+                code="9",
+            )
         raise InvalidRequest(msg, code=str(sc), http_status=status_code)
 
     return body

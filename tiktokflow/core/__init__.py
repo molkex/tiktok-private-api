@@ -1,6 +1,15 @@
 """Adaptive Magic core primitives: region profiles, geo/hardware probing, session bundles, capabilities, and auditor."""
 from __future__ import annotations
 
+from .account_standing import (
+    SUSPENDED_STATUS_CODE,
+    is_suspended_response,
+    parse_account_status,
+    parse_ban_detail,
+    raise_if_suspended,
+    summarize_suspension,
+    suspended_info,
+)
 from .audit import AuditIssue, audit_device, audit_web_headers
 from .capabilities import CapabilityMatrix, ExecutionMode, PlatformKind
 from .fleet import (
@@ -62,6 +71,13 @@ from .telemetry import (
 
 __all__ = [
     "AccountStore",
+    "SUSPENDED_STATUS_CODE",
+    "is_suspended_response",
+    "parse_account_status",
+    "parse_ban_detail",
+    "raise_if_suspended",
+    "summarize_suspension",
+    "suspended_info",
     "AsyncAccountFleet",
     "AsyncHybridOracleClient",
     "AuditIssue",

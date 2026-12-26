@@ -99,6 +99,41 @@ class InvalidRequest(TikTokError):
     """4xx кроме auth/rate — кривые параметры, отклонённый контент, неверный creator_info."""
 
 
+class AccountSuspendedError(AuthError, InvalidRequest):
+    """TikTok risk control suspended/banned the account (envelope status_code=9).
+
+    ``profile_self``/``settings`` on a suspended account return HTTP 200 with
+    ``status_code=9`` and a generic status message (e.g. "Twoje konto zostało
+    tymczasowo zawieszone." / "Your account is temporarily suspended.").  The
+    authoritative state lives in ``/tiktok/account/status/get/v1`` (standing +
+    appeal info) and ``/tiktok/account/ban/detail/get/v1/`` (``ban_infos``).
+
+    Subclasses both :class:`AuthError` (account/session state) and
+    :class:`InvalidRequest` (the previous classification of ``status_code=9``)
+    so existing ``except InvalidRequest`` handlers keep working.
+    """
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        status_msg: str = "",
+        ban_infos: list | None = None,
+        account_status: dict | None = None,
+        log_id: str = "",
+        **kw,
+    ):
+        status_msg = status_msg or message or "account suspended (status_code=9)"
+        kw.setdefault("code", "9")
+        if log_id:
+            kw.setdefault("log_id", log_id)
+        super().__init__(message or status_msg, **kw)
+        self.status_code = 9
+        self.status_msg = status_msg
+        self.ban_infos = list(ban_infos or [])
+        self.account_status = dict(account_status or {})
+
+
 class ServerError(TikTokError):
     """5xx на стороне TikTok — имеет смысл ретраить."""
 

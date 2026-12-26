@@ -1290,6 +1290,19 @@ class PassportAPI:
         """/passport/auth/available_ways/ — available login methods."""
         return self._t.get("/passport/auth/available_ways/", full_sign=True)
 
+    def raise_if_suspended(self, resp: Any) -> Any:
+        """Raise :class:`AccountSuspendedError` when ``resp`` has status_code=9.
+
+        Thin Passport-side alias of
+        :func:`tiktokflow.core.account_standing.raise_if_suspended`; returns
+        ``resp`` unchanged otherwise. Note: on a suspended account passport
+        endpoints answer as if logged out (error_code 1/13 "session expired"),
+        so suspension is reliably detected on aweme endpoints such as
+        ``profile_self`` and ``/tiktok/account/status/get/v1``.
+        """
+        from ..core.account_standing import raise_if_suspended
+        return raise_if_suspended(resp)
+
     def password_check(self) -> dict[str, Any]:
         """/passport/password/check/ — check if password is set."""
         return self._t.get("/passport/password/check/", full_sign=True)

@@ -52,6 +52,7 @@ from .enrollment import AsyncEnrollment, Enrollment, EnrollmentReport
 from .passport import PassportAPI
 from .registration import (
     RegistrationResult,
+    probe_account_suspension,
     register_email_account,
     register_email_account_48,
 )
