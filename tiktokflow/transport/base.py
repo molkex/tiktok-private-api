@@ -878,7 +878,12 @@ def _parse_aweme_envelope_raw(status_code: int, content: bytes, headers: dict[st
         if status_code >= 400:
             raise _map_http(status_code, "")
         if not content:
-            return {"_empty": True, "status_code": -1}
+            return {
+                "_empty": True,
+                "status_code": -1,
+                "_http_status": status_code,
+                "_headers": _scrub_headers(headers),
+            }
         raise TikTokError(f"non-JSON response ({status_code})", http_status=status_code)
 
     if not isinstance(body, dict):

@@ -820,18 +820,35 @@ def encrypt_password_rsa(password: str, key_name: str = "classes3",
 
 PASSPORT_HOST = "api-va.tiktokv.com"
 PASSPORT_BASE = f"https://{PASSPORT_HOST}"
+PASSPORT_EU_BASE = "https://api16-normal-no1a.tiktokv.eu"
+
+
+def _passport_base_for(device: Any) -> str:
+    """Regional passport host: EU/EEA devices use the no1a EU host.
+
+    Captured live App 48.x (PL) posts passport endpoints to
+    ``api16-normal-no1a.tiktokv.eu``; the global ``api-va.tiktokv.com`` host
+    answers those requests with an empty HTTP 200 body (silent drop).
+    """
+    from ..core.region import EU_EEA_REGIONS
+
+    region = str(getattr(device, "region", "") or "").upper()
+    store_idc = str(getattr(device, "store_idc", "") or "").lower()
+    if region in EU_EEA_REGIONS or store_idc in ("no1a", "eu-ttp"):
+        return PASSPORT_EU_BASE
+    return PASSPORT_BASE
 
 
 class PassportAPI:
     def __init__(self, transport: MobileTransport):
         self._t = transport
 
-    @staticmethod
-    def _p(path: str) -> str:
-        """Ensure path routes to the global passport host api-va.tiktokv.com."""
+    def _p(self, path: str) -> str:
+        """Route passport paths to the device's regional passport host."""
         if path.startswith("http://") or path.startswith("https://"):
             return path
-        return f"{PASSPORT_BASE}{path}"
+        base = _passport_base_for(getattr(self._t, "device", None))
+        return f"{base}{path}"
 
     def _login_request(
         self,
@@ -1164,6 +1181,8 @@ class PassportAPI:
         body / ``status_code=-1`` / HTTP 403 / bdturing decision_conf) is
         solved via bdturing and the request is replayed up to
         ``CAPTCHA_MAX_RETRIES`` times."""
+        is_ios_483 = getattr(self._t.device, "uses_live_483_wire", False) is True
+
         def _call(cap: str | None) -> dict[str, Any]:
             data: dict[str, Any] = _email_send_code_data(email, scene)
             if cap:
@@ -1172,7 +1191,7 @@ class PassportAPI:
                 self._p("/passport/email/send_code/"),
                 data=data,
                 full_sign=True,
-                skip_app_id=True,
+                skip_app_id=not is_ios_483,
                 sign_mode="register" if scene == "register" else "login",
             )
 
@@ -1337,9 +1356,12 @@ class PassportAPI:
         The 48.2.4 signup flow calls this endpoint with type=3433 plus
         account_sdk_source=app, enable_account_selection=1, multi_login=1
         and scene=0; pass those through when driving that flow."""
+        # Live 48.2.4 capture (W96-B, /passport/app/email/code_login/): with
+        # mix_mode=1 BOTH email and code are XOR0x05+hex encoded, not plaintext.
+        enc = _mix if str(mix_mode) == "1" else (lambda v: v)
         data: dict[str, Any] = {
-            "email": email,
-            "code": code,
+            "email": enc(email),
+            "code": enc(code),
             "type": str(type_),
             "mix_mode": mix_mode,
         }

@@ -32,9 +32,17 @@ IDC_BASE_URLS: dict[str, str] = {
     "useastred": "https://api16-normal-useastred.tiktokv.eu",
     "us-eastred": "https://api16-normal-useastred.tiktokv.eu",
     "ycru": "https://api16-normal-ycru.tiktokv.com",
+    "no1a": "https://api16-normal-no1a.tiktokv.eu",
 }
 
 IDC_DOMAIN_SELECTION: dict[str, dict[str, str]] = {
+    "no1a": {
+        "normal": "https://api16-normal-no1a.tiktokv.eu",
+        "applog": "https://log16-normal-no1a.tiktokv.eu",
+        "mssdk": "https://mssdk16-normal-no1a.tiktokv.eu",
+        "webcast": "https://webcast16-normal-c-useast1a.tiktokv.com",
+        "search": "https://search16-normal-no1a.tiktokv.eu",
+    },
     "alisg": {
         "normal": "https://api16-normal-c-alisg.tiktokv.com",
         "applog": "https://log16-normal-alisg.tiktokv.com",

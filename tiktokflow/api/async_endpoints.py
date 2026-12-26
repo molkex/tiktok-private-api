@@ -2350,6 +2350,7 @@ class AsyncPassportAPI:
     ) -> dict[str, Any]:
         from .passport import _email_send_code_data
 
+        is_ios_483 = getattr(self._t.device, "uses_live_483_wire", False) is True
         data: dict[str, Any] = _email_send_code_data(email, scene)
         if captcha:
             data["captcha"] = captcha
@@ -2357,7 +2358,7 @@ class AsyncPassportAPI:
             self._p("/passport/email/send_code/"),
             data=data,
             full_sign=True,
-            skip_app_id=True,
+            skip_app_id=not is_ios_483,
             sign_mode="register" if scene == "register" else "login",
         )
 
@@ -2411,12 +2412,12 @@ class AsyncPassportAPI:
     async def switch_account(self) -> dict[str, Any]:
         return await self._t.post("/passport/account/switch/v2/", full_sign=True)
 
-    @staticmethod
-    def _p(path: str) -> str:
-        from .passport import PASSPORT_BASE
+    def _p(self, path: str) -> str:
+        from .passport import _passport_base_for
         if path.startswith(("http://", "https://")):
             return path
-        return f"{PASSPORT_BASE}{path if path.startswith('/') else '/' + path}"
+        base = _passport_base_for(getattr(self._t, "device", None))
+        return f"{base}{path if path.startswith('/') else '/' + path}"
 
     async def user_login(
         self,
@@ -2472,9 +2473,14 @@ class AsyncPassportAPI:
         captcha: str | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
+        # Live 48.2.4 capture: with mix_mode=1 both email and code are
+        # XOR0x05+hex encoded (matching the sync PassportAPI.email_code_login).
+        from .passport import _mix
+
+        enc = _mix if str(mix_mode) == "1" else (lambda v: v)
         data: dict[str, Any] = {
-            "email": email,
-            "code": code,
+            "email": enc(email),
+            "code": enc(code),
             "type": str(type_),
             "mix_mode": mix_mode,
         }
