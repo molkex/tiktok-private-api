@@ -79,3 +79,21 @@ print(report["suspended"], report["ban_types"], report["appeal_status"], report[
    proxy matching the account region, fresh device fingerprint, avoiding
    repeated signups from one IP/device, and not retrying the banned account
    (no spam).
+
+## W99-C live reproducibility note (2nd signup, fresh egress)
+
+A second iOS 48.3.0 email-only signup (fresh iPhone model/iOS, fresh device
+ids, brand-new PL residential/mobile egress IP from the same Proxy.Market
+package, 10 s pre-enroll settle, `reg_store_region=pl&user_selected_region=0`
+on send_code/register, 12 s settle + `feed/for_you` before the first profile
+call) reproduced the same outcome: `register_verify_login` 200 `new_user=1`
+→ `feed/for_you` and `profile_self` `status_code=9`, `account_status` =
+permanent block, `ban_infos` types `[1,2,3,4,5,6,8]`, `appeal_status=1`,
+`appeal_url=""`. Email-only signup (`phone_collected=false`,
+`user_verified=false`, `has_password=0`) is therefore the invariant across
+both attempts; IP reputation, device freshness and request timing/region
+query params were not the trigger. Registration-flow SDK fixes from this
+investigation: the normal signup branch `email_code_login` `1011` +
+`email_code_key` is no longer treated as a failure, and the 48.x flow now
+forwards the genuine `reg_store_region`/`user_selected_region` query params
+(`send_email_code`, `register_verify_login`).

@@ -16,6 +16,8 @@ slide, solved locally). Pass captcha=<ticket> to bypass it.
 """
 from __future__ import annotations
 
+import inspect
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -289,6 +291,46 @@ def register_email_account(
     return result
 
 
+# email_code_login answers "account doesn't exist" (1011) for a fresh email
+# right after a valid code, together with an ``email_code_key`` that the
+# genuine app feeds into register_verify_login. That is the normal signup
+# branch, not a rejection.
+_SIGNUP_CODE_LOGIN_CODES = frozenset({"1011"})
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    """True when *fn* accepts keyword *name* (explicit or via ``**kwargs``)."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind is inspect.Parameter.VAR_KEYWORD or param.name == name:
+            return True
+    return False
+
+
+def _region_query(client: Any, *, user_selected_region: Any = 0) -> dict[str, Any]:
+    """Signup-region query params the genuine 48.x app sends on register calls.
+
+    Derived from the device's store/region; mock or minimal devices without a
+    real ISO-3166 region simply get no extra params.
+    """
+    device = getattr(client, "device", None)
+    region = ""
+    for attr in ("store_country_code", "region"):
+        val = getattr(device, attr, "")
+        if isinstance(val, str) and re.fullmatch(r"[A-Za-z]{2}", val.strip()):
+            region = val.strip().lower()
+            break
+    if not region:
+        return {}
+    out: dict[str, Any] = {"reg_store_region": region}
+    if user_selected_region is not None:
+        out["user_selected_region"] = str(user_selected_region)
+    return out
+
+
 def _extract_email_code_key(resp: Any) -> str:
     if not isinstance(resp, dict):
         return ""
@@ -348,8 +390,13 @@ def register_email_account_48(
         if pre_enroll_wait:
             time.sleep(pre_enroll_wait)
 
+    reg_params = _region_query(client)
     result.step = "send_code"
-    resp = client.passport.send_email_code(email, scene="register", captcha=captcha)
+    send_kw: dict[str, Any] = {"scene": "register", "captcha": captcha}
+    for key, val in reg_params.items():
+        if _accepts_kwarg(client.passport.send_email_code, key):
+            send_kw[key] = val
+    resp = client.passport.send_email_code(email, **send_kw)
     classified = _classify(resp)
     if not classified[0]:
         return _record_failure(result, classified)
@@ -376,11 +423,11 @@ def register_email_account_48(
         captcha=captcha,
     )
     classified = _classify(resp)
-    ok, why, _code, _klass, _detail = classified
-    if not ok and why != "phone_gate":
-        return _record_failure(result, classified)
-
+    ok, why, code_str, _klass, _detail = classified
     email_code_key = _extract_email_code_key(resp)
+    signup_branch = bool(email_code_key) and code_str in _SIGNUP_CODE_LOGIN_CODES
+    if not ok and why != "phone_gate" and not signup_branch:
+        return _record_failure(result, classified)
 
     result.step = "verify_age"
     try:
@@ -409,11 +456,16 @@ def register_email_account_48(
         return _record_failure(result, classified)
 
     result.step = "register_verify_login"
+    rvl_kw: dict[str, Any] = {}
+    for key, val in reg_params.items():
+        if _accepts_kwarg(client.passport.register_verify_login, key):
+            rvl_kw[key] = val
     resp = client.passport.register_verify_login(
         email,
         email_code_key or "",
         birthday=birthday,
         captcha=captcha,
+        **rvl_kw,
     )
     classified = _classify(resp)
     if not classified[0]:

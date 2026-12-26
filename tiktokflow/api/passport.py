@@ -892,6 +892,7 @@ class PassportAPI:
         *,
         sign_mode: str = "login",
         headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send a login request, capture session cookies, update device.
 
@@ -910,6 +911,8 @@ class PassportAPI:
         }
         if headers:
             kw["headers"] = headers
+        if params:
+            kw["params"] = params
         resp = self._t.post(self._p(path), **kw)
         cookies = dict(resp.cookies)
         body = _parse_aweme_envelope(resp)
@@ -1208,6 +1211,8 @@ class PassportAPI:
         scene: str = "login",
         captcha: str | None = None,
         auto_captcha: bool = True,
+        reg_store_region: str | None = None,
+        user_selected_region: Any = None,
     ) -> dict[str, Any]:
         """/passport/email/send_code/
 
@@ -1218,17 +1223,27 @@ class PassportAPI:
         ``CAPTCHA_MAX_RETRIES`` times."""
         is_ios_483 = getattr(self._t.device, "uses_live_483_wire", False) is True
 
+        # Genuine 48.2.4 register requests carry the signup region in the
+        # query string (``reg_store_region=pl&user_selected_region=0``).
+        extra_params: dict[str, Any] = {}
+        if reg_store_region:
+            extra_params["reg_store_region"] = str(reg_store_region).lower()
+        if user_selected_region is not None:
+            extra_params["user_selected_region"] = str(user_selected_region)
+
         def _call(cap: str | None) -> dict[str, Any]:
             data: dict[str, Any] = _email_send_code_data(email, scene)
             if cap:
                 data["captcha"] = cap
-            return self._t.post(
-                self._p("/passport/email/send_code/"),
-                data=data,
-                full_sign=True,
-                skip_app_id=not is_ios_483,
-                sign_mode="register" if scene == "register" else "login",
-            )
+            kw: dict[str, Any] = {
+                "data": data,
+                "full_sign": True,
+                "skip_app_id": not is_ios_483,
+                "sign_mode": "register" if scene == "register" else "login",
+            }
+            if extra_params:
+                kw["params"] = extra_params
+            return self._t.post(self._p("/passport/email/send_code/"), **kw)
 
         if auto_captcha and scene == "register":
             return _captcha_retry(self._t, _call, label="send_email_code(register)", initial_captcha=captcha)
@@ -1698,6 +1713,8 @@ class PassportAPI:
         fixed_mix_mode: str = "1",
         multi_login: Any = 1,
         captcha: str | None = None,
+        reg_store_region: str | None = None,
+        user_selected_region: Any = None,
         **extra: Any,
     ) -> dict[str, Any]:
         """/passport/email/register_verify_login/ — final registration step
@@ -1720,8 +1737,14 @@ class PassportAPI:
         if captcha:
             data["captcha"] = captcha
         data.update({k: v for k, v in extra.items() if v is not None})
+        params: dict[str, Any] = {}
+        if reg_store_region:
+            params["reg_store_region"] = str(reg_store_region).lower()
+        if user_selected_region is not None:
+            params["user_selected_region"] = str(user_selected_region)
         return self._login_request(
             "/passport/email/register_verify_login/", data, sign_mode="register",
+            params=params or None,
         )
 
     # Backward/alias names for the 48.2.4 steps above.
