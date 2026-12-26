@@ -708,7 +708,24 @@ class Device:
             kwargs["record"] = SessionRecord.from_dict(kwargs["record"])
         if isinstance(kwargs.get("domain_selection"), dict):
             kwargs["domain_selection"] = DomainSelection.from_dict(kwargs["domain_selection"])
-        return cls(**kwargs)
+        raw_cookie = ""
+        if not kwargs.get("_raw_cookies"):
+            raw_field = data.get("cookies")
+            candidate = (
+                data.get("raw_cookie_header")
+                or data.get("cookie_string")
+                or (raw_field if isinstance(raw_field, str) else "")
+            )
+            if isinstance(candidate, str) and candidate.strip():
+                raw_cookie = candidate.strip()
+            elif isinstance(raw_field, dict):
+                raw_cookie = "; ".join(
+                    f"{k}={v}" for k, v in raw_field.items() if v is not None and str(v) != ""
+                )
+        dev = cls(**kwargs)
+        if raw_cookie and hasattr(dev, "import_cookies"):
+            dev.import_cookies(raw_cookie)
+        return dev
 
     def save(self, path: str) -> None:
         import os
@@ -752,46 +769,14 @@ class Device:
         return registered
 
     def load_session_env(self, path: str = "~/.secrets.env") -> None:
-        """Load session credentials (cookies, x-tt-token, ts_sign, device_token) from env file."""
-        import os
-        path = os.path.expanduser(path)
-        secrets: dict[str, str] = {}
-        try:
-            with open(path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    if "=" not in line:
-                        continue
-                    k, _, v = line.partition("=")
-                    k = k.strip()
-                    if v.startswith("'") and v.endswith("'"):
-                        v = v[1:-1]
-                    secrets[k] = v
-        except FileNotFoundError:
-            return
-        if secrets.get("TIKTOK_COOKIE_STRING"):
-            self.import_cookies(secrets["TIKTOK_COOKIE_STRING"])
-        if secrets.get("TIKTOK_X_TT_TOKEN"):
-            self.token = secrets["TIKTOK_X_TT_TOKEN"]
-        if secrets.get("TIKTOK_TS_SIGN"):
-            self.ts_sign = secrets["TIKTOK_TS_SIGN"]
-        if secrets.get("TIKTOK_ECDSA_PRIVATE_KEY"):
-            self.guard_priv_d = secrets["TIKTOK_ECDSA_PRIVATE_KEY"]
-        if secrets.get("TIKTOK_DEVICE_TOKEN"):
-            self.device_token = secrets["TIKTOK_DEVICE_TOKEN"]
-        if secrets.get("TIKTOK_DTOKEN_SIGN"):
-            self.dtoken_sign = secrets["TIKTOK_DTOKEN_SIGN"]
-        if secrets.get("TIKTOK_OPTI_UT"):
-            self.opti_ut = secrets["TIKTOK_OPTI_UT"]
-        if secrets.get("TIKTOK_BD_CLIENT_KEY"):
-            self.bd_client_key = secrets["TIKTOK_BD_CLIENT_KEY"]
-        if secrets.get("TK_DEVICE_ID"):
-            self.device_id = secrets["TK_DEVICE_ID"]
-        if secrets.get("TK_INSTALL_ID"):
-            self.install_id = secrets["TK_INSTALL_ID"]
-            self.iid = secrets["TK_INSTALL_ID"]
+        """Load full session/device state from an env file.
+
+        Reads ``TIKTOK_ANDROID_*`` keys first, falling back to legacy
+        ``TIKTOK_*``/``TK_*`` keys. Missing files are a no-op.
+        """
+        from ..core.session_exchange import load_env_into_device
+
+        load_env_into_device(self, path)
 
     def import_cookies(self, cookie_string: str) -> None:
         """Import cookies from a raw cookie header or TTNetCookieStore XML."""
@@ -837,39 +822,12 @@ class Device:
                     setattr(self, attr, value)
 
     def save_session_env(self, path: str = "~/.secrets.env") -> None:
-        """Persist current session credentials to env file (update in-place)."""
-        import os
-        import re
-        path = os.path.expanduser(path)
-        try:
-            with open(path) as f:
-                content = f.read()
-        except FileNotFoundError:
-            content = "# Global secrets — auto-managed\n# DO NOT commit this file to git\n\n"
+        """Persist full Android session/device state (``TIKTOK_ANDROID_*`` + legacy keys).
 
-        updates = {
-            "TIKTOK_COOKIE_STRING": self.cookie_string(),
-            "TIKTOK_X_TT_TOKEN": self.token,
-            "TK_DEVICE_ID": self.device_id,
-            "TK_INSTALL_ID": self.install_id,
-        }
-        if self.ts_sign:
-            updates["TIKTOK_TS_SIGN"] = self.ts_sign
-        if self.device_token:
-            updates["TIKTOK_DEVICE_TOKEN"] = self.device_token
-        if self.opti_ut:
-            updates["TIKTOK_OPTI_UT"] = self.opti_ut
-        if self.bd_client_key:
-            updates["TIKTOK_BD_CLIENT_KEY"] = self.bd_client_key
+        Includes cookies, token/ts_sign/dsign key, device_token/dtoken_sign,
+        MSSDK (f16/f18/f24/f32/version/dyn_version), record counters, domain
+        selection, hardware/system/network profiles, geo and version descriptors.
+        """
+        from ..core.session_exchange import write_env
 
-        for key, value in updates.items():
-            if not value:
-                continue
-            pattern = re.compile(rf"^{re.escape(key)}=.*$", re.MULTILINE)
-            if pattern.search(content):
-                content = pattern.sub(f"{key}={value}", content)
-            else:
-                content = content.rstrip("\n") + f"\n{key}={value}\n"
-
-        with open(path, "w") as f:
-            f.write(content)
+        write_env(self, path, platform="android")

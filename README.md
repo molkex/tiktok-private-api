@@ -544,6 +544,7 @@ Need higher throughput or dedicated capacity? Ping [`@mxmtkchk`](https://t.me/mx
 
 Runnable end-to-end examples live in [`examples/`](examples/):
 
+- [`session_formats.py`](examples/session_formats.py) — save/load iOS `48.3.0` & Android `48.2.4` sessions across flat device JSON, `SessionBundle` JSON, `.env`, `lc-account-export/1` and multi-account stores (offline, synthetic).
 - [`ios_publish_and_idv.py`](examples/ios_publish_and_idv.py) — import an iOS `48.3.0` session with `network_region`, publish a photo (`photo_payload_mode="v084"`, `gzip_body=True`), `LivePhotoSlide` carousel, or video (`video_parity=True`, `gzip_body=True`), and handle Passport `2135` (`IdentityVerificationRequired`, `idv_challenges()`, `idv_authenticate()`, `replay_login()`).
 - [`ios_live_photo_carousel.py`](examples/ios_live_photo_carousel.py) — pure-HTTP iOS mixed static + Live Photo carousel publisher with post-publish `verify_live_photo_slide` verification.
 - [`fleet_stats_collector.py`](examples/fleet_stats_collector.py) — bulk creator-profile, video-stats and transcript collector built on `JsonAccountStore`, `AsyncAccountFleet` and the reusable `tiktokflow.fleet_stats` helpers (`from tiktokflow import fleet_stats`).
@@ -643,6 +644,24 @@ tt = TikTokAPI(api_key="sk_live_...", device=device)
 
 Session cookies (after login) ride on the Device too and go into
 `~/.secrets.env` via `device.save_session_env()` / `device.load_session_env()`.
+Both now persist the **full zero-device state** (guard tokens, `guard_priv_d`,
+MSSDK `f16/f18/f24/f32`/`version`/`dyn_version`, record counters, domain
+selection, hardware/system/network telemetry, geo/build descriptors) under
+`TIKTOK_IOS_*` / `TIKTOK_ANDROID_*` keys. The same session can be converted
+between formats — flat device JSON, portable `SessionBundle` JSON, `.env`,
+`lc-account-export/1` (iOS GG export) and a multi-account store — with
+`export_session` / `import_session` / `save_session` / `load_session`,
+`save_accounts` / `load_accounts`, or the CLI:
+
+```bash
+tiktokflow session export --in device.json --out session.env --format env
+tiktokflow session import --in gg_export.json --out bundle.json --format bundle
+tiktokflow session info --in bundle.json   # redacted summary
+```
+
+Round-trips restore identical signing inputs (X-Argus payload, `common_params_v2`,
+headers). See [`docs/SESSION_FORMATS.md`](docs/SESSION_FORMATS.md) and
+[`examples/session_formats.py`](examples/session_formats.py).
 For email registration with pluggable mailboxes (`MailTm`, `InboxKitten`,
 `HeroSmsMailbox`), see `tiktokflow.api.registration.register_email_account`.
 `HeroSmsMailbox` uses the HeroSMS Email API (`HERO_SMS_API_KEY`); creating one

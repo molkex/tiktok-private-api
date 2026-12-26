@@ -39,28 +39,19 @@ class AccountStore(Protocol):
 
 
 def bundle_to_dict(bundle: SessionBundle) -> dict[str, Any]:
-    """Serialize a ``SessionBundle`` into a JSON-safe plain dict."""
-    return dataclasses.asdict(bundle)
+    """Serialize a ``SessionBundle`` into its lossless canonical JSON dict."""
+    return bundle.to_dict()
 
 
 def bundle_from_device(device: Any, *, platform: str = "") -> SessionBundle:
-    """Extract a ``SessionBundle`` snapshot from an Android or iOS device object."""
-    if hasattr(device, "to_dict"):
-        data = dict(device.to_dict())
-    else:
-        data = {
-            "device_id": getattr(device, "device_id", ""),
-            "install_id": getattr(device, "install_id", getattr(device, "iid", "")),
-            "region": getattr(device, "region", getattr(device, "store_country_code", "")),
-            "store_idc": getattr(device, "store_idc", ""),
-        }
-    if platform and not data.get("platform") and not data.get("device_platform"):
-        data["platform"] = platform
-    if not data.get("_raw_cookies") and hasattr(device, "cookie_string"):
-        ck = device.cookie_string()
-        if ck:
-            data["_raw_cookies"] = ck
-    return SessionBundle.from_dict(data)
+    """Extract a lossless ``SessionBundle`` snapshot from an Android/iOS device.
+
+    Preserves MSSDK state (f16/f18/f24/f32/version/dyn_version), record counters,
+    domain selection, hardware/system/network profiles, raw cookie header and any
+    remaining device fields (``device_state``) so ``bundle.to_device()`` restores
+    identical signing inputs (X-Argus/common params/headers).
+    """
+    return SessionBundle.from_device(device, platform=platform)
 
 
 def resolve_session_input(

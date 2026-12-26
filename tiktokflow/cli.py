@@ -2065,6 +2065,33 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Label the post as AI-generated content",
     )
     _add_direct_post_flags(p_dp_publish)
+
+    # Session store/exchange: save/load iOS & Android sessions in any format.
+    p_session = sub.add_parser(
+        "session",
+        help="Export/import saved iOS/Android sessions (bundle/device-json/env/account-export/store)",
+    )
+    session_sub = p_session.add_subparsers(dest="session_command", required=True)
+    for _cmd_name, _cmd_help in (
+        ("export", "Convert a saved session (file/cookies) into --format and write it to --out"),
+        ("import", "Import a session in any format and write canonical output to --out"),
+        ("convert", "Alias of export"),
+    ):
+        p_sess = session_sub.add_parser(_cmd_name, help=_cmd_help)
+        p_sess.add_argument("--in", dest="session_in", required=True, help="Input session file (json/bundle/env/account-export/cookies)")
+        p_sess.add_argument("--out", dest="session_out", required=True, help="Output file (written with 0600)")
+        p_sess.add_argument(
+            "--format",
+            dest="session_format",
+            default="bundle",
+            choices=("json", "bundle", "env", "account-export", "store", "cookies"),
+            help="Output format (default: bundle)",
+        )
+        p_sess.add_argument("--session-platform", choices=("auto", "ios", "android"), default="auto", help="Override platform")
+        p_sess.add_argument("--account-id", default="default", help="Account id for --format store")
+    p_sess_info = session_sub.add_parser("info", help="Show a redacted summary of a saved session file")
+    p_sess_info.add_argument("--in", dest="session_in", required=True, help="Input session file")
+    p_sess_info.add_argument("--session-platform", choices=("auto", "ios", "android"), default="auto", help="Override platform")
     return parser
 
 
@@ -2377,6 +2404,47 @@ def main(argv: Sequence[str] | None = None) -> int:
                 api_key=args.api_key,
                 signing_server=args.signing_server,
             )
+        elif args.command == "session":
+            from .core.session_exchange import (
+                export_session,
+                import_session,
+                import_accounts,
+                session_summary,
+            )
+
+            _plat = None if args.session_platform == "auto" else args.session_platform
+            if args.session_command == "info":
+                from .core.session_exchange import is_account_export, is_account_store
+                from pathlib import Path as _Path
+
+                _text = _Path(args.session_in).expanduser().read_text(encoding="utf-8")
+                try:
+                    _parsed = json.loads(_text)
+                except ValueError:
+                    _parsed = None
+                if isinstance(_parsed, dict) and is_account_store(_parsed) and not is_account_export(_parsed):
+                    bundles = import_accounts(_parsed, platform=_plat)
+                    result = {"format": "store", "accounts": {aid: session_summary(b) for aid, b in bundles.items()}}
+                else:
+                    bundle = import_session(_text, platform=_plat)
+                    result = session_summary(bundle)
+            else:
+                from .core.session_exchange import load_session
+
+                bundle = load_session(args.session_in, platform=_plat)
+                if args.session_format == "store":
+                    from .core.session_exchange import export_accounts, _write_private
+
+                    text = export_accounts({args.account_id: bundle}, platform=_plat)
+                    _write_private(args.session_out, text)
+                    result = {"ok": True, "format": "store", "out": args.session_out, "account_id": args.account_id, "summary": session_summary(bundle)}
+                else:
+                    from .core.session_exchange import save_session
+
+                    save_session(bundle, args.session_out, format=args.session_format, platform=_plat)
+                    result = {"ok": True, "format": args.session_format, "out": args.session_out, "summary": session_summary(bundle)}
+            print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
+            return 0
         elif args.command == "doctor":
             diag = run_doctor(
                 api_key=args.api_key,

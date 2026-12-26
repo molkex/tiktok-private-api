@@ -15,7 +15,7 @@ import json
 import random
 import time
 import uuid
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from typing import Any
 
 from ..core.constants import (
@@ -141,6 +141,7 @@ class IOSDevice:
     mssdk: MSSDKState | None = None
     record: SessionRecord | None = None
     domain_selection: DomainSelection | None = None
+    extra_info: dict[str, Any] = field(default_factory=dict)
     _raw_cookies: str = ""
 
     @property
@@ -732,6 +733,8 @@ class IOSDevice:
         kwargs = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         extra = data.get("extra_info")
         extra_info = extra if isinstance(extra, dict) else {}
+        if "extra_info" in kwargs and not isinstance(kwargs["extra_info"], dict):
+            kwargs.pop("extra_info", None)
         raw_cookies_field = data.get("cookies")
         cookie_map: dict[str, str] = {}
         if isinstance(raw_cookies_field, dict):
@@ -910,133 +913,14 @@ class IOSDevice:
             return cls.from_dict(json.load(f))
 
     def load_session_env(self, path: str = "~/.secrets.env") -> None:
-        """Load session credentials from env file.
+        """Load a session from an env file (``TIKTOK_IOS_*``, full lossless set).
 
-        Tries TIKTOK_IOS_* keys first (a distinct iOS session/device can
-        coexist with the Android one in the same secrets file), then falls
-        back to the plain Android TIKTOK_*/TK_* keys."""
-        import os
-        path = os.path.expanduser(path)
-        secrets: dict[str, str] = {}
-        try:
-            with open(path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    if "=" not in line:
-                        continue
-                    k, _, v = line.partition("=")
-                    k = k.strip()
-                    if v.startswith("'") and v.endswith("'"):
-                        v = v[1:-1]
-                    secrets[k] = v
-        except FileNotFoundError:
-            return
+        Falls back to legacy ``TIKTOK_*``/``TK_*`` keys when the file has no iOS
+        session keys. Missing files are a no-op.
+        """
+        from ..core.session_exchange import load_env_into_device
 
-        def pick(ios_key: str, android_key: str) -> str:
-            return secrets.get(ios_key) or secrets.get(android_key) or ""
-
-        # Whether a dedicated iOS session exists in this env file.
-        _has_ios = bool(
-            secrets.get("TIKTOK_IOS_COOKIE_STRING")
-            or secrets.get("TIKTOK_IOS_SESSIONID")
-        )
-        # Bind to the iOS session's own device FIRST (a session is device-bound;
-        # __post_init__ made a random device_id we must override). Do this before
-        # any TK_*/Android fallback so it can't clobber the right device.
-        if _has_ios:
-            _did = secrets.get("TIKTOK_IOS_SAFEMODE_CACHE_DEVICE_ID") or secrets.get("TIKTOK_IOS_DEVICE_ID")
-            if _did:
-                self.device_id = _did
-            if secrets.get("TIKTOK_IOS_INSTALL_ID"):
-                self.install_id = secrets["TIKTOK_IOS_INSTALL_ID"]
-                self.iid = self.install_id
-
-        cookie = secrets.get("TIKTOK_IOS_COOKIE_STRING", "")
-        if not cookie and secrets.get("TIKTOK_IOS_SESSIONID"):
-            # Assemble from individual TIKTOK_IOS_* keys (ios_session_extract.py).
-            _ck = {
-                "sessionid": secrets.get("TIKTOK_IOS_SESSIONID"),
-                "sessionid_ss": secrets.get("TIKTOK_IOS_SESSIONID_SS"),
-                "sid_tt": secrets.get("TIKTOK_IOS_SID_TT"),
-                "sid_guard": secrets.get("TIKTOK_IOS_SID_GUARD"),
-                "uid_tt": secrets.get("TIKTOK_IOS_UID_TT"),
-                "odin_tt": secrets.get("TIKTOK_IOS_ODIN_TT"),
-                "install_id": secrets.get("TIKTOK_IOS_INSTALL_ID"),
-                "store-idc": secrets.get("TIKTOK_IOS_STORE_IDC"),
-                "ttreq": secrets.get("TIKTOK_IOS_TTREQ"),
-                "cmpl_token": secrets.get("TIKTOK_IOS_CMPL_TOKEN"),
-                "msToken": secrets.get("TIKTOK_IOS_MSTOKEN"),
-                "BUYER_TOKEN": secrets.get("TIKTOK_IOS_BUYER_TOKEN"),
-                "passport_csrf_token": secrets.get("TIKTOK_IOS_PASSPORT_CSRF_TOKEN"),
-                "passport_csrf_token_default": secrets.get("TIKTOK_IOS_PASSPORT_CSRF_TOKEN_DEFAULT"),
-                "tt_session_tlb_tag": secrets.get("TIKTOK_IOS_SESSION_TLB_TAG"),
-            }
-            cookie = "; ".join(f"{k}={v}" for k, v in _ck.items() if v)
-        if not cookie:
-            cookie = secrets.get("TIKTOK_COOKIE_STRING", "")  # Android fallback
-        if cookie:
-            self.import_cookies(cookie)
-        if secrets.get("TIKTOK_IOS_CONTENT_LANGUAGE"):
-            self.content_language = secrets["TIKTOK_IOS_CONTENT_LANGUAGE"]
-        if secrets.get("TIKTOK_IOS_PNS_REGION"):
-            self.pns_region = secrets["TIKTOK_IOS_PNS_REGION"]
-
-        # For token/signing params, never fall back to Android TIKTOK_*/TK_* keys
-        # when an iOS session is present — a stale Android X-Tt-Token would be
-        # sent alongside the iOS session and trigger Login expired (code=8).
-        def pick_tok(ios_key: str, android_key: str) -> str:
-            if _has_ios:
-                return secrets.get(ios_key) or ""
-            return secrets.get(ios_key) or secrets.get(android_key) or ""
-
-        # TIKTOK_IOS_GUARD_TICKET / _TS_SIGN = ticket-guard credentials extracted
-        # from the iPhone (NSUserDefaults kTTAccountTokenGuard*). Signed with the
-        # attested key (TIKTOK_IOS_GUARD_PRIV_D) they make writes get result:0.
-        token = (
-            secrets.get("TIKTOK_IOS_GUARD_XTT_TOKEN")
-            or secrets.get("TIKTOK_IOS_GUARD_TICKET")
-            or secrets.get("kTTAccountTokenGuardXTTToken")
-            or secrets.get("kTTAccountTokenGuardTicket")
-            or pick_tok("TIKTOK_IOS_X_TT_TOKEN", "TIKTOK_X_TT_TOKEN")
-        )
-        if token:
-            self.token = token
-        ts_sign = (
-            secrets.get("TIKTOK_IOS_GUARD_TS_SIGN")
-            or secrets.get("kTTAccountTokenGuardTsSign")
-            or secrets.get("kTTAccountTokenGuardTSSign")
-            or pick_tok("TIKTOK_IOS_TS_SIGN", "TIKTOK_TS_SIGN")
-        )
-        if ts_sign:
-            self.ts_sign = unwrap_ts_sign(ts_sign)
-        device_token = pick_tok("TIKTOK_IOS_DEVICE_TOKEN", "TIKTOK_DEVICE_TOKEN")
-        if device_token:
-            self.device_token = device_token
-        dtoken_sign = pick_tok("TIKTOK_IOS_DTOKEN_SIGN", "TIKTOK_DTOKEN_SIGN")
-        if dtoken_sign:
-            self.dtoken_sign = dtoken_sign
-        guard_priv_d = (
-            secrets.get("TIKTOK_IOS_BDTG_PRIV_D")
-            or secrets.get("TIKTOK_IOS_REE_PRIV_D")
-            or secrets.get("TIKTOK_IOS_GUARD_PRIV_D")
-            or secrets.get("kTTAccountTokenGuardPrivD")
-            or ""
-        )
-        if guard_priv_d:
-            self.guard_priv_d = guard_priv_d
-        # TK_* device fallback — only when an iOS session device wasn't already
-        # loaded above (TK_DEVICE_ID may belong to a different, e.g. Android,
-        # device and would break a TIKTOK_IOS_* session bound to its own device).
-        if not secrets.get("TIKTOK_IOS_SAFEMODE_CACHE_DEVICE_ID") and not secrets.get("TIKTOK_IOS_DEVICE_ID"):
-            device_id = pick("TK_IOS_DEVICE_ID", "TK_DEVICE_ID")
-            if device_id:
-                self.device_id = device_id
-            install_id = pick("TK_IOS_INSTALL_ID", "TK_INSTALL_ID")
-            if install_id:
-                self.install_id = install_id
-                self.iid = install_id
+        load_env_into_device(self, path)
 
     def import_cookies(self, cookie_string: str) -> None:
         """Import cookies from a raw cookie header or TTNetCookieStore XML."""
@@ -1084,58 +968,14 @@ class IOSDevice:
                     setattr(self, attr, value)
 
     def save_session_env(self, path: str = "~/.secrets.env") -> None:
-        """Persist current session credentials to env file under TIKTOK_IOS_*
-        keys (update in-place) so it doesn't clobber an Android session."""
-        import os
-        import re
-        path = os.path.expanduser(path)
-        try:
-            with open(path) as f:
-                content = f.read()
-        except FileNotFoundError:
-            content = "# Global secrets — auto-managed\n# DO NOT commit this file to git\n\n"
+        """Persist the full iOS session/device state under ``TIKTOK_IOS_*`` keys.
 
-        updates = {
-            "TIKTOK_IOS_COOKIE_STRING": self.cookie_string(),
-            "TIKTOK_IOS_X_TT_TOKEN": self.token,
-            "TK_IOS_DEVICE_ID": self.device_id,
-            "TK_IOS_INSTALL_ID": self.install_id,
-        }
-        if self.ts_sign:
-            updates["TIKTOK_IOS_TS_SIGN"] = self.ts_sign
-        if self.device_token:
-            updates["TIKTOK_IOS_DEVICE_TOKEN"] = self.device_token
-        if self.dtoken_sign:
-            updates["TIKTOK_IOS_DTOKEN_SIGN"] = self.dtoken_sign
-        if self.guard_priv_d:
-            updates["TIKTOK_IOS_BDTG_PRIV_D"] = self.guard_priv_d
+        Updates the env file in place (other platforms' keys untouched) and syncs
+        legacy guard/cookie aliases already present so stale values never win on
+        load. Includes guard tokens, ``guard_priv_d``, MSSDK (f16/f18/f24/f32,
+        version, ``dyn_version``), record counters, domain selection, hardware/
+        system/network profiles, geo and version descriptors.
+        """
+        from ..core.session_exchange import write_env
 
-        # Keep higher-priority iOS guard aliases in sync when already present so
-        # load_session_env() never reads stale values over newly saved ones.
-        sync_aliases = (
-            ("TIKTOK_IOS_GUARD_XTT_TOKEN", self.token),
-            ("TIKTOK_IOS_GUARD_TICKET", self.token),
-            ("TIKTOK_IOS_GUARD_TS_SIGN", self.ts_sign),
-            ("TIKTOK_IOS_REE_PRIV_D", self.guard_priv_d),
-            ("TIKTOK_IOS_GUARD_PRIV_D", self.guard_priv_d),
-            ("kTTAccountTokenGuardXTTToken", self.token),
-            ("kTTAccountTokenGuardTicket", self.token),
-            ("kTTAccountTokenGuardTsSign", self.ts_sign),
-            ("kTTAccountTokenGuardTSSign", self.ts_sign),
-            ("kTTAccountTokenGuardPrivD", self.guard_priv_d),
-        )
-        for alias_key, alias_val in sync_aliases:
-            if alias_val and re.search(rf"^{re.escape(alias_key)}=", content, re.MULTILINE):
-                updates[alias_key] = alias_val
-
-        for key, value in updates.items():
-            if not value:
-                continue
-            pattern = re.compile(rf"^{re.escape(key)}=.*$", re.MULTILINE)
-            if pattern.search(content):
-                content = pattern.sub(lambda _m, line=f"{key}={value}": line, content)
-            else:
-                content = content.rstrip("\n") + f"\n{key}={value}\n"
-
-        with open(path, "w") as f:
-            f.write(content)
+        write_env(self, path, platform="ios")

@@ -173,9 +173,71 @@ def merge_raw_cookies(raw: str, updates: dict[str, str]) -> str:
     return "; ".join(f"{k}={v}" for k, v in ordered)
 
 
+SESSION_SCHEMA = "tiktokflow.session/1"
+
+# Fields of SessionBundle that mirror device attributes 1:1 (used to split
+# device.to_dict() into explicit bundle fields vs. opaque ``device_state``).
+_BUNDLE_DEVICE_FIELDS = (
+    "device_id", "install_id", "openudid", "cdid", "clientudid", "idfv", "idfa",
+    "device_type", "device_brand", "os_version", "os_api", "build_id",
+    "app_version", "version_code", "build_number", "manifest_version_code",
+    "channel", "resolution", "dpi", "language", "content_language", "region",
+    "store_country_code", "store_idc", "store_country_sign", "sys_region",
+    "op_region", "residence", "current_region", "locale", "carrier",
+    "carrier_region", "mcc_mnc", "pns_region", "session_id", "sid_tt",
+    "uid_tt", "multi_sids", "token", "user_id", "device_token", "ttreq",
+    "odin_tt", "sid_ucp_v1", "ssid_ucp_v1", "d_ticket", "cmpl_token",
+    "sid_guard", "ttwid", "buyer_token", "passport_csrf_token",
+    "passport_csrf_token_default", "tt_session_tlb_tag", "dtoken_sign",
+    "ts_sign", "guard_priv_d", "opti_ut", "bd_client_key", "mssdk_seed",
+    "last_install_time", "rom", "rom_version", "cpu_abi", "cpu_abilist",
+    "soc", "google_aid", "mssdk", "record", "domain_selection",
+    "hardware_info", "system_info", "network_info", "extra_info",
+)
+# Device raw keys that are represented by an alias on the bundle and must not
+# be duplicated into ``device_state``.
+_BUNDLE_ALIAS_DEVICE_KEYS = frozenset({
+    "iid", "timezone_name", "timezone_offset", "msToken", "custom_user_agent",
+    "_raw_cookies", "device_platform", "cookies", "raw_cookie_header",
+    "cookie_string",
+})
+# Device raw keys intentionally kept in ``device_state`` for exact restore.
+_STATE_DEVICE_KEYS = frozenset({"_carrier_region_explicit", "_mcc_mnc_explicit"})
+
+_SESSION_COOKIE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("sessionid", "session_id"),
+    ("sessionid_ss", "session_id"),
+    ("sid_tt", "sid_tt"),
+    ("uid_tt", "uid_tt"),
+    ("multi_sids", "multi_sids"),
+    ("ttreq", "ttreq"),
+    ("odin_tt", "odin_tt"),
+    ("msToken", "ms_token"),
+    ("d_ticket", "d_ticket"),
+    ("cmpl_token", "cmpl_token"),
+    ("sid_guard", "sid_guard"),
+    ("BUYER_TOKEN", "buyer_token"),
+    ("passport_csrf_token", "passport_csrf_token"),
+    ("passport_csrf_token_default", "passport_csrf_token_default"),
+    ("tt_session_tlb_tag", "tt_session_tlb_tag"),
+    ("ttwid", "ttwid"),
+    ("sid_ucp_v1", "sid_ucp_v1"),
+    ("ssid_ucp_v1", "ssid_ucp_v1"),
+    ("install_id", "install_id"),
+)
+
+
 @dataclass
 class SessionBundle:
-    """Platform-agnostic container for an authenticated TikTok session."""
+    """Platform-agnostic container for an authenticated TikTok session.
+
+    Captures everything needed to resume a registered device/session on a
+    zero-device host: cookies/guard tokens, identifiers, geo/locale, version
+    descriptors and the signing state (``mssdk``, ``record``, ``domain_selection``,
+    hardware/system/network profiles, ``guard_priv_d``, MSSDK ``dyn_version``).
+    Unknown platform-specific fields survive in ``device_state`` so
+    ``from_device`` -> ``to_device`` is lossless.
+    """
 
     device_id: str = ""
     install_id: str = ""
@@ -211,16 +273,74 @@ class SessionBundle:
     content_language: str = ""
     pns_region: str = ""
     store_country_sign: str = ""
+    store_country_code: str = ""
+    # Auth/session cookies mirrored as fields (also kept in ``cookies``)
+    user_id: str = ""
+    session_id: str = ""
+    sid_tt: str = ""
+    uid_tt: str = ""
+    multi_sids: str = ""
+    ttreq: str = ""
+    odin_tt: str = ""
+    ms_token: str = ""
+    sid_ucp_v1: str = ""
+    ssid_ucp_v1: str = ""
+    d_ticket: str = ""
+    cmpl_token: str = ""
+    sid_guard: str = ""
+    buyer_token: str = ""
+    passport_csrf_token: str = ""
+    passport_csrf_token_default: str = ""
+    tt_session_tlb_tag: str = ""
+    ttwid: str = ""
+    # Build / hardware descriptors
+    version_code: str = ""
+    manifest_version_code: str = ""
+    channel: str = ""
+    os_api: str = ""
+    device_brand: str = ""
+    idfa: str = ""
+    clientudid: str = ""
+    timezone_offset: str = ""
+    carrier: str = ""
+    opti_ut: str = ""
+    bd_client_key: str = ""
+    mssdk_seed: str = ""
+    last_install_time: int = 0
+    build_id: str = ""
+    rom: str = ""
+    rom_version: str = ""
+    cpu_abi: str = ""
+    cpu_abilist: str = ""
+    soc: str = ""
+    google_aid: str = ""
+    # Lossless signing / telemetry state (dicts mirror *_state.to_dict())
+    mssdk: dict[str, Any] | None = None
+    record: dict[str, Any] | None = None
+    domain_selection: dict[str, Any] | None = None
+    hardware_info: dict[str, Any] | None = None
+    system_info: dict[str, Any] | None = None
+    network_info: dict[str, Any] | None = None
+    extra_info: dict[str, Any] = field(default_factory=dict)
+    device_state: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.cookies and self.raw_cookie_header:
             self.cookies = _parse_cookie_header(self.raw_cookie_header)
         if not self.install_id and self.cookies.get("install_id"):
             self.install_id = str(self.cookies["install_id"])
+        if not self.store_country_code and self.cookies.get("store-country-code"):
+            self.store_country_code = str(self.cookies["store-country-code"]).upper()
+        if not self.region and self.store_country_code:
+            self.region = self.store_country_code
         if not self.region and self.cookies.get("store-country-code"):
             self.region = str(self.cookies["store-country-code"]).upper()
         if self.region:
             self.region = self.region.upper()
+        if not self.store_country_code and self.region:
+            self.store_country_code = self.region
+        if self.store_country_code:
+            self.store_country_code = self.store_country_code.upper()
         if not self.store_idc:
             self.store_idc = str(
                 self.cookies.get("store-idc")
@@ -229,8 +349,64 @@ class SessionBundle:
             ).lower()
         else:
             self.store_idc = self.store_idc.lower()
+        if not self.store_country_sign:
+            self.store_country_sign = str(self.cookies.get("store-country-sign") or "")
+        for cookie_name, field_name in _SESSION_COOKIE_FIELDS:
+            if not getattr(self, field_name) and self.cookies.get(cookie_name):
+                setattr(self, field_name, str(self.cookies[cookie_name]))
         if self.ts_sign:
             self.ts_sign = unwrap_ts_sign(self.ts_sign)
+        if not self.cookies and not self.raw_cookie_header:
+            # Device JSON saved without ``_raw_cookies`` carries session values
+            # only as scalar fields: rebuild a cookie map so exports keep them.
+            pairs: list[tuple[str, str]] = []
+
+            def _add(name: str, value: str) -> None:
+                if value:
+                    pairs.append((name, str(value)))
+
+            _add("install_id", self.install_id)
+            _add("ttreq", self.ttreq)
+            _add("odin_tt", self.odin_tt)
+            _add("d_ticket", self.d_ticket)
+            if self.session_id:
+                _add("sessionid", self.session_id)
+                _add("sessionid_ss", self.session_id)
+            _add("sid_tt", self.sid_tt)
+            _add("sid_guard", self.sid_guard)
+            if self.uid_tt:
+                _add("uid_tt", self.uid_tt)
+                _add("uid_tt_ss", self.uid_tt)
+            _add("multi_sids", self.multi_sids)
+            _add("cmpl_token", self.cmpl_token)
+            _add("msToken", self.ms_token)
+            _add("ttwid", self.ttwid)
+            _add("sid_ucp_v1", self.sid_ucp_v1)
+            _add("ssid_ucp_v1", self.ssid_ucp_v1)
+            _add("BUYER_TOKEN", self.buyer_token)
+            _add("passport_csrf_token", self.passport_csrf_token)
+            _add("passport_csrf_token_default", self.passport_csrf_token_default)
+            _add("tt_session_tlb_tag", self.tt_session_tlb_tag)
+            if any(name != "install_id" for name, _ in pairs):
+                if self.store_country_code:
+                    _add("store-country-code", self.store_country_code.lower())
+                _add("store-country-sign", self.store_country_sign)
+                if self.store_idc:
+                    _add("store-idc", self.store_idc)
+                    _add("tt-target-idc", self.store_idc)
+                self.cookies = dict(pairs)
+        if self.mssdk is not None and not isinstance(self.mssdk, dict):
+            self.mssdk = dict(self.mssdk) if isinstance(self.mssdk, Mapping) else None
+        if self.record is not None and not isinstance(self.record, dict):
+            self.record = dict(self.record) if isinstance(self.record, Mapping) else None
+        if self.domain_selection is not None and not isinstance(self.domain_selection, dict):
+            self.domain_selection = (
+                dict(self.domain_selection) if isinstance(self.domain_selection, Mapping) else None
+            )
+        if not isinstance(self.extra_info, dict):
+            self.extra_info = {}
+        if not isinstance(self.device_state, dict):
+            self.device_state = {}
 
     @classmethod
     def from_cookies(
@@ -252,7 +428,9 @@ class SessionBundle:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SessionBundle":
-        """Build from either `{device_id, install_id, cookies: {...}}` or flat `Device.to_dict()`."""
+        """Build from a ``Device.to_dict()``, canonical bundle dict or export dict."""
+        if not isinstance(data, Mapping):
+            raise TypeError(f"SessionBundle.from_dict expects a mapping, got {type(data).__name__}")
         raw_cookies_field = data.get("cookies")
         raw_header = str(
             data.get("_raw_cookies")
@@ -261,7 +439,7 @@ class SessionBundle:
             or ""
         )
         cookies: dict[str, str] = {}
-        if isinstance(raw_cookies_field, dict):
+        if isinstance(raw_cookies_field, Mapping):
             cookies = {str(k): str(v) for k, v in raw_cookies_field.items() if v is not None and v != ""}
         elif isinstance(raw_cookies_field, str):
             cookies = _parse_cookie_header(raw_cookies_field)
@@ -283,14 +461,18 @@ class SessionBundle:
             "cmpl_token": "cmpl_token",
             "sid_guard": "sid_guard",
             "ttwid": "ttwid",
+            "buyer_token": "BUYER_TOKEN",
+            "BUYER_TOKEN": "BUYER_TOKEN",
             "passport_csrf_token": "passport_csrf_token",
+            "passport_csrf_token_default": "passport_csrf_token_default",
+            "tt_session_tlb_tag": "tt_session_tlb_tag",
         }
         for src_key, ck_name in flat_cookie_map.items():
             if ck_name not in cookies and data.get(src_key):
                 cookies[ck_name] = str(data[src_key])
 
         extra = data.get("extra_info")
-        extra_info = extra if isinstance(extra, dict) else {}
+        extra_info = dict(extra) if isinstance(extra, Mapping) else {}
 
         def _extra(*names: str) -> str:
             for name in names:
@@ -299,6 +481,30 @@ class SessionBundle:
                     return str(val).strip()
             return ""
 
+        def _first(*names: str) -> str:
+            for name in names:
+                val = data.get(name)
+                if val not in (None, ""):
+                    return str(val).strip()
+            return ""
+
+        def _int(*names: str) -> int:
+            for name in names:
+                val = data.get(name)
+                if val not in (None, ""):
+                    try:
+                        return int(float(val))
+                    except (TypeError, ValueError):
+                        return 0
+            return 0
+
+        def _mapping(*names: str) -> dict[str, Any] | None:
+            for name in names:
+                val = data.get(name)
+                if isinstance(val, Mapping):
+                    return dict(val)
+            return None
+
         store_cc = str(
             cookies.get("store-country-code")
             or data.get("store_country_code")
@@ -306,8 +512,15 @@ class SessionBundle:
             or data.get("region")
             or ""
         ).upper()
+        raw_region = str(data.get("region") or "").upper()
+        if not store_cc:
+            store_cc = raw_region
         if store_cc and "store-country-code" not in cookies:
             cookies["store-country-code"] = store_cc.lower()
+        # ``region`` stays the uid-bound store/account region (historical
+        # SessionBundle contract); the raw export/network region survives in
+        # ``device_state["region"]`` when it differs.
+        region = store_cc
 
         store_idc = str(
             cookies.get("store-idc")
@@ -323,7 +536,7 @@ class SessionBundle:
             or ""
         )
         device_id = str(data.get("device_id") or data.get("safemode_cache_device_id") or "")
-        platform = str(data.get("platform") or data.get("device_platform") or "")
+        platform = str(data.get("platform") or data.get("device_platform") or _extra("device_platform") or "")
         if platform == "iphone":
             platform = "ios"
         guard_fields = extract_guard_fields(data)
@@ -359,13 +572,20 @@ class SessionBundle:
             or cookies.get("store-country-sign")
             or ""
         )
+        tz_offset_raw = data.get("timezone_offset")
+        if tz_offset_raw in (None, ""):
+            tz_offset_raw = data.get("tz_offset")
+        if tz_offset_raw in (None, ""):
+            tz_offset_raw = _extra("tz_offset")
+        tz_offset_str = "" if tz_offset_raw in (None, "") else str(tz_offset_raw).strip()
 
         return cls(
             device_id=device_id,
             install_id=install_id,
             cookies=cookies,
             raw_cookie_header=raw_header,
-            region=store_cc,
+            region=region or store_cc,
+            store_country_code=store_cc or region,
             store_idc=store_idc,
             token=guard_fields["token"],
             ts_sign=guard_fields["ts_sign"],
@@ -379,7 +599,7 @@ class SessionBundle:
             device_type=str(data.get("device_type") or ""),
             os_version=str(data.get("os_version") or ""),
             resolution=str(data.get("resolution") or ""),
-            dpi=int(data.get("dpi") or 0),
+            dpi=_int("dpi"),
             openudid=str(data.get("openudid") or ""),
             cdid=str(data.get("cdid") or ""),
             idfv=str(data.get("idfv") or ""),
@@ -395,105 +615,141 @@ class SessionBundle:
             content_language=content_language,
             pns_region=pns_region,
             store_country_sign=store_country_sign,
+            user_id=_first("user_id"),
+            session_id=_first("session_id"),
+            sid_tt=_first("sid_tt"),
+            uid_tt=_first("uid_tt"),
+            multi_sids=_first("multi_sids"),
+            ttreq=_first("ttreq"),
+            odin_tt=_first("odin_tt"),
+            ms_token=_first("ms_token", "msToken"),
+            sid_ucp_v1=_first("sid_ucp_v1"),
+            ssid_ucp_v1=_first("ssid_ucp_v1"),
+            d_ticket=_first("d_ticket"),
+            cmpl_token=_first("cmpl_token"),
+            sid_guard=_first("sid_guard"),
+            buyer_token=_first("buyer_token"),
+            passport_csrf_token=_first("passport_csrf_token"),
+            passport_csrf_token_default=_first("passport_csrf_token_default"),
+            tt_session_tlb_tag=_first("tt_session_tlb_tag"),
+            ttwid=_first("ttwid"),
+            version_code=_first("version_code"),
+            manifest_version_code=_first("manifest_version_code"),
+            channel=_first("channel"),
+            os_api=_first("os_api"),
+            device_brand=_first("device_brand"),
+            idfa=_first("idfa"),
+            clientudid=_first("clientudid"),
+            timezone_offset=tz_offset_str,
+            carrier=_first("carrier"),
+            opti_ut=_first("opti_ut"),
+            bd_client_key=_first("bd_client_key"),
+            mssdk_seed=_first("mssdk_seed"),
+            last_install_time=_int("last_install_time"),
+            build_id=_first("build_id"),
+            rom=_first("rom"),
+            rom_version=_first("rom_version"),
+            cpu_abi=_first("cpu_abi"),
+            cpu_abilist=_first("cpu_abilist"),
+            soc=_first("soc"),
+            google_aid=_first("google_aid"),
+            mssdk=_mapping("mssdk"),
+            record=_mapping("record"),
+            domain_selection=_mapping("domain_selection"),
+            hardware_info=_mapping("hardware_info"),
+            system_info=_mapping("system_info"),
+            network_info=_mapping("network_info"),
+            extra_info=extra_info,
+            device_state=dict(data["device_state"]) if isinstance(data.get("device_state"), Mapping) else {},
         )
 
-    @classmethod
-    def from_file(cls, path: str | Path) -> "SessionBundle":
-        p = Path(path).expanduser()
-        if p.name.endswith(".env") or p.suffix == ".env":
-            secrets: dict[str, str] = {}
-            for line in p.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, _, v = line.partition("=")
-                v = v.strip()
-                if (v.startswith("'") and v.endswith("'")) or (v.startswith('"') and v.endswith('"')):
-                    v = v[1:-1]
-                secrets[k.strip()] = v
-            cookie_str = secrets.get("TIKTOK_IOS_COOKIE_STRING") or secrets.get("TIKTOK_COOKIE_STRING") or ""
-            if not cookie_str and secrets.get("TIKTOK_IOS_SESSIONID"):
-                kv = {
-                    "sessionid": secrets.get("TIKTOK_IOS_SESSIONID"),
-                    "sessionid_ss": secrets.get("TIKTOK_IOS_SESSIONID_SS"),
-                    "sid_tt": secrets.get("TIKTOK_IOS_SID_TT"),
-                    "sid_guard": secrets.get("TIKTOK_IOS_SID_GUARD"),
-                    "uid_tt": secrets.get("TIKTOK_IOS_UID_TT"),
-                    "odin_tt": secrets.get("TIKTOK_IOS_ODIN_TT"),
-                    "install_id": secrets.get("TIKTOK_IOS_INSTALL_ID"),
-                    "store-idc": secrets.get("TIKTOK_IOS_STORE_IDC"),
-                    "ttreq": secrets.get("TIKTOK_IOS_TTREQ"),
-                    "cmpl_token": secrets.get("TIKTOK_IOS_CMPL_TOKEN"),
-                    "msToken": secrets.get("TIKTOK_IOS_MSTOKEN"),
-                }
-                cookie_str = "; ".join(f"{k}={v}" for k, v in kv.items() if v)
-            did = (
-                secrets.get("TIKTOK_IOS_SAFEMODE_CACHE_DEVICE_ID")
-                or secrets.get("TIKTOK_IOS_DEVICE_ID")
-                or secrets.get("TK_IOS_DEVICE_ID")
-                or secrets.get("TK_DEVICE_ID")
-                or ""
-            )
-            iid = (
-                secrets.get("TIKTOK_IOS_INSTALL_ID")
-                or secrets.get("TK_IOS_INSTALL_ID")
-                or secrets.get("TK_INSTALL_ID")
-                or ""
-            )
-            bundle = cls.from_cookies(cookie_str, device_id=did, install_id=iid)
-            bundle.token = (
-                secrets.get("TIKTOK_IOS_GUARD_XTT_TOKEN")
-                or secrets.get("TIKTOK_IOS_GUARD_TICKET")
-                or secrets.get("kTTAccountTokenGuardXTTToken")
-                or secrets.get("kTTAccountTokenGuardTicket")
-                or secrets.get("TIKTOK_IOS_X_TT_TOKEN")
-                or secrets.get("TIKTOK_X_TT_TOKEN")
-                or ""
-            )
-            bundle.ts_sign = (
-                secrets.get("TIKTOK_IOS_GUARD_TS_SIGN")
-                or secrets.get("kTTAccountTokenGuardTsSign")
-                or secrets.get("kTTAccountTokenGuardTSSign")
-                or secrets.get("TIKTOK_IOS_TS_SIGN")
-                or secrets.get("TIKTOK_TS_SIGN")
-                or ""
-            )
-            bundle.device_token = (
-                secrets.get("TIKTOK_IOS_DEVICE_TOKEN")
-                or secrets.get("TIKTOK_DEVICE_TOKEN")
-                or ""
-            )
-            bundle.dtoken_sign = (
-                secrets.get("TIKTOK_IOS_DTOKEN_SIGN")
-                or secrets.get("TIKTOK_DTOKEN_SIGN")
-                or ""
-            )
-            bundle.guard_priv_d = (
-                secrets.get("TIKTOK_IOS_BDTG_PRIV_D")
-                or secrets.get("TIKTOK_IOS_REE_PRIV_D")
-                or secrets.get("TIKTOK_IOS_GUARD_PRIV_D")
-                or secrets.get("kTTAccountTokenGuardPrivD")
-                or ""
-            )
-            return bundle
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to the canonical, portably lossless ``tiktokflow.session/1`` dict."""
+        from dataclasses import asdict
 
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return cls.from_dict(data)
+        data = asdict(self)
+        data["schema"] = SESSION_SCHEMA
+        return data
+
+    @classmethod
+    def from_device(cls, device: Any, *, platform: str = "") -> "SessionBundle":
+        """Snapshot an ``IOSDevice`` / Android ``Device`` losslessly (incl. signing state)."""
+        if hasattr(device, "to_dict"):
+            raw = dict(device.to_dict())
+        else:
+            raw = {
+                k: v
+                for k, v in vars(device).items()
+                if not k.startswith("_") and not callable(v)
+            }
+        cls_name = type(device).__name__
+        plat = (platform or "").lower()
+        if not plat:
+            dp = str(raw.get("device_platform") or "").lower()
+            plat = "ios" if (dp in ("iphone", "ios") or cls_name == "IOSDevice") else "android"
+        raw_cookie = str(raw.get("_raw_cookies") or "")
+        if not raw_cookie and hasattr(device, "cookie_string"):
+            try:
+                raw_cookie = str(device.cookie_string() or "")
+            except Exception:
+                raw_cookie = ""
+        payload = dict(raw)
+        payload["platform"] = plat
+        if raw_cookie:
+            payload["raw_cookie_header"] = raw_cookie
+            payload.setdefault("_raw_cookies", raw_cookie)
+        bundle = cls.from_dict(payload)
+        claimed = set(_BUNDLE_DEVICE_FIELDS) | set(_BUNDLE_ALIAS_DEVICE_KEYS)
+        claimed.add("dpi")
+        bundle.device_state = {
+            k: v
+            for k, v in raw.items()
+            if (k not in claimed or k in _STATE_DEVICE_KEYS) and k not in ("cookies", "extra_info")
+        }
+        raw_region = str(raw.get("region") or "").upper()
+        if raw_region and raw_region != bundle.region:
+            bundle.device_state["region"] = raw_region
+        return bundle
+
+    @classmethod
+    def from_file(cls, path: str | Path, *, platform: str | None = None) -> "SessionBundle":
+        from .session_exchange import load_session
+
+        return load_session(path, platform=platform)
 
     @classmethod
     def from_any(cls, source: Any) -> "SessionBundle":
         if isinstance(source, SessionBundle):
             return source
-        if isinstance(source, dict):
-            return cls.from_dict(source)
+        if isinstance(source, Mapping):
+            from .session_exchange import import_session
+
+            return import_session(source)
         if isinstance(source, Path):
             return cls.from_file(source)
         if isinstance(source, str):
             candidate = source.strip()
-            if "=" in candidate and not Path(candidate).expanduser().exists():
+            try:
+                exists = candidate and "\n" not in candidate and Path(candidate).expanduser().is_file()
+            except OSError:
+                exists = False
+            if exists:
+                return cls.from_file(candidate)
+            if "=" in candidate and "\n" not in candidate:
                 return cls.from_cookies(candidate)
-            return cls.from_file(candidate)
+            from .session_exchange import import_session
+
+            return import_session(candidate)
         raise TypeError(f"Unsupported session source type: {type(source).__name__}")
+
+    @property
+    def dyn_version(self) -> int | None:
+        """MSSDK selector ``k`` (1..8) from ``mssdk['dyn_version']`` when set."""
+        if isinstance(self.mssdk, Mapping):
+            value = self.mssdk.get("dyn_version")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return int(value)
+        return None
 
     def cookie_header(self) -> str:
         if self.cookies:
@@ -510,9 +766,24 @@ class SessionBundle:
         if self.store_idc and hasattr(device, "store_idc"):
             device.store_idc = self.store_idc
         if self.region:
-            device.store_country_code = self.region.upper()
+            device.store_country_code = self.store_country_code.upper() if self.store_country_code else self.region.upper()
             device.region = self.region.upper()
-        header = self.cookie_header()
+        if self.store_country_code and hasattr(device, "store_country_code"):
+            device.store_country_code = self.store_country_code.upper()
+        # Session cookie fields mirrored as scalars (cookies below are authoritative
+        # when present; this also supports bundles built from flat scalar fields).
+        for attr in (
+            "user_id", "session_id", "sid_tt", "uid_tt", "multi_sids", "ttreq",
+            "odin_tt", "d_ticket", "cmpl_token", "sid_guard", "buyer_token",
+            "passport_csrf_token", "passport_csrf_token_default",
+            "tt_session_tlb_tag", "ttwid", "sid_ucp_v1", "ssid_ucp_v1",
+        ):
+            value = getattr(self, attr, "")
+            if value and hasattr(device, attr):
+                setattr(device, attr, str(value))
+        if self.ms_token and hasattr(device, "msToken"):
+            device.msToken = self.ms_token
+        header = self.raw_cookie_header or self.cookie_header()
         if header and hasattr(device, "import_cookies"):
             device.import_cookies(header)
         if self.region:
@@ -605,6 +876,53 @@ class SessionBundle:
             device.dtoken_sign = self.dtoken_sign
         if self.guard_priv_d and hasattr(device, "guard_priv_d"):
             device.guard_priv_d = _normalize_guard_value(self.guard_priv_d, allow_bytes_hex=True)
+
+        # Build descriptors captured from the device dump (lossless restart).
+        for attr in (
+            "version_code", "manifest_version_code", "channel", "os_api",
+            "device_brand", "idfa", "clientudid", "carrier", "opti_ut",
+            "bd_client_key", "mssdk_seed", "build_id", "rom", "rom_version",
+            "cpu_abi", "cpu_abilist", "soc", "google_aid",
+        ):
+            value = getattr(self, attr, "")
+            if value not in (None, "") and hasattr(device, attr):
+                setattr(device, attr, str(value))
+        if self.last_install_time and hasattr(device, "last_install_time"):
+            device.last_install_time = int(self.last_install_time)
+        if self.timezone_offset not in (None, ""):
+            current = getattr(device, "timezone_offset", "")
+            if isinstance(current, int):
+                try:
+                    device.timezone_offset = int(float(self.timezone_offset))
+                except (TypeError, ValueError):
+                    pass
+            else:
+                device.timezone_offset = str(self.timezone_offset)
+
+        # Signing / telemetry state (MSSDK f-tokens + dyn_version, record counters,
+        # domain selection, hardware/system/network profiles, raw extra_info).
+        from .telemetry import (
+            DomainSelection,
+            HardwareProfile,
+            MSSDKState,
+            NetworkProfile,
+            SessionRecord,
+            SystemProfile,
+        )
+
+        for attr, cls_obj in (
+            ("mssdk", MSSDKState),
+            ("record", SessionRecord),
+            ("domain_selection", DomainSelection),
+            ("hardware_info", HardwareProfile),
+            ("system_info", SystemProfile),
+            ("network_info", NetworkProfile),
+        ):
+            value = getattr(self, attr, None)
+            if isinstance(value, Mapping) and hasattr(device, attr):
+                setattr(device, attr, cls_obj.from_dict(dict(value)))
+        if self.extra_info and hasattr(device, "extra_info"):
+            device.extra_info = dict(self.extra_info)
         return device
 
     def to_device(
@@ -632,10 +950,11 @@ class SessionBundle:
                 manifest_version_code=b.build_number,
                 os_api=b.os_api,
                 region=reg,
-                store_country_code=reg,
+                store_country_code=self.store_country_code or reg,
                 store_idc=self.store_idc,
             )
-            return self.apply_to(device)
+            device = self.apply_to(device)
+            return self._restore_device_state(device, IOSDevice)
 
         from ..android.device import Device
         from ..profiles.android import get_android_build
@@ -650,7 +969,24 @@ class SessionBundle:
             manifest_version_code=ab.manifest_version_code,
             channel=ab.channel,
             region=reg,
-            store_country_code=reg,
+            store_country_code=self.store_country_code or reg,
             store_idc=self.store_idc,
         )
-        return self.apply_to(device)
+        device = self.apply_to(device)
+        return self._restore_device_state(device, Device)
+
+    def _restore_device_state(self, device: Any, device_cls: Any) -> Any:
+        """Re-apply raw device fields not covered by explicit bundle fields."""
+        fields = getattr(device_cls, "__dataclass_fields__", {})
+        state = {
+            k: v
+            for k, v in (self.device_state or {}).items()
+            if k in fields and k not in ("mssdk", "record", "domain_selection", "hardware_info", "system_info", "network_info")
+        }
+        if not state:
+            return device
+        merged = {**device.to_dict(), **state}
+        try:
+            return device_cls.from_dict(merged)
+        except Exception:
+            return device
