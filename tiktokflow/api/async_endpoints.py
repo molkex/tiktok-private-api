@@ -2713,13 +2713,35 @@ class AsyncPassportAPI:
         self,
         *,
         birthday: str | None = None,
+        records: Any = None,
+        coll_point_id: str = "747248640772",
+        flow: str = "age_gate_pass",
+        entity_key: str = "conditions-policy-device-consent",
+        status: int = 1,
+        sdk_version: str = "2.7.4.4",
+        sdk_name: str = "pns_consent_sdk",
         **fields: Any,
     ) -> dict[str, Any]:
-        data: dict[str, Any] = {}
-        if birthday is not None:
-            data["birthday"] = birthday
-        data.update(fields)
-        return await self._t.post("/consent/api/record/create/v2", data=data, full_sign=True)
+        import hashlib
+        from urllib.parse import urlencode
+
+        from .passport import build_consent_data
+
+        del birthday  # not a consent API field
+        if fields:
+            return await self._t.post(
+                "/consent/api/record/create/v2", data=fields, full_sign=True,
+            )
+        data = build_consent_data(
+            records=records, coll_point_id=coll_point_id, flow=flow,
+            entity_key=entity_key, status=status,
+            sdk_version=sdk_version, sdk_name=sdk_name,
+        )
+        stub = hashlib.md5(urlencode(data).encode()).hexdigest().upper()
+        return await self._t.post(
+            "/consent/api/record/create/v2", data=data, full_sign=True,
+            gzip_body=True, headers={"x-ss-stub": stub},
+        )
 
     async def register_verify_login(
         self,

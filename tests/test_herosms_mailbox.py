@@ -249,6 +249,74 @@ class HeroSmsPollingTests(unittest.TestCase):
         self.assertEqual(HeroSmsMailbox.extract_code({"value": "12345"}), "")
         self.assertEqual(HeroSmsMailbox.extract_code({}), "")
 
+    def test_code_split_across_letter_spacing_spans(self):
+        # Live 11675668 format: deeplink URL in `value`, 2+1+3 digits in spans,
+        # CSS colours in attributes must not be picked as the code.
+        html = (
+            '<html><body><div style="background-color:#f8f8f8;color:#000000">'
+            'Zweryfikuj adres e-mail</div>'
+            '<td style="font-size:32px;line-height:40px;font-weight:700;color:#161823">'
+            '<span style="letter-spacing:1.2px">12</span>'
+            '<span style="letter-spacing:12.6px">3</span>'
+            '<span style="letter-spacing:1.2px">456</span>'
+            '</td></body></html>'
+        )
+        data = {
+            "status": "SUCCESS",
+            "value": "https://www.tiktok.com/ucenter_web/deeplink/email_verification?"
+                     "aid=1233&code=c08e77c9-d861-40ba-a8ff-5202940f5219&type=16",
+            "message": html,
+        }
+        self.assertEqual(HeroSmsMailbox.extract_code(data), "123456")
+
+    def test_code_split_spans_in_wait_code(self):
+        html = ('<div style="color:#111111">Kod</div>'
+                '<span style="letter-spacing:2px">98</span>'
+                '<span style="letter-spacing:2px">7</span>'
+                '<span style="letter-spacing:2px">654</span>')
+        handler, _ = make_handler([{"data": dict(
+            BASE_ACTIVATION, status="SUCCESS", message=html,
+            value="https://www.tiktok.com/deeplink?code=00000000-0000-0000-0000-000000000000",
+        )}])
+        mb = make_mailbox(handler, activation_id=11675668, purchase=False)
+        self.addCleanup(mb.close)
+        with self.assertLogs("tiktokflow.core.mailbox", level=logging.DEBUG) as cm:
+            code = mb.wait_code(timeout=0, sleep=lambda _: None)
+        self.assertEqual(code, "987654")
+        self.assertNotIn("987654", "\n".join(cm.output))
+
+    def test_code_from_visible_text_with_spaces(self):
+        # Live 11675484 format: visible "Kliknij link lub wprowadź kod 123456"
+        # or a code rendered with spaces between digits.
+        html = ('<style>.x{color:#123456}</style>'
+                '<div style="color:#000000">Kliknij link lub wprowadź kod</div>'
+                '<td>12 3 456</td>')
+        self.assertEqual(HeroSmsMailbox.extract_code({"message": html}), "123456")
+        self.assertEqual(
+            HeroSmsMailbox.extract_code({"message": "<p>Your code: 65 43 21</p>"}),
+            "654321",
+        )
+        # A 7-digit spaced number is not a 6-digit code.
+        self.assertEqual(
+            HeroSmsMailbox.extract_code({"message": "<p>order 1 2 3 4 5 6 7</p>"}), "",
+        )
+
+    def test_code_deeplink_value_fallback(self):
+        self.assertEqual(
+            HeroSmsMailbox.extract_code({"value": "https://www.tiktok.com/x?code=123456"}),
+            "123456",
+        )
+        # URL UUID code is not a 6-digit code.
+        self.assertEqual(
+            HeroSmsMailbox.extract_code({
+                "value": "https://www.tiktok.com/x?code=12345678-1234-1234-1234-123456789012",
+                "message": "<span style='letter-spacing:1px'>11</span>"
+                           "<span style='letter-spacing:1px'>2</span>"
+                           "<span style='letter-spacing:1px'>233</span>",
+            }),
+            "112233",
+        )
+
     def test_wait_code_timeout(self):
         handler, calls = make_handler([{"data": BASE_ACTIVATION}])
         mb = make_mailbox(handler, activation_id=11675484, purchase=False)

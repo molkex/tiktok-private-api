@@ -30,11 +30,13 @@ Device.import_cookies() (see device.py) instead of going through any login
 call here — useful when cookies were captured out-of-band."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import time
 from typing import Any, Callable
+from urllib.parse import urlencode
 
 from ..errors import AuthError, IdentityVerificationRequired, InvalidRequest
 from ..transport.base import MobileTransport, _parse_aweme_envelope
@@ -822,6 +824,39 @@ PASSPORT_HOST = "api-va.tiktokv.com"
 PASSPORT_BASE = f"https://{PASSPORT_HOST}"
 PASSPORT_EU_BASE = "https://api16-normal-no1a.tiktokv.eu"
 
+# Consent SDK constants captured from the live 48.2.4 signup flow.
+CONSENT_COLL_POINT_ID = "747248640772"
+CONSENT_SDK_VERSION = "2.7.4.4"
+CONSENT_SDK_NAME = "pns_consent_sdk"
+
+
+def build_consent_data(
+    *,
+    records: Any = None,
+    coll_point_id: str = CONSENT_COLL_POINT_ID,
+    flow: str = "age_gate_pass",
+    entity_key: str = "conditions-policy-device-consent",
+    status: int = 1,
+    sdk_version: str = CONSENT_SDK_VERSION,
+    sdk_name: str = CONSENT_SDK_NAME,
+) -> dict[str, str]:
+    """Build the form fields for ``/consent/api/record/create/v2``."""
+    if records is None:
+        rec_list = [{
+            "flow": flow,
+            "coll_point_id": str(coll_point_id),
+            "entity_key": entity_key,
+            "status": int(status),
+        }]
+        records = json.dumps(rec_list, separators=(",", ":"))
+    elif not isinstance(records, str):
+        records = json.dumps(records, separators=(",", ":"))
+    return {
+        "records": records,
+        "sdk_version": sdk_version,
+        "sdk_name": sdk_name,
+    }
+
 
 def _passport_base_for(device: Any) -> str:
     """Regional passport host: EU/EEA devices use the no1a EU host.
@@ -1598,16 +1633,45 @@ class PassportAPI:
         self,
         *,
         birthday: str | None = None,
+        records: Any = None,
+        coll_point_id: str = CONSENT_COLL_POINT_ID,
+        flow: str = "age_gate_pass",
+        entity_key: str = "conditions-policy-device-consent",
+        status: int = 1,
+        sdk_version: str = CONSENT_SDK_VERSION,
+        sdk_name: str = CONSENT_SDK_NAME,
         **fields: Any,
     ) -> dict[str, Any]:
         """/consent/api/record/create/v2 — record the user's consent to the
         terms/privacy policy collected during signup. Used by the 48.2.4
-        email signup flow."""
-        data: dict[str, Any] = {}
-        if birthday is not None:
-            data["birthday"] = birthday
-        data.update(fields)
-        return self._t.post("/consent/api/record/create/v2", data=data, full_sign=True)
+        email signup flow.
+
+        Captured live 48.2.4 request (PL, age gate) — gzip form body with
+        ``x-ss-stub = md5(plaintext).upper()``::
+
+            records=[{"flow":"age_gate_pass","coll_point_id":"747248640772",
+                      "entity_key":"conditions-policy-device-consent","status":1}]
+            &sdk_version=2.7.4.4&sdk_name=pns_consent_sdk
+
+        The old ``{"birthday": ...}`` shape was rejected with status_code 5
+        ("invalid parameters"). ``birthday`` is accepted for backward
+        compatibility but is not part of the consent record."""
+        del birthday  # not a consent API field
+        if fields:
+            # Legacy/custom callers: send explicit fields verbatim.
+            return self._t.post(
+                "/consent/api/record/create/v2", data=fields, full_sign=True,
+            )
+        data = build_consent_data(
+            records=records, coll_point_id=coll_point_id, flow=flow,
+            entity_key=entity_key, status=status,
+            sdk_version=sdk_version, sdk_name=sdk_name,
+        )
+        stub = hashlib.md5(urlencode(data).encode()).hexdigest().upper()
+        return self._t.post(
+            "/consent/api/record/create/v2", data=data, full_sign=True,
+            gzip_body=True, headers={"x-ss-stub": stub},
+        )
 
     def register_verify_login(
         self,

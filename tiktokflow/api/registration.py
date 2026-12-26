@@ -284,7 +284,7 @@ def register_email_account_48(
     pre_enroll_error = ""
     if pre_enroll and hasattr(client, "enroll"):
         try:
-            client.enroll(include_dc=False)
+            _call_enroll(client, include_dc=False)
         except Exception as exc:
             pre_enroll_error = f"pre_enroll:{type(exc).__name__}"
         if pre_enroll_wait:
@@ -368,7 +368,7 @@ def register_email_account_48(
     if enroll and hasattr(client, "enroll"):
         result.step = "enroll"
         try:
-            report = client.enroll(include_dc=include_dc)
+            report = _call_enroll(client, include_dc=include_dc)
             result.enrollment = (
                 report.to_dict() if hasattr(report, "to_dict") else dict(report or {})
             )
@@ -383,6 +383,21 @@ def register_email_account_48(
     result.ok = True
     result.step = "done"
     return result
+
+
+def _call_enroll(client: Any, *, include_dc: bool = True) -> Any:
+    """Run client.enroll(), enabling iOS 48.3 dsign (device guard) when present.
+
+    Live iOS 48.3.0 sends ``tt-device-guard-client-data``; without
+    ``include_dsign=True`` enroll omits it and passport drops the request.
+    """
+    device = getattr(client, "device", None)
+    if getattr(device, "uses_live_483_wire", False) is True:
+        try:
+            return client.enroll(include_dc=include_dc, include_dsign=True)
+        except TypeError:
+            pass
+    return client.enroll(include_dc=include_dc)
 
 
 # Aliases for the 48.2.4 flow.

@@ -10,6 +10,7 @@ Nothing here touches TikTok; the flow in api/registration.py drives it.
 """
 from __future__ import annotations
 
+import html as _html
 import json
 import logging
 import os
@@ -26,6 +27,15 @@ logger = logging.getLogger(__name__)
 CODE_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 _EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})")
 _SECRETS_PATH = os.path.expanduser("~/.secrets.env")
+# TikTok verification emails render the 6-digit code inside adjacent
+# <span style="letter-spacing:...px"> elements (e.g. 2 + 1 + 3 digits).
+_SPACED_SPAN_RE = re.compile(
+    r"<span\b[^>]*letter-spacing[^>]*>\s*([0-9]+)\s*</span>", re.IGNORECASE,
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+_SCRIPT_STYLE_RE = re.compile(r"(?is)<(script|style)\b[^>]*>.*?</\1>")
+# Digits separated only by whitespace ("12 3 456" / "1 2 3 4 5 6").
+_SPACED_DIGITS_RE = re.compile(r"(?<=\d)[\s\u00a0\u202f]+(?=\d)")
 
 
 def mask_email(email: Any) -> str:
@@ -349,21 +359,94 @@ class HeroSmsMailbox(Mailbox):
             self.activation_id, mask_email(self.address_value), self.cost,
         )
 
+    @staticmethod
+    def _textify(value: Any) -> str:
+        if isinstance(value, (dict, list)):
+            try:
+                return json.dumps(value, ensure_ascii=False)
+            except (TypeError, ValueError):
+                return str(value)
+        return str(value)
+
+    @classmethod
+    def _extract_from_html(cls, raw: Any) -> str:
+        """Extract a 6-digit code from email HTML/text.
+
+        Handles codes split across ``letter-spacing`` spans (adjacent spans in
+        one text block) and visible text where digits are space separated.
+        HTML tags/styles are stripped first so CSS colours like ``#123456``
+        cannot be mistaken for the code.
+        """
+        text_raw = cls._textify(raw)
+        # 1) adjacent <span style="letter-spacing:...">12</span><span>3</span>...
+        last_end = None
+        group: list[str] = []
+
+        def _flush(parts: list[str]) -> str:
+            joined = "".join(parts)
+            if len(joined) == 6 and joined.isdigit():
+                return joined
+            return ""
+
+        for m in _SPACED_SPAN_RE.finditer(text_raw):
+            gap = text_raw[last_end:m.start()] if last_end is not None else ""
+            # Only whitespace or closing/opening tags may separate the spans;
+            # any visible text (e.g. a label) starts a new group.
+            gap_text = _TAG_RE.sub("", gap).strip()
+            if last_end is not None and gap_text:
+                found = _flush(group)
+                if found:
+                    return found
+                group = []
+            group.append(m.group(1))
+            last_end = m.end()
+        if group:
+            found = _flush(group)
+            if found:
+                return found
+
+        # 2) visible text with tags/styles/comments removed
+        text = _SCRIPT_STYLE_RE.sub(" ", text_raw)
+        text = re.sub(r"(?s)<!--.*?-->", " ", text)
+        text = _html.unescape(_TAG_RE.sub(" ", text))
+        text = _SPACED_DIGITS_RE.sub("", text)
+        match = CODE_RE.search(text)
+        if match:
+            return match.group(1)
+        # 3) plain (non-HTML) payload fallback
+        if "<" not in text_raw:
+            match = CODE_RE.search(text_raw)
+            if match:
+                return match.group(1)
+        return ""
+
     @classmethod
     def extract_code(cls, data: dict[str, Any]) -> str:
-        """Find a standalone 6-digit code in the activation fields."""
+        """Find a standalone 6-digit code in the activation fields.
+
+        ``value`` is sometimes a deeplink URL (UUID ``code=`` parameter, no
+        6-digit code) while the real code lives in the rich HTML ``message``;
+        URL values are therefore deferred until after ``message`` is parsed.
+        """
+        deferred_url = ""
         for field in cls.CODE_FIELDS:
             value = data.get(field)
             if value is None:
                 continue
-            if isinstance(value, (dict, list)):
-                try:
-                    text = json.dumps(value, ensure_ascii=False)
-                except (TypeError, ValueError):
-                    text = str(value)
-            else:
-                text = str(value)
+            text = cls._textify(value)
+            if field == "message":
+                found = cls._extract_from_html(text)
+                if found:
+                    return found
+                continue
+            if field == "value" and text.strip().lower().startswith(("http://", "https://")):
+                deferred_url = text
+                continue
             match = CODE_RE.search(text)
+            if match:
+                return match.group(1)
+        if deferred_url:
+            match = CODE_RE.search(deferred_url)
             if match:
                 return match.group(1)
         return ""

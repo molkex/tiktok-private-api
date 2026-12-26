@@ -514,12 +514,25 @@ class MobileTransport:
                     cname, cval = name_val.split("=", 1)
                     cookies[cname.strip()] = cval.strip()
 
+        token = ""
         for k, v in resp_headers.items():
             kl = k.lower()
             if kl == "x-tt-store-region" and v and len(v.strip()) == 2 and "store-country-code" not in cookies:
                 cookies["store-country-code"] = v.strip().lower()
             elif kl == "x-tt-idc" and v and "store-idc" not in cookies:
                 cookies["store-idc"] = v.strip().lower()
+            elif kl == "x-tt-token" and v:
+                token = str(v).strip()
+
+        # Passport login/signup answers carry the account token guard in the
+        # ``x-tt-token`` response header (never in the JSON body). Without it
+        # authenticated calls are rejected as logged-out (status_code 8).
+        if token:
+            try:
+                self.device.update_session({"token": token})
+            except Exception:
+                if hasattr(self.device, "token"):
+                    self.device.token = token
 
         if cookies:
             self.device.update_session(cookies=cookies)
