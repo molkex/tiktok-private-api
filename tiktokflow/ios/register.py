@@ -128,11 +128,14 @@ def _build_ios_register_payload(device: IOSDevice) -> dict[str, Any]:
             "tz_offset": tz_offset,
             "app_language": lang,
             "carrier_region": reg.lower(),
-            "is_upgrade_user": False,
+            # AppLog encodes these as integer flags (genuine iOS 48.0.0
+            # register capture: header[is_jailbroken]=0, header[is_upgrade_user]=0),
+            # not JSON booleans.
+            "is_upgrade_user": 0,
             "mcc_mnc": mcc_mnc,
             "aid": str(TIKTOK_AID),
             "package": TIKTOK_PACKAGE,
-            "is_jailbroken": False,
+            "is_jailbroken": 0,
             "language": f"{lang}-{reg}",
             "cdid": cdid,
             "app_version": device.app_version,

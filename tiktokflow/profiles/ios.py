@@ -140,6 +140,9 @@ IPHONE_MODELS: dict[str, tuple[str, int]] = {
     "iPhone9,1": ("750x1334", 326),    # iPhone 7
     "iPhone9,3": ("750x1334", 326),    # iPhone 7
     "iPhone9,2": ("1080x1920", 401),   # iPhone 7 Plus
+    # Capture-legacy profile (live TikTok reported on the jailbroken iPhone 7+
+    # used for W62/W69/W71/W72 captures). Never selected by
+    # DEFAULT_RANDOM_IPHONE_MODELS; avoid it for zero-device profiles.
     "iPhone9,4": ("1242*2208", 401),   # iPhone 7 Plus (live TikTok reported)
     "iPhone10,1": ("750x1334", 326),   # iPhone 8
     "iPhone10,4": ("750x1334", 326),   # iPhone 8
@@ -352,6 +355,9 @@ IOS_OS_BUILD_IDS: dict[str, str] = {
     "18.1": "22B83",
 }
 
+# Zero-device defaults intentionally exclude capture-legacy iPhone9,4 (the
+# jailbroken/device-flagged iPhone 7+ that produced the W62-W83 captures) and
+# its iOS 15.8.8 build.
 DEFAULT_RANDOM_IPHONE_MODELS: tuple[str, ...] = (
     "iPhone16,2",
     "iPhone15,3",

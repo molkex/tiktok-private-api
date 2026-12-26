@@ -58,6 +58,81 @@ def audit_device(device: Any, *, base_url: str = "") -> list[AuditIssue]:
                 "ios_cdid_format",
                 f"iOS cdid {cdid!r} is not UUID4 format (36 chars)",
             ))
+
+        # Jailbreak / emulator / debugger markers must never ride along in the
+        # iOS fingerprint, telemetry profiles, or saved device state.
+        import re as _re
+
+        def _as_blob(value: Any) -> str:
+            if value is None:
+                return ""
+            if hasattr(value, "to_dict"):
+                value = value.to_dict()
+            try:
+                return json.dumps(value, ensure_ascii=False, default=str).lower()
+            except (TypeError, ValueError):
+                return str(value).lower()
+
+        device_type = str(getattr(device, "device_type", "") or "")
+        if device_type and not _re.match(r"^(iPhone|iPad|iPod)\d+,\d+$", device_type):
+            issues.append(AuditIssue(
+                "error",
+                "ios_device_model_invalid",
+                f"iOS device_type {device_type!r} is not an Apple model identifier (e.g. iPhone15,2)",
+            ))
+        telemetry_blob = " ".join(
+            _as_blob(getattr(device, attr, None))
+            for attr in ("hardware_info", "system_info", "network_info", "mssdk", "record")
+        )
+        ios_blob = " ".join((blob_params, blob_headers, telemetry_blob, ua.lower()))
+        jb_markers = (
+            "jailbreak", "jailbroken", "cydia", "sileo", "dopamine", "unc0ver",
+            "checkra1n", "palera1n", "trollstore", "frida", "substrate",
+            "substitute", "libhooker", "ellekit", "rootless", "/var/jb",
+            "jb_hide", "filza", "newterm", "objection", "cycript",
+        )
+        jb_hits = [m for m in jb_markers if m in ios_blob]
+        if jb_hits:
+            issues.append(AuditIssue(
+                "error",
+                "ios_jailbreak_leak",
+                f"iOS profile leaked jailbreak marker(s): {', '.join(jb_hits)}",
+            ))
+        emu_markers = (
+            "emulator", "simulator", "sdk_gphone", "generic_x86", "goldfish",
+            "qemu", "ranchu", "x86_64", "i386",
+        )
+        emu_hits = [m for m in emu_markers if m in ios_blob]
+        if emu_hits:
+            issues.append(AuditIssue(
+                "error",
+                "ios_emulator_leak",
+                f"iOS profile leaked emulator/simulator marker(s): {', '.join(emu_hits)}",
+            ))
+        debug_markers = ("debugger", "debug_build", "ptrace", "lldb")
+        debug_hits = [m for m in debug_markers if m in ios_blob]
+        if debug_hits:
+            issues.append(AuditIssue(
+                "error",
+                "ios_debug_leak",
+                f"iOS profile leaked debug marker(s): {', '.join(debug_hits)}",
+            ))
+        sys_info = getattr(device, "system_info", None)
+        if sys_info is not None:
+            os_name = str(getattr(sys_info, "os_name", "") or "")
+            if os_name and os_name != "iOS":
+                issues.append(AuditIssue(
+                    "error",
+                    "ios_os_name_invalid",
+                    f"iOS system_info.os_name={os_name!r} (expected 'iOS')",
+                ))
+        hw_info = getattr(device, "hardware_info", None)
+        if hw_info is not None and not str(getattr(hw_info, "hw_model", "") or ""):
+            issues.append(AuditIssue(
+                "warning",
+                "ios_hw_model_missing",
+                "iOS hardware_info.hw_model is empty; X-Argus f23 falls back to a capture default",
+            ))
     elif platform == "android":
         for bad in ("iphone", "ios", "app store"):
             if bad in ua.lower() or bad in blob_headers or bad in blob_params:
