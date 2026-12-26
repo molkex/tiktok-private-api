@@ -2538,6 +2538,71 @@ class AsyncPassportAPI:
             data["scene"] = str(scene)
         return await self._login_request("/passport/user/login/", data)
 
+    async def check_mobile_code48(
+        self,
+        mobile: str,
+        code: str,
+        *,
+        type_: int = 24,
+        x_flow_key: str | None = None,
+        account_sdk_source: str = "app",
+        multi_login: Any = 1,
+        mix_mode: str = "1",
+        fixed_mix_mode: str = "1",
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """Async mobile signup code check (``/passport/mobile/check_code/``)."""
+        from .passport import _mix
+
+        enc = _mix if str(mix_mode) == "1" else (lambda v: v)
+        data: dict[str, Any] = {
+            "account_sdk_source": account_sdk_source,
+            "fixed_mix_mode": fixed_mix_mode,
+            "mix_mode": mix_mode,
+            "multi_login": str(multi_login),
+            "mobile": enc(mobile),
+            "code": enc(code),
+            "type": enc(str(type_)),
+        }
+        if x_flow_key:
+            data["x_flow_key"] = x_flow_key
+        data.update({k: v for k, v in extra.items() if v is not None})
+        return await self._login_request(
+            "/passport/mobile/check_code/", data, sign_mode="register",
+        )
+
+    async def sms_login_continue(
+        self,
+        mobile: str,
+        sms_code_key: str,
+        birthday: str,
+        *,
+        type_: int = 24,
+        account_sdk_source: str = "app",
+        multi_login: Any = 1,
+        mix_mode: str = "1",
+        fixed_mix_mode: str = "1",
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """Async ``/passport/mobile/sms_login_continue/`` (mobile signup finish)."""
+        from .passport import _mix
+
+        enc = _mix if str(mix_mode) == "1" else (lambda v: v)
+        data: dict[str, Any] = {
+            "account_sdk_source": account_sdk_source,
+            "birthday": birthday,
+            "fixed_mix_mode": fixed_mix_mode,
+            "mix_mode": mix_mode,
+            "multi_login": str(multi_login),
+            "mobile": enc(mobile),
+            "sms_code_key": sms_code_key,
+            "type": enc(str(type_)),
+        }
+        data.update({k: v for k, v in extra.items() if v is not None})
+        return await self._login_request(
+            "/passport/mobile/sms_login_continue/", data, sign_mode="register",
+        )
+
     async def mobile_login(
         self, mobile: str, password: str, *, captcha: str | None = None, scene: int | None = None,
     ) -> dict[str, Any]:
