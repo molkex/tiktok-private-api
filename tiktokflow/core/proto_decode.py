@@ -237,18 +237,34 @@ def decode_generic(data: bytes) -> dict[str, Any]:
     "has_more", etc). Field numbers become string keys under "_raw" so the
     result round-trips through JSON; a best-effort "status_code"/"status_msg"
     are lifted to the top level when field 1/2 look like the common
-    TikTok BaseResp pattern (varint status_code, string status_msg) --
-    treat those two as a guess, everything else lives only under "_raw"
-    until the real schema is confirmed."""
+    TikTok BaseResp pattern (varint status_code, string status_msg), or when
+    field 1 is absent and field 3/4/7 look like the ByteDance IM ``Response``
+    envelope (varint status_code, string error_desc, string log_id)."""
     raw = decode_raw(data)
     result: dict[str, Any] = {}
 
-    sc = _first(raw, 1)
-    result["status_code"] = sc if isinstance(sc, int) else 0
+    f1 = _first(raw, 1)
+    f2 = _first(raw, 2)
+    f3 = _first(raw, 3)
+    f4 = _first(raw, 4)
+    f7 = _first(raw, 7)
 
-    msg = _first(raw, 2)
-    if isinstance(msg, str):
-        result["status_msg"] = msg
+    if isinstance(f1, int) and not isinstance(f1, bool):
+        result["status_code"] = f1
+        if isinstance(f2, str):
+            result["status_msg"] = f2
+    elif isinstance(f3, int) and not isinstance(f3, bool):
+        result["status_code"] = f3
+        if isinstance(f4, str) and f4:
+            result["status_msg"] = f4
+        elif isinstance(f2, str):
+            result["status_msg"] = f2
+        if isinstance(f7, str) and f7:
+            result["log_id"] = f7
+    else:
+        result["status_code"] = 0
+        if isinstance(f2, str):
+            result["status_msg"] = f2
 
     result["_raw"] = _jsonify(raw)
     return result

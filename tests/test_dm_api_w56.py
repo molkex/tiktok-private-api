@@ -180,6 +180,149 @@ class TestDMAPISendAndCloudToken(unittest.IsolatedAsyncioTestCase):
         st.get.assert_called_once_with("/aweme/v1/im/cloud/token/", proto_mode="generic")
         at.get.assert_awaited_once_with("/aweme/v1/im/cloud/token/", proto_mode="generic")
 
+    async def test_w90c2_im_200001_protobuf_envelope_and_transport_metadata(self) -> None:
+        import httpx
+
+        from tiktokflow.transport.async_base import AsyncMobileTransport
+        from tiktokflow.transport.base import _parse_aweme_envelope_raw
+
+        log_id = "20261227021259BDCD08FA9E6542FA6ADA"
+        wire = ProtoBuf({3: 200001, 4: "200001", 7: log_id}).to_buf()
+
+        gen = decode_generic(wire)
+        self.assertEqual(gen["status_code"], 200001)
+        self.assertEqual(gen["status_msg"], "200001")
+        self.assertEqual(gen["log_id"], log_id)
+        self.assertEqual(gen["_raw"]["3"], [200001])
+
+        # BaseResp with field 1 present must NOT misread field 3 as status_code.
+        base_resp = decode_generic(ProtoBuf({1: 0, 2: "ok", 3: 12345}).to_buf())
+        self.assertEqual(base_resp["status_code"], 0)
+        self.assertEqual(base_resp["status_msg"], "ok")
+        self.assertNotIn("log_id", base_resp)
+
+        # IM success envelope without field 1 lifts status_code=0 and log_id.
+        ok_env = decode_generic(ProtoBuf({3: 0, 7: "log_ok"}).to_buf())
+        self.assertEqual(ok_env["status_code"], 0)
+        self.assertEqual(ok_env["log_id"], "log_ok")
+
+        # Transport protobuf branch attaches _http_status, scrubbed _headers, and log_id.
+        parsed = _parse_aweme_envelope_raw(
+            200,
+            wire,
+            {
+                "Content-Type": "application/x-protobuf",
+                "x-tt-logid": "hdr_log_fallback",
+                "set-cookie": "sessionid=secret",
+                "x-tt-token": "tok_secret",
+            },
+            proto_mode="generic",
+        )
+        self.assertEqual(parsed["status_code"], 200001)
+        self.assertEqual(parsed["status_msg"], "200001")
+        self.assertEqual(parsed["log_id"], log_id)
+        self.assertEqual(parsed["_http_status"], 200)
+        self.assertIn("Content-Type", parsed["_headers"])
+        self.assertNotIn("set-cookie", {k.lower() for k in parsed["_headers"]})
+        self.assertNotIn("x-tt-token", {k.lower() for k in parsed["_headers"]})
+
+        # Fallback to x-tt-logid header when field 7 is absent.
+        wire_no_logid = ProtoBuf({3: 200001, 4: "200001"}).to_buf()
+        parsed_hdr = _parse_aweme_envelope_raw(
+            200,
+            wire_no_logid,
+            {"content-type": "application/x-protobuf", "x-tt-logid": "hdr_log_1"},
+            proto_mode="generic",
+        )
+        self.assertEqual(parsed_hdr["log_id"], "hdr_log_1")
+        self.assertEqual(parsed_hdr["_http_status"], 200)
+
+        # AsyncMobileTransport end-to-end with mocked httpx.AsyncClient.
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/x-protobuf", "set-cookie": "sid=hide"},
+                content=wire,
+            )
+
+        dev = MagicMock()
+        dev.is_authenticated = True
+        dev.store_idc = "alisg"
+        dev.headers.return_value = {"User-Agent": "test"}
+        dev.common_params.return_value = {"aid": "1233"}
+        dev.cookie_string.return_value = ""
+        dev.device_id = "1"
+        dev.install_id = "2"
+        dev.device_type = "iPhone"
+        dev.device_brand = "Apple"
+        dev.device_platform = "iphone"
+        dev.os_version = "18.0"
+        dev.channel = "App Store"
+        dev.app_version = "48.3.0"
+        dev.version_code = "48.3.0"
+        dev.manifest_version_code = "48300"
+        dev.device_token = ""
+        dev.dtoken_sign = ""
+        dev.token = ""
+        dev.ts_sign = ""
+        dev.guard_priv_d = ""
+        dev.mssdk = None
+        dev.record = None
+        dev.hardware_info = None
+        dev.aid = "1233"
+        dev.license_id = ""
+
+        signer = MagicMock()
+        signer.sign.return_value = ({"X-Argus": "sig"}, 1700000000)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+            transport = AsyncMobileTransport(dev, client=http_client, signer=signer)
+            dm_async = AsyncDMAPI(transport)
+            conv_res = await dm_async.conversations()
+            unread_res = await dm_async.unread_count()
+
+        for res in (conv_res, unread_res):
+            self.assertEqual(res["status_code"], 200001)
+            self.assertEqual(res["status_msg"], "200001")
+            self.assertEqual(res["log_id"], log_id)
+            self.assertEqual(res["_http_status"], 200)
+            self.assertNotIn("set-cookie", {k.lower() for k in res["_headers"]})
+
+    async def test_im_normalize_overrides_cmd_field_1_and_send_preserves_metadata(self) -> None:
+        # Even if field 1 (cmd=200) is present alongside field 3 (status_code=200001),
+        # DMAPI / AsyncDMAPI expose the real status_code=200001 and keep _http_status/_headers.
+        wire_with_cmd = ProtoBuf({1: 200, 3: 200001, 4: "200001", 7: "log_cmd"}).to_buf()
+        raw_reply = decode_generic(wire_with_cmd)
+        raw_reply["_http_status"] = 200
+        raw_reply["_headers"] = {"content-type": "application/x-protobuf"}
+
+        st = MagicMock()
+        st.get.return_value = dict(raw_reply)
+        st.post.return_value = dict(raw_reply)
+
+        at = MagicMock()
+        at.get = AsyncMock(return_value=dict(raw_reply))
+        at.post = AsyncMock(return_value=dict(raw_reply))
+
+        cs = DMAPI(st).conversations()
+        ca = await AsyncDMAPI(at).conversations()
+        for res in (cs, ca):
+            self.assertEqual(res["status_code"], 200001)
+            self.assertEqual(res["status_msg"], "200001")
+            self.assertEqual(res["log_id"], "log_cmd")
+            self.assertEqual(res["_http_status"], 200)
+            self.assertEqual(res["_headers"], {"content-type": "application/x-protobuf"})
+
+        ss = DMAPI(st).send("0:1:10:20", "hi", ticket="tkt", client_message_id="cid")
+        sa = await AsyncDMAPI(at).send("0:1:10:20", "hi", ticket="tkt", client_message_id="cid")
+        for res in (ss, sa):
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status_code"], 200001)
+            self.assertEqual(res["error_desc"], "200001")
+            self.assertEqual(res["log_id"], "log_cmd")
+            self.assertEqual(res["_http_status"], 200)
+            self.assertEqual(res["_headers"], {"content-type": "application/x-protobuf"})
+
 
 if __name__ == "__main__":
     unittest.main()

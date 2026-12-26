@@ -235,6 +235,84 @@ def build_heartbeat_frame(*, seq_id: int = 0, log_id: int = 0) -> bytes:
     return frame.to_buf()
 
 
+def encode_enter_room_frame(
+    room_id: str | int,
+    *,
+    room_tag: str = "",
+    live_region: str = "",
+    live_id: int = 12,
+    identity: str = "audience",
+    cursor: str = "",
+    account_type: int = 0,
+    enter_unique_id: int = 0,
+    filter_welcome_msg: str = "0",
+    is_anchor_continue_keep_msg: bool | int = 0,
+    seq_id: int = 0,
+    log_id: int = 0,
+    service: int = 0,
+    method: int = 0,
+    headers: Mapping[str, str] | None = None,
+    payload_encoding: str = "pb",
+) -> bytes:
+    """Serialize a Webcast ``PushFrame`` ``im_enter_room`` packet.
+
+    Matches the ``ImEnterRoomMessage`` payload shape observed on live
+    ``webcast-ws.tiktok.com`` sessions (field 1 ``room_id``, field 4
+    ``live_id``, field 5 ``identity``, field 6 ``cursor``, field 7
+    ``account_type``, field 9 ``filter_welcome_msg``, field 10
+    ``is_anchor_continue_keep_msg``) wrapped in a ``PushFrame`` with
+    ``payload_encoding="pb"`` and ``payload_type="im_enter_room"``.
+    """
+    if isinstance(room_id, bool):
+        raise ValueError("room_id must be a positive integer or numeric string")
+    raw_room = str(room_id).strip()
+    if not raw_room:
+        raise ValueError("room_id is required")
+    try:
+        room_id_int = int(raw_room)
+    except ValueError as exc:
+        raise ValueError(f"room_id must be numeric for im_enter_room, got {room_id!r}") from exc
+    if room_id_int <= 0:
+        raise ValueError(f"room_id must be positive for im_enter_room, got {room_id!r}")
+
+    payload = ProtoBuf()
+    payload.put_varint(1, room_id_int)
+    if room_tag:
+        payload.put_utf8(2, room_tag)
+    if live_region:
+        payload.put_utf8(3, live_region)
+    payload.put_varint(4, int(live_id))
+    payload.put_utf8(5, identity)
+    payload.put_utf8(6, cursor)
+    payload.put_varint(7, int(account_type))
+    if enter_unique_id:
+        payload.put_varint(8, int(enter_unique_id))
+    payload.put_utf8(9, filter_welcome_msg)
+    continue_val = int(bool(is_anchor_continue_keep_msg)) if isinstance(is_anchor_continue_keep_msg, bool) else int(is_anchor_continue_keep_msg)
+    payload.put_varint(10, continue_val)
+
+    frame = ProtoBuf()
+    if seq_id:
+        frame.put_varint(1, int(seq_id))
+    if log_id:
+        frame.put_varint(2, int(log_id))
+    if service:
+        frame.put_varint(3, int(service))
+    if method:
+        frame.put_varint(4, int(method))
+    if headers:
+        for k, v in headers.items():
+            kv = ProtoBuf()
+            kv.put_utf8(1, str(k))
+            kv.put_utf8(2, str(v))
+            frame.put_protobuf(5, kv)
+    if payload_encoding:
+        frame.put_utf8(6, payload_encoding)
+    frame.put_utf8(7, METHOD_IM_ENTER_ROOM)
+    frame.put_bytes(8, payload.to_buf())
+    return frame.to_buf()
+
+
 def decode_push_frame(data: bytes) -> PushFrame:
     """Decode raw bytes into a :class:`PushFrame`."""
     pb = _parse_proto(bytes(data))
@@ -600,6 +678,58 @@ def _header_kwarg_name(connect_fn: WsConnectFn) -> str:
     return "additional_headers"
 
 
+def _kwarg_support(connect_fn: WsConnectFn, name: str) -> tuple[bool, bool]:
+    """Return ``(explicitly_supported, accepts_var_kwargs)`` for ``name``."""
+    try:
+        params = inspect.signature(connect_fn).parameters
+    except (TypeError, ValueError):
+        return False, False
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return (name in params), has_var_kw
+
+
+def _format_cookie_header(cookies: Mapping[str, str] | str | None) -> str:
+    """Format cookies dict/mapping or raw cookie string into a Cookie header value."""
+    if not cookies:
+        return ""
+    if isinstance(cookies, str):
+        return cookies.strip()
+    parts: list[str] = []
+    for k, v in cookies.items():
+        if not k or v is None:
+            continue
+        parts.append(f"{k}={v}")
+    return "; ".join(parts)
+
+
+def _set_header_ci(headers: dict[str, str], name: str, value: str) -> None:
+    """Set header ``name`` replacing any existing case-insensitive match."""
+    target = name.lower()
+    for key in list(headers):
+        if key.lower() == target and key != name:
+            headers.pop(key, None)
+    headers[name] = value
+
+
+def _build_ws_headers(
+    base_headers: Mapping[str, str] | None,
+    base_cookies: Mapping[str, str] | str | None,
+    override_headers: Mapping[str, str] | None,
+    override_cookies: Mapping[str, str] | str | None,
+) -> dict[str, str]:
+    merged: dict[str, str] = dict(base_headers) if base_headers else {}
+    base_cookie_str = _format_cookie_header(base_cookies)
+    if base_cookie_str:
+        _set_header_ci(merged, "Cookie", base_cookie_str)
+    if override_headers:
+        for k, v in override_headers.items():
+            _set_header_ci(merged, k, v)
+    override_cookie_str = _format_cookie_header(override_cookies)
+    if override_cookie_str:
+        _set_header_ci(merged, "Cookie", override_cookie_str)
+    return merged
+
+
 class _ManagedConnection:
     """Adapts either an async-context-manager or awaitable WebSocket connector."""
 
@@ -640,7 +770,11 @@ class AsyncLiveStreamClient:
         self,
         *,
         ws_connect: WsConnectFn | None = None,
+        proxy: str | None = None,
+        cookies: Mapping[str, str] | str | None = None,
         headers: Mapping[str, str] | None = None,
+        send_enter_room: bool = False,
+        enter_room_frame: bytes | None = None,
         heartbeat_interval: float = 10.0,
         reconnect_delay: float = 1.0,
         max_reconnect_delay: float = 30.0,
@@ -652,7 +786,11 @@ class AsyncLiveStreamClient:
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
         self._ws_connect = ws_connect
+        self._proxy = proxy
+        self._cookies: dict[str, str] | str | None = dict(cookies) if isinstance(cookies, Mapping) else cookies
         self._headers = dict(headers) if headers else {}
+        self.send_enter_room = bool(send_enter_room)
+        self._enter_room_frame = bytes(enter_room_frame) if enter_room_frame is not None else None
         self.heartbeat_interval = float(heartbeat_interval)
         self.reconnect_delay = float(reconnect_delay)
         self.max_reconnect_delay = float(max_reconnect_delay)
@@ -727,7 +865,11 @@ class AsyncLiveStreamClient:
         cursor: str = "",
         internal_ext: str = "",
         extra_params: Mapping[str, Any] | None = None,
+        proxy: str | None = None,
+        cookies: Mapping[str, str] | str | None = None,
         headers: Mapping[str, str] | None = None,
+        send_enter_room: bool | None = None,
+        enter_room_frame: bytes | None = None,
         max_reconnects: int | None = None,
         auto_ack: bool | None = None,
         send_heartbeat: bool | None = None,
@@ -741,8 +883,13 @@ class AsyncLiveStreamClient:
         do_ack = self.auto_ack if auto_ack is None else bool(auto_ack)
         do_hb = self.send_heartbeat if send_heartbeat is None else bool(send_heartbeat)
         hb_interval = self.heartbeat_interval if heartbeat_interval is None else float(heartbeat_interval)
+        effective_proxy = self._proxy if proxy is None else proxy
+        do_enter_room = self.send_enter_room if send_enter_room is None else bool(send_enter_room)
+        effective_enter_frame = (
+            self._enter_room_frame if enter_room_frame is None else bytes(enter_room_frame)
+        )
 
-        merged_headers = {**self._headers, **(dict(headers) if headers else {})}
+        merged_headers = _build_ws_headers(self._headers, self._cookies, headers, cookies)
         using_default_connect = self._ws_connect is None
         connect_fn = _import_websockets_connect() if using_default_connect else self._ws_connect
         assert connect_fn is not None
@@ -762,15 +909,33 @@ class AsyncLiveStreamClient:
             connect_kwargs: dict[str, Any] = {}
             if merged_headers:
                 connect_kwargs[_header_kwarg_name(connect_fn)] = merged_headers
+            if effective_proxy is not None:
+                explicit_proxy, has_var_kw = _kwarg_support(connect_fn, "proxy")
+                if explicit_proxy or (not using_default_connect and has_var_kw):
+                    connect_kwargs["proxy"] = effective_proxy
+                elif using_default_connect:
+                    raise TypeError(
+                        "Installed websockets.connect does not support proxy=; "
+                        "upgrade to websockets>=14 or pass a custom ws_connect."
+                    )
             if using_default_connect:
                 connect_kwargs["open_timeout"] = self.open_timeout
                 connect_kwargs["close_timeout"] = self.close_timeout
+
+            initial_frame: bytes | None = None
+            if effective_enter_frame is not None:
+                initial_frame = effective_enter_frame
+            elif do_enter_room:
+                initial_frame = encode_enter_room_frame(room_id, cursor=current_cursor)
 
             send_lock = asyncio.Lock()
             hb_task: asyncio.Task[None] | None = None
             try:
                 async with _ManagedConnection(connect_fn(url, **connect_kwargs)) as ws:
                     self._active_ws = ws
+                    if initial_frame is not None:
+                        async with send_lock:
+                            await ws.send(initial_frame)
                     if do_hb and hb_interval > 0:
                         hb_task = asyncio.create_task(
                             self._heartbeat_loop(ws, send_lock, hb_interval)
@@ -848,4 +1013,5 @@ __all__ = [
     "decode_push_frame",
     "decode_push_frame_response",
     "decode_webcast_response",
+    "encode_enter_room_frame",
 ]

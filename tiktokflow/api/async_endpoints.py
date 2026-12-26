@@ -2913,62 +2913,73 @@ class AsyncDMAPI:
         self._t = transport
 
     async def conversations(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
-        return await self._t.get("/v1/conversation/list/", params={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.get("/v1/conversation/list/", params={
             "cursor": cursor, "count": count,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     async def conversation_detail(self, conversation_id: str) -> dict[str, Any]:
-        return await self._t.get("/v1/conversation/get_core_info/", params={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.get("/v1/conversation/get_core_info/", params={
             "conversation_id": conversation_id,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     async def create_conversation(self, to_user_id: str) -> dict[str, Any]:
-        return await self._t.post("/v2/conversation/create/", data={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.post("/v2/conversation/create/", data={
             "user_id": to_user_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     async def create_group_conversation(self, to_user_ids: list[str], *, name: str = "") -> dict[str, Any]:
-        return await self._t.post("/v2/conversation/create/", data={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.post("/v2/conversation/create/", data={
             "to_user_ids": json.dumps(list(to_user_ids)),
             "conversation_type": 2,
             "conversation_name": name,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     async def delete_conversation(self, conversation_id: str) -> dict[str, Any]:
-        return await self._t.post("/v1/conversation/delete/", data={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.post("/v1/conversation/delete/", data={
             "conversation_id": conversation_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     async def leave_conversation(self, conversation_id: str) -> dict[str, Any]:
-        return await self._t.post("/v1/conversation/leave/", data={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.post("/v1/conversation/leave/", data={
             "conversation_id": conversation_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     async def block_conversation(self, conversation_id: str, *, action: int = 1) -> dict[str, Any]:
-        return await self._t.post("/v1/conversation/block_conversation/", data={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.post("/v1/conversation/block_conversation/", data={
             "conversation_id": conversation_id, "type": action,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     async def mute(self, conversation_id: str, *, action: int = 1) -> dict[str, Any]:
-        return await self._t.post("/v1/conversation/set_setting_info/", data={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.post("/v1/conversation/set_setting_info/", data={
             "conversation_id": conversation_id, "mute_status": action,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     async def mark_read(self, conversation_id: str, *, read_index: str = "") -> dict[str, Any]:
+        from .dm import _normalize_im_response
         payload: dict[str, Any] = {"conversation_id": conversation_id}
         if read_index:
             payload["read_index"] = read_index
-        return await self._t.post("/v3/conversation/mark_read/", data=payload, full_sign=True, proto_mode="generic")
+        return _normalize_im_response(await self._t.post("/v3/conversation/mark_read/", data=payload, full_sign=True, proto_mode="generic"))
 
     async def unread_count(self) -> dict[str, Any]:
-        return await self._t.get("/v1/client/unread_count/", proto_mode="generic")
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.get("/v1/client/unread_count/", proto_mode="generic"))
 
     async def messages(
         self, conversation_id: str, *, cursor: int = 0, count: int = 20,
     ) -> dict[str, Any]:
-        return await self._t.get("/v1/message/get_by_conversation/", params={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.get("/v1/message/get_by_conversation/", params={
             "conversation_id": conversation_id, "cursor": cursor, "count": count,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     async def send(
         self,
@@ -3069,31 +3080,36 @@ class AsyncDMAPI:
         return await self.send_media(conversation_id, video_url, message_type=3, width=width, height=height, **kw)
 
     async def delete_message(self, conversation_id: str, message_id: str) -> dict[str, Any]:
-        return await self._t.post("/v1/message/delete/", data={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.post("/v1/message/delete/", data={
             "conversation_id": conversation_id, "message_id": message_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     async def recall_message(self, conversation_id: str, message_id: str) -> dict[str, Any]:
-        return await self._t.post("/v1/message/recall/", data={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.post("/v1/message/recall/", data={
             "conversation_id": conversation_id, "message_id": message_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     async def stranger_conversations(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
-        return await self._t.get("/v1/stranger/get_conversation_list/", params={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.get("/v1/stranger/get_conversation_list/", params={
             "cursor": cursor, "count": count,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     async def stranger_messages(
         self, conversation_id: str, *, cursor: int = 0, count: int = 20,
     ) -> dict[str, Any]:
-        return await self._t.get("/v1/stranger/get_messages/", params={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.get("/v1/stranger/get_messages/", params={
             "conversation_id": conversation_id, "cursor": cursor, "count": count,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     async def delete_stranger_conversation(self, conversation_id: str) -> dict[str, Any]:
-        return await self._t.post("/v1/stranger/delete_conversation/", data={
+        from .dm import _normalize_im_response
+        return _normalize_im_response(await self._t.post("/v1/stranger/delete_conversation/", data={
             "conversation_id": conversation_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     async def cloud_token(self) -> dict[str, Any]:
         return await self._t.get("/aweme/v1/im/cloud/token/", proto_mode="generic")

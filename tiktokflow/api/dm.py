@@ -107,6 +107,34 @@ def _is_send_ok(decoded: dict[str, Any]) -> bool:
     )
 
 
+def _normalize_im_response(result: Any) -> Any:
+    """Lift ByteDance IM ``Response`` fields (3/4/7) onto a decoded dict.
+
+    Preserves ``_raw``, ``_http_status``, and ``_headers`` and overrides any
+    misidentified ``field 1`` (``cmd``) status code when ``field 3`` carries an
+    integer status code.
+    """
+    if not isinstance(result, dict):
+        return result
+    env = result.get("_raw")
+    if not isinstance(env, dict):
+        return result
+
+    sc = _raw_first(env, 3)
+    if not (isinstance(sc, int) and not isinstance(sc, bool)):
+        return result
+
+    out = dict(result)
+    out["status_code"] = sc
+    err = _raw_first(env, 4)
+    if isinstance(err, str) and err:
+        out["status_msg"] = err
+    log_id = _raw_first(env, 7)
+    if isinstance(log_id, str) and log_id:
+        out["log_id"] = log_id
+    return out
+
+
 def _decode_send_response(result: dict) -> dict[str, Any]:
     """Unwrap com.bytedance.im.core.proto.Response -> ResponseBody ->
     SendMessageResponseBody from the generic field-number-keyed decode (see
@@ -149,6 +177,13 @@ def _decode_send_response(result: dict) -> dict[str, Any]:
         "conversation": None,
         "_raw": env,
     }
+    if isinstance(result, dict):
+        if "_http_status" in result:
+            out["_http_status"] = result["_http_status"]
+        if "_headers" in result:
+            out["_headers"] = result["_headers"]
+        if out["log_id"] is None and result.get("log_id"):
+            out["log_id"] = result["log_id"]
     if isinstance(inner, dict):
         st = _raw_first(inner, 3)
         out["status"] = st if isinstance(st, int) and not isinstance(st, bool) else None
@@ -172,23 +207,23 @@ class DMAPI:
 
     def conversations(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
         """/v1/conversation/list — paginated conversation (chat) list."""
-        return self._t.get("/v1/conversation/list/", params={
+        return _normalize_im_response(self._t.get("/v1/conversation/list/", params={
             "cursor": cursor,
             "count": count,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     def conversation_detail(self, conversation_id: str) -> dict[str, Any]:
         """/v1/conversation/get_core_info — single conversation detail."""
-        return self._t.get("/v1/conversation/get_core_info/", params={
+        return _normalize_im_response(self._t.get("/v1/conversation/get_core_info/", params={
             "conversation_id": conversation_id,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     def create_conversation(self, to_user_id: str) -> dict[str, Any]:
         """/v2/conversation/create — get-or-create a 1:1 conversation with a user.
         Needed before send() if no conversation_id is known yet."""
-        return self._t.post("/v2/conversation/create/", data={
+        return _normalize_im_response(self._t.post("/v2/conversation/create/", data={
             "user_id": to_user_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     def create_group_conversation(self, to_user_ids: list[str], *, name: str = "") -> dict[str, Any]:
         """/v2/conversation/create — create a group conversation with
@@ -231,31 +266,31 @@ class DMAPI:
         which wasn't done here). Left as form-encoded pending that -- mark
         this UNVERIFIED / confirmed-wrong-wire-format rather than untested."""
         import json as _json
-        return self._t.post("/v2/conversation/create/", data={
+        return _normalize_im_response(self._t.post("/v2/conversation/create/", data={
             "to_user_ids": _json.dumps(list(to_user_ids)),
             "conversation_type": 2,
             "conversation_name": name,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     def delete_conversation(self, conversation_id: str) -> dict[str, Any]:
         """/v1/conversation/delete"""
-        return self._t.post("/v1/conversation/delete/", data={
+        return _normalize_im_response(self._t.post("/v1/conversation/delete/", data={
             "conversation_id": conversation_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     def leave_conversation(self, conversation_id: str) -> dict[str, Any]:
         """/v1/conversation/leave — leave a group conversation."""
-        return self._t.post("/v1/conversation/leave/", data={
+        return _normalize_im_response(self._t.post("/v1/conversation/leave/", data={
             "conversation_id": conversation_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     def block_conversation(self, conversation_id: str, *, action: int = 1) -> dict[str, Any]:
         """/v1/conversation/block_conversation — block/report a conversation (spam).
         action: 1 = block, 0 = unblock."""
-        return self._t.post("/v1/conversation/block_conversation/", data={
+        return _normalize_im_response(self._t.post("/v1/conversation/block_conversation/", data={
             "conversation_id": conversation_id,
             "type": action,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     def mute(self, conversation_id: str, *, action: int = 1) -> dict[str, Any]:
         """/v1/conversation/set_setting_info — mute/unmute a conversation.
@@ -264,10 +299,10 @@ class DMAPI:
         this settings endpoint. field name below ('mute_status') is a guess —
         confirm against real traffic before relying on it.
         action: 1 = mute, 0 = unmute."""
-        return self._t.post("/v1/conversation/set_setting_info/", data={
+        return _normalize_im_response(self._t.post("/v1/conversation/set_setting_info/", data={
             "conversation_id": conversation_id,
             "mute_status": action,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     def mark_read(self, conversation_id: str, *, read_index: str = "") -> dict[str, Any]:
         """/v3/conversation/mark_read — mark a conversation as read (latest
@@ -276,11 +311,11 @@ class DMAPI:
         payload: dict[str, Any] = {"conversation_id": conversation_id}
         if read_index:
             payload["read_index"] = read_index
-        return self._t.post("/v3/conversation/mark_read/", data=payload, full_sign=True, proto_mode="generic")
+        return _normalize_im_response(self._t.post("/v3/conversation/mark_read/", data=payload, full_sign=True, proto_mode="generic"))
 
     def unread_count(self) -> dict[str, Any]:
         """/v1/client/unread_count — total unread DM count across conversations."""
-        return self._t.get("/v1/client/unread_count/", proto_mode="generic")
+        return _normalize_im_response(self._t.get("/v1/client/unread_count/", proto_mode="generic"))
 
     # -- messages ---------------------------------------------------------
 
@@ -292,11 +327,11 @@ class DMAPI:
         count: int = 20,
     ) -> dict[str, Any]:
         """/v1/message/get_by_conversation — messages in a conversation."""
-        return self._t.get("/v1/message/get_by_conversation/", params={
+        return _normalize_im_response(self._t.get("/v1/message/get_by_conversation/", params={
             "conversation_id": conversation_id,
             "cursor": cursor,
             "count": count,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     def send(
         self,
@@ -486,41 +521,41 @@ class DMAPI:
 
     def delete_message(self, conversation_id: str, message_id: str) -> dict[str, Any]:
         """/v1/message/delete — delete a message for yourself."""
-        return self._t.post("/v1/message/delete/", data={
+        return _normalize_im_response(self._t.post("/v1/message/delete/", data={
             "conversation_id": conversation_id,
             "message_id": message_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     def recall_message(self, conversation_id: str, message_id: str) -> dict[str, Any]:
         """/v1/message/recall — recall (unsend) a message for everyone."""
-        return self._t.post("/v1/message/recall/", data={
+        return _normalize_im_response(self._t.post("/v1/message/recall/", data={
             "conversation_id": conversation_id,
             "message_id": message_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     # -- message requests (stranger inbox) ---------------------------------
 
     def stranger_conversations(self, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
         """/v1/stranger/get_conversation_list — DM requests from non-followed
         users (the "message requests" folder)."""
-        return self._t.get("/v1/stranger/get_conversation_list/", params={
+        return _normalize_im_response(self._t.get("/v1/stranger/get_conversation_list/", params={
             "cursor": cursor,
             "count": count,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     def stranger_messages(self, conversation_id: str, *, cursor: int = 0, count: int = 20) -> dict[str, Any]:
         """/v1/stranger/get_messages — messages inside a stranger conversation."""
-        return self._t.get("/v1/stranger/get_messages/", params={
+        return _normalize_im_response(self._t.get("/v1/stranger/get_messages/", params={
             "conversation_id": conversation_id,
             "cursor": cursor,
             "count": count,
-        }, proto_mode="generic")
+        }, proto_mode="generic"))
 
     def delete_stranger_conversation(self, conversation_id: str) -> dict[str, Any]:
         """/v1/stranger/delete_conversation — decline/delete a message request."""
-        return self._t.post("/v1/stranger/delete_conversation/", data={
+        return _normalize_im_response(self._t.post("/v1/stranger/delete_conversation/", data={
             "conversation_id": conversation_id,
-        }, full_sign=True, proto_mode="generic")
+        }, full_sign=True, proto_mode="generic"))
 
     # -- media ---------------------------------------------------------
 

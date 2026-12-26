@@ -31,6 +31,7 @@ from tiktokflow.api.live_ws import (
     decode_frame_events,
     decode_push_frame,
     decode_push_frame_response,
+    encode_enter_room_frame,
 )
 from tiktokflow.core.crypto.protobuf import ProtoBuf
 
@@ -588,3 +589,204 @@ def test_async_stream_passes_additional_headers_and_stops_after_max_reconnects()
     assert len(captured_kwargs) == 3
     assert captured_kwargs[0]["additional_headers"] == {"Cookie": "sessionid=abc", "User-Agent": "test"}
     assert sleeps == [0.25, 0.4]
+
+
+def test_encode_enter_room_frame_matches_webcast_shape_and_validates() -> None:
+    raw = encode_enter_room_frame("7723625086640491286")
+    assert len(raw) == 52
+    frame, resp, events = decode_frame_events(raw)
+    assert resp is None
+    assert frame.payload_encoding == "pb"
+    assert frame.payload_type == METHOD_IM_ENTER_ROOM
+    assert len(events) == 1
+    assert events[0].event_type == METHOD_IM_ENTER_ROOM
+    assert events[0].room_id == "7723625086640491286"
+
+    payload_pb = ProtoBuf(frame.payload)
+    assert payload_pb.get(1).val == 7723625086640491286
+    assert payload_pb.get(4).val == 12
+    assert payload_pb.get(5).val == b"audience"
+    assert payload_pb.get(6).val == b""
+    assert payload_pb.get(7).val == 0
+    assert payload_pb.get(9).val == b"0"
+    assert payload_pb.get(10).val == 0
+
+    custom = encode_enter_room_frame(
+        1001,
+        room_tag="tag",
+        live_region="GB",
+        live_id=99,
+        identity="host",
+        cursor="cur_1",
+        account_type=2,
+        enter_unique_id=777,
+        filter_welcome_msg="1",
+        is_anchor_continue_keep_msg=True,
+        seq_id=3,
+        log_id=4,
+        headers={"compress_type": "none"},
+    )
+    cframe = decode_push_frame(custom)
+    assert cframe.seq_id == 3
+    assert cframe.log_id == 4
+    assert cframe.headers == {"compress_type": "none"}
+    cpb = ProtoBuf(cframe.payload)
+    assert cpb.get(2).val == b"tag"
+    assert cpb.get(3).val == b"GB"
+    assert cpb.get(4).val == 99
+    assert cpb.get(5).val == b"host"
+    assert cpb.get(6).val == b"cur_1"
+    assert cpb.get(7).val == 2
+    assert cpb.get(8).val == 777
+    assert cpb.get(9).val == b"1"
+    assert cpb.get(10).val == 1
+
+    for bad_id in ("", "abc", 0, -5, True):
+        with pytest.raises(ValueError):
+            encode_enter_room_frame(bad_id)
+
+
+def test_async_stream_forwards_proxy_cookies_and_header_kwarg_variants() -> None:
+    calls_v14: list[dict[str, Any]] = []
+
+    def connect_v14(
+        url: str,
+        *,
+        additional_headers: dict[str, str] | None = None,
+        proxy: str | None = None,
+    ) -> _FakeCM:
+        calls_v14.append({"url": url, "additional_headers": additional_headers, "proxy": proxy})
+        return _FakeCM(_FakeWebSocket([_pb_push_frame(_pb_response([_build_chat_msg("ok")]))]))
+
+    calls_v13: list[dict[str, Any]] = []
+
+    def connect_v13(
+        url: str,
+        *,
+        extra_headers: dict[str, str] | None = None,
+        **kwargs: Any,
+    ) -> _FakeCM:
+        calls_v13.append({"url": url, "extra_headers": extra_headers, "kwargs": kwargs})
+        return _FakeCM(_FakeWebSocket([_pb_push_frame(_pb_response([_build_chat_msg("ok13")]))]))
+
+    async def run() -> None:
+        client14 = AsyncLiveStreamClient(
+            ws_connect=connect_v14,
+            proxy="http://proxy.init:8080",
+            cookies={"ttwid": "abc", "msToken": "xyz"},
+            headers={"cookie": "old=1", "Origin": "https://www.tiktok.com"},
+            send_heartbeat=False,
+        )
+        events14 = [
+            ev async for ev in client14.stream("wss://example.com/ws", "1001", cookies="ttwid=override; s=2", headers={"User-Agent": "ua"})
+        ]
+        assert len(events14) == 1
+
+        client13 = AsyncLiveStreamClient(
+            ws_connect=connect_v13,
+            send_heartbeat=False,
+        )
+        events13 = [
+            ev async for ev in client13.stream(
+                "wss://example.com/ws",
+                "1001",
+                proxy="http://proxy.call:9090",
+                cookies={"sid": "123", "empty": None},  # type: ignore[dict-item]
+            )
+        ]
+        assert len(events13) == 1
+
+    asyncio.run(run())
+    assert calls_v14[0]["proxy"] == "http://proxy.init:8080"
+    assert calls_v14[0]["additional_headers"] == {
+        "Origin": "https://www.tiktok.com",
+        "Cookie": "ttwid=override; s=2",
+        "User-Agent": "ua",
+    }
+    assert calls_v13[0]["extra_headers"] == {"Cookie": "sid=123"}
+    assert calls_v13[0]["kwargs"] == {"proxy": "http://proxy.call:9090"}
+
+
+def test_async_stream_default_connect_rejects_unsupported_proxy_param(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_ws_connect_no_proxy(
+        uri: str,
+        *,
+        extra_headers: dict[str, str] | None = None,
+        open_timeout: float | None = None,
+        close_timeout: float | None = None,
+        **kwargs: Any,
+    ) -> _FakeCM:
+        raise AssertionError("should not be called when proxy is unsupported")
+
+    monkeypatch.setattr("tiktokflow.api.live_ws._import_websockets_connect", lambda: fake_ws_connect_no_proxy)
+
+    async def run() -> None:
+        client = AsyncLiveStreamClient(proxy="http://proxy.test:8080", max_reconnects=0)
+        async for _ in client.stream("wss://example.com/ws", "1001"):
+            pass
+
+    with pytest.raises(TypeError, match="does not support proxy="):
+        asyncio.run(run())
+
+
+def test_async_stream_auto_sends_enter_room_on_connect_and_reconnect() -> None:
+    sockets: list[_FakeWebSocket] = []
+    frame1 = _pb_push_frame(_pb_response([_build_chat_msg("m1")], cursor="c1"), log_id=1)
+    frame2 = _pb_push_frame(_pb_response([_build_chat_msg("m2")], cursor="c2"), log_id=2)
+
+    def fake_connect(url: str, **kwargs: Any) -> _FakeCM:
+        ws = (
+            _FakeWebSocket([frame1], fail_after=ConnectionResetError("drop"))
+            if not sockets
+            else _FakeWebSocket([frame2])
+        )
+        sockets.append(ws)
+        return _FakeCM(ws)
+
+    async def fake_sleep(delay: float) -> None:
+        return None
+
+    async def run() -> list[LiveEvent]:
+        client = AsyncLiveStreamClient(
+            ws_connect=fake_connect,
+            send_enter_room=True,
+            send_heartbeat=False,
+            auto_ack=False,
+            max_reconnects=1,
+            sleep=fake_sleep,
+        )
+        return [ev async for ev in client.stream("wss://example.com/ws", "7723625086640491286")]
+
+    events = asyncio.run(run())
+    assert [e.text for e in events] == ["m1", "m2"]
+    assert len(sockets) == 2
+
+    enter1 = decode_push_frame(sockets[0].sent[0])
+    assert enter1.payload_type == METHOD_IM_ENTER_ROOM
+    assert ProtoBuf(enter1.payload).get(1).val == 7723625086640491286
+    assert ProtoBuf(enter1.payload).get(6).val == b""
+
+    enter2 = decode_push_frame(sockets[1].sent[0])
+    assert enter2.payload_type == METHOD_IM_ENTER_ROOM
+    assert ProtoBuf(enter2.payload).get(6).val == b"c1"
+
+
+def test_async_stream_sends_custom_enter_room_frame() -> None:
+    custom_frame = encode_enter_room_frame("123456", cursor="custom_cur")
+    ws = _FakeWebSocket([_pb_push_frame(_pb_response([_build_chat_msg("hi")]))])
+
+    def fake_connect(url: str, **kwargs: Any) -> _FakeCM:
+        return _FakeCM(ws)
+
+    async def run() -> list[LiveEvent]:
+        client = AsyncLiveStreamClient(
+            ws_connect=fake_connect,
+            enter_room_frame=custom_frame,
+            send_heartbeat=False,
+            auto_ack=False,
+        )
+        return [ev async for ev in client.stream("wss://example.com/ws", "123456")]
+
+    events = asyncio.run(run())
+    assert len(events) == 1
+    assert ws.sent == [custom_frame]

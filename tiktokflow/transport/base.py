@@ -845,18 +845,32 @@ def _parse_retry_after(resp: Any) -> float | None:
 
 def _parse_aweme_envelope_raw(status_code: int, content: bytes, headers: dict[str, str], *, proto_mode: str = "feed") -> Any:
     """Parse TikTok's JSON/protobuf response envelope."""
-    ct = headers.get("content-type", "")
+    ct = ""
+    for k, v in headers.items():
+        if k.lower() == "content-type":
+            ct = v
+            break
 
-    if "protobuf" in ct:
+    if "protobuf" in ct.lower():
         if status_code >= 400:
             raise _map_http(status_code, "")
         if not content:
             raise TikTokError("empty protobuf response", http_status=status_code)
         if proto_mode == "generic":
             from ..core.proto_decode import decode_generic
-            return decode_generic(content)
-        from ..core.proto_decode import parse_feed_response
-        return parse_feed_response(content)
+            body = decode_generic(content)
+        else:
+            from ..core.proto_decode import parse_feed_response
+            body = parse_feed_response(content)
+        if isinstance(body, dict):
+            body.setdefault("_headers", _scrub_headers(headers))
+            body.setdefault("_http_status", status_code)
+            if not body.get("log_id"):
+                for k, v in headers.items():
+                    if k.lower() == "x-tt-logid" and v:
+                        body["log_id"] = v
+                        break
+        return body
 
     try:
         body = _json.loads(content)
