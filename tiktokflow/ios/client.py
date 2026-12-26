@@ -116,9 +116,16 @@ class IOSClient:
     def send_sms_code(
         self, mobile: str, *, scene: str = "register",
         captcha: str | None = None,
+        auto_captcha: bool = True,
+        reg_store_region: str | None = None,
+        user_selected_region: Any = None,
     ) -> dict[str, Any]:
         """Request SMS verification code for registration or login."""
-        return self.passport.send_sms_code(mobile, scene=scene, captcha=captcha)
+        return self.passport.send_sms_code(
+            mobile, scene=scene, captcha=captcha, auto_captcha=auto_captcha,
+            reg_store_region=reg_store_region,
+            user_selected_region=user_selected_region,
+        )
 
     def setup_totp(self) -> dict[str, Any]:
         """Initiate TOTP enrollment (returns shared secret and URI)."""

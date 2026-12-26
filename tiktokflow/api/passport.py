@@ -1294,6 +1294,8 @@ class PassportAPI:
         type_: int | None = None,
         captcha: str | None = None,
         auto_captcha: bool = True,
+        reg_store_region: str | None = None,
+        user_selected_region: Any = None,
     ) -> dict[str, Any]:
         """/passport/mobile/send_code/v1/ — request SMS verification code.
         Encodes mobile, type, unbind_exist with mix_mode=1 per decompiled C09400rGa.
@@ -1301,9 +1303,24 @@ class PassportAPI:
         On ``scene="register"`` with ``auto_captcha=True`` (default) and
         ``TIKTOKFLOW_RUCAPTCHA_KEY`` set, a captcha-blocked response is
         solved via bdturing and the request is replayed up to
-        ``CAPTCHA_MAX_RETRIES`` times."""
+        ``CAPTCHA_MAX_RETRIES`` times.
+
+        iOS 48.3.0 parity (W103-B): genuine 48.x body also carries
+        ``account_sdk_source=app`` and ``multi_login=1``, and the request uses
+        the AccountSDK query params/headers from :func:`_ios_483_passport_params`
+        / :func:`_ios_483_passport_headers` plus the signup region params."""
+        is_ios_483 = getattr(self._t.device, "uses_live_483_wire", False) is True
         if type_ is None:
             type_ = 24 if scene == "register" else 1
+
+        extra_params: dict[str, Any] = {}
+        if is_ios_483:
+            extra_params.update(_ios_483_passport_params(self._t.device))
+        if reg_store_region:
+            extra_params["reg_store_region"] = str(reg_store_region).lower()
+        if user_selected_region is not None:
+            extra_params["user_selected_region"] = str(user_selected_region)
+        extra_headers = _ios_483_passport_headers(self._t.device) or None
 
         def _call(cap: str | None) -> dict[str, Any]:
             data: dict[str, Any] = {
@@ -1318,6 +1335,9 @@ class PassportAPI:
                 data["check_register"] = "1"
             elif scene == "login":
                 data["check_register"] = "0"
+            if is_ios_483:
+                data["account_sdk_source"] = "app"
+                data["multi_login"] = "1"
             if cap:
                 data["captcha"] = cap
             kw: dict[str, Any] = {
@@ -1330,6 +1350,10 @@ class PassportAPI:
                 android_hdrs = _android_482_passport_headers(self._t.device)
                 if android_hdrs:
                     kw["headers"] = android_hdrs
+            if extra_params:
+                kw["params"] = extra_params
+            if extra_headers:
+                kw["headers"] = extra_headers
             return self._t.post(self._p("/passport/mobile/send_code/v1/"), **kw)
 
         if auto_captcha and scene == "register":
@@ -2123,6 +2147,78 @@ class PassportAPI:
             "mix_mode": "1",
             "fixed_mix_mode": "1",
         }, full_sign=True)
+
+    def check_mobile_code48(
+        self,
+        mobile: str,
+        code: str,
+        *,
+        type_: int = 24,
+        x_flow_key: str | None = None,
+        account_sdk_source: str = "app",
+        multi_login: Any = 1,
+        mix_mode: str = "1",
+        fixed_mix_mode: str = "1",
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """iOS/Android 48.x mobile signup code check (``/passport/mobile/check_code/``).
+
+        Genuine 48.x mobile signup flow (TikAPIs reference ``mobile_check_code``
+        and decompiled ``X.C0rGY.LJII()``): after ``send_sms_code(scene="register")``
+        the code is submitted with mixed ``mobile``/``code``/``type`` (type 24 =
+        ``_mix("24") == "3731"``), ``mix_mode=1`` and ``fixed_mix_mode=1``; an
+        ``x_flow_key`` returned by send_code is echoed verbatim. Captures the
+        session cookies on success. A new-user reply carries ``sms_code_key``
+        for :meth:`sms_login_continue`."""
+        enc = _mix if str(mix_mode) == "1" else (lambda v: v)
+        data: dict[str, Any] = {
+            "account_sdk_source": account_sdk_source,
+            "fixed_mix_mode": fixed_mix_mode,
+            "mix_mode": mix_mode,
+            "multi_login": str(multi_login),
+            "mobile": enc(mobile),
+            "code": enc(code),
+            "type": enc(str(type_)),
+        }
+        if x_flow_key:
+            data["x_flow_key"] = x_flow_key
+        data.update({k: v for k, v in extra.items() if v is not None})
+        return self._login_request(
+            "/passport/mobile/check_code/", data, sign_mode="register",
+        )
+
+    def sms_login_continue(
+        self,
+        mobile: str,
+        sms_code_key: str,
+        birthday: str,
+        *,
+        type_: int = 24,
+        account_sdk_source: str = "app",
+        multi_login: Any = 1,
+        mix_mode: str = "1",
+        fixed_mix_mode: str = "1",
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """``/passport/mobile/sms_login_continue/`` — finish the mobile
+        signup/login flow for a new phone number: ``mobile``, ``sms_code_key``
+        (from :meth:`check_mobile_code48`) and the signup ``birthday``.
+        Captures the session cookies on success."""
+        enc = _mix if str(mix_mode) == "1" else (lambda v: v)
+        data: dict[str, Any] = {
+            "account_sdk_source": account_sdk_source,
+            "birthday": birthday,
+            "fixed_mix_mode": fixed_mix_mode,
+            "mix_mode": mix_mode,
+            "multi_login": str(multi_login),
+            "mobile": enc(mobile),
+            "sms_code_key": sms_code_key,
+            "type": enc(str(type_)),
+        }
+        data.update({k: v for k, v in extra.items() if v is not None})
+        return self._login_request(
+            "/passport/mobile/sms_login_continue/", data, sign_mode="register",
+        )
 
     def reset_password_by_email_ticket(self, password: str, ticket: str) -> dict[str, Any]:
         """/passport/password/reset_by_email_ticket/ — reset the password
