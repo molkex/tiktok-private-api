@@ -841,7 +841,8 @@ class AsyncVideoAPI:
     async def delete(self, aweme_id: str) -> dict[str, Any]:
         return await self._t.post("/aweme/v1/aweme/delete/", data={
             "aweme_id": aweme_id,
-        }, full_sign=True)
+            "delete_type": "1",
+        }, write=True, full_sign=True)
 
     async def stats(self, aweme_id: str) -> dict[str, Any]:
         return await self._t.get("/aweme/v1/aweme/stats/", params={

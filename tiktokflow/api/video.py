@@ -356,7 +356,8 @@ class VideoAPI:
         """/aweme/v1/aweme/delete/"""
         return self._t.post("/aweme/v1/aweme/delete/", data={
             "aweme_id": aweme_id,
-        }, full_sign=True)
+            "delete_type": "1",
+        }, write=True, full_sign=True)
 
     def stats(self, aweme_id: str, *, web_fallback: bool = True) -> dict[str, Any]:
         """/aweme/v1/aweme/stats/ with video_detail fallback for stats extraction."""
