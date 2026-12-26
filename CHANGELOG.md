@@ -4,6 +4,11 @@ All notable changes to `tiktok-private-api` are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.10] - 2026-12-26
+
+### Added
+- **iOS `48.3.0` Passport IDV completion flow (`api/passport.py`, `api/async_endpoints.py`):** `idv_factors()` / `idv_factor()` helpers, `build_idv_authenticate_payload()` (send/verify code, password, PIN, TOTP, questions, OAuth, extra params), `PassportAPI.idv_authenticate()` / `AsyncPassportAPI.idv_authenticate()` (`POST /passport/aaas/authenticate/`), and parameterizable `replay_login()` after `need_replay`. Sync + async with mocked tests.
+
 ## [0.9.9] - 2026-12-26
 
 ### Added
