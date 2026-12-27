@@ -58,6 +58,7 @@ from .upload import (
     LivePhotoSlide,
     _apply_optional_source_overrides,
     _apply_photo_creation_source,
+    _apply_video_creation_source,
     _annotate_upload_error,
     _authkey_credentials,
     _authkey_live_photo_credentials,
@@ -70,16 +71,19 @@ from .upload import (
     _build_video_create_params,
     _build_vod_request_spec,
     _COMMIT_NOT_FOUND_RETRY_DELAY,
+    DEFAULT_VIDEO_FILE_FPS,
     _extract_apply_upload_node,  # noqa: F401 — kept for backward import compatibility
     _extract_video_duration_seconds,
     _extract_vod_ref,
     _is_stale_authkey_error,
     _is_video_not_found_error,
+    _normalize_creation_source,
     _normalize_photo_slide,
     _parse_put_object_response,
     _parse_vod_response,
     _photo_create_endpoint,
     _prepare_still_image_bytes,
+    _probe_video_metadata_raw,
     _validate_creation_source,
     _validate_photo_payload_mode,
     _video_create_endpoint,
@@ -89,6 +93,7 @@ from .upload import (
     build_tracking_events,  # noqa: F401 — public re-export
     inspect_live_photo_aweme,  # noqa: F401 — public re-export
     parse_pvt_bundle,  # noqa: F401 — public re-export
+    probe_video_metadata,  # noqa: F401 — public re-export
     verify_live_photo_slide,  # noqa: F401 — public re-export
 )
 from .user import _has_user_profile, _web_profile_fallback
@@ -968,6 +973,7 @@ class AsyncUploadAPI:
         disable_stitch: bool = False,
         cover_ts_ms: int = 0,
         validate: bool = False,
+        creation_source: str | None = None,
         creation_source_overrides: dict[str, Any] | None = None,
         strip_metadata: bool = False,
         create_endpoint: str | None = None,
@@ -976,6 +982,10 @@ class AsyncUploadAPI:
         video_cover_uri: str = "",
     ) -> dict[str, Any]:
         """Full async flow: authkey -> VOD ApplyUploadInner -> POST bytes -> CommitUploadInner -> create/aweme.
+
+        Pass ``creation_source`` (``None``, ``"camera"``/``"shoot"``, or
+        ``"gallery"``/``"upload"``) to apply the corresponding video creation
+        preset. ``None`` preserves existing legacy defaults verbatim.
 
         Pass ``strip_metadata=True`` to losslessly scrub ``udta``, ``meta``,
         GPS, encoder, and XMP boxes via ``strip_mp4_metadata`` before upload
@@ -995,6 +1005,7 @@ class AsyncUploadAPI:
             raise InvalidRequest(f"no such file: {path}")
         if validate:
             await asyncio.to_thread(validate_video_file, path)
+        source = _normalize_creation_source(creation_source, allow_none=True)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
 
@@ -1007,6 +1018,7 @@ class AsyncUploadAPI:
         data = await asyncio.to_thread(_read_file_bytes, path)
         if strip_metadata:
             data = await asyncio.to_thread(strip_mp4_metadata, data)
+        probed_w, probed_h, probed_fps = await asyncio.to_thread(_probe_video_metadata_raw, data)
         vid, meta = await self._vod_upload_file(
             data, auth2, service=VOD_SERVICE_VOD, file_type="video",
             host=host, upload_region=upload_region, refresh_auth=self._authkey,
@@ -1029,8 +1041,16 @@ class AsyncUploadAPI:
                 if video_parity else None
             ),
             video_cover_uri=video_cover_uri,
+            probed_width=probed_w,
+            probed_height=probed_h,
+            file_fps=probed_fps or (DEFAULT_VIDEO_FILE_FPS if (video_parity or source is not None) else None),
         )
-        data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
+        data_params = _apply_video_creation_source(
+            data_params,
+            creation_source=source,
+            music_id=music_id,
+            creation_source_overrides=creation_source_overrides,
+        )
         endpoint = _video_create_endpoint(create_endpoint)
         if gzip_body:
             return await self._t.post(
@@ -1049,13 +1069,15 @@ class AsyncUploadAPI:
         cover_index: int = 0,
         disable_comment: bool = False,
         max_workers: int = 4,
-        creation_source: Literal["gallery", "camera"] = "gallery",
+        creation_source: Literal["gallery", "camera", "upload", "shoot"] = "gallery",
         creation_source_overrides: dict[str, Any] | None = None,
         align_exif: bool = False,
         strip_gps: bool = True,
         create_endpoint: str | None = None,
         photo_payload_mode: Literal["default", "v084"] = "default",
         gzip_body: bool = False,
+        include_imagex_context: bool | None = None,
+        is_pgc: int | None = None,
     ) -> dict[str, Any]:
         """Photo & iOS Live Photo carousel: authkey -> ImageX ApplyImageUpload ->
         POST bytes -> CommitImageUpload per still (plus VOD upload per companion
@@ -1078,6 +1100,11 @@ class AsyncUploadAPI:
         slides = [await asyncio.to_thread(_normalize_photo_slide, entry) for entry in paths]
         has_live_photo = any(isinstance(s, LivePhotoSlide) for s in slides)
         source = _validate_creation_source(creation_source)
+        effective_imagex_context = (
+            bool(include_imagex_context)
+            if include_imagex_context is not None
+            else (source != "camera")
+        )
         payload_mode = _validate_photo_payload_mode(photo_payload_mode)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
@@ -1114,10 +1141,14 @@ class AsyncUploadAPI:
                         align_exif=True,
                         strip_gps=strip_gps,
                     )
+                imagex_kw: dict[str, Any] = {}
+                if not effective_imagex_context:
+                    imagex_kw["include_imagex_context"] = False
                 ref, meta = await self._vod_upload_file(
                     data, auth2, service=VOD_SERVICE_IMAGEX, file_type="image",
                     apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
                     host=host, upload_region=upload_region, refresh_auth=self._authkey,
+                    **imagex_kw,
                 )
                 if not isinstance(slide, LivePhotoSlide):
                     return _build_image_item(ref, meta)
@@ -1134,10 +1165,15 @@ class AsyncUploadAPI:
                     if slide.duration is not None and slide.duration > 0
                     else _extract_video_duration_seconds(motion_meta, fallback_bytes=motion_data)
                 )
+                live_original = (
+                    LIVE_PHOTO_ORIGINAL_SHOOT
+                    if source == "camera" and slide.original == LIVE_PHOTO_ORIGINAL_UPLOAD
+                    else slide.original
+                )
                 live_photo_obj = {
                     "video_id": vid,
                     "duration": dur,
-                    "original": slide.original,
+                    "original": live_original,
                     "live_photo_type": slide.live_photo_type,
                 }
                 return _build_image_item(ref, meta, alt_text=slide.alt_text, live_photo=live_photo_obj)
@@ -1159,6 +1195,7 @@ class AsyncUploadAPI:
             creation_source=source,
             music_id=music_id,
             creation_source_overrides=creation_source_overrides,
+            is_pgc=is_pgc,
         )
         endpoint = _photo_create_endpoint(self._t.device, create_endpoint)
         if gzip_body:
@@ -1183,12 +1220,14 @@ class AsyncUploadAPI:
         upload_region: str = "",
         refresh_auth: Callable[[], Awaitable[dict[str, Any]]] | None = None,
         prefer_live_photo: bool = False,
+        include_imagex_context: bool = True,
     ) -> tuple[str, dict[str, Any]]:
         space = auth2.get("space_name", "")
         try:
             apply_resp = await self._vod_call(
                 apply_action, "GET", auth2, service=service, file_type=file_type,
                 host=host, upload_region=upload_region,
+                include_imagex_context=include_imagex_context,
             )
         except InvalidRequest as exc:
             # STS keys rotate per region/cluster; a stale one fails Apply with
@@ -1207,6 +1246,7 @@ class AsyncUploadAPI:
             apply_resp = await self._vod_call(
                 apply_action, "GET", auth2, service=service, file_type=file_type,
                 host=host, upload_region=upload_region,
+                include_imagex_context=include_imagex_context,
             )
 
         candidates = _build_upload_candidates(apply_resp, apply_action)
@@ -1228,6 +1268,7 @@ class AsyncUploadAPI:
                     commit_resp = await self._vod_call(
                         commit_action, "POST", auth2, service=service, file_type=file_type,
                         body=commit_body, host=host, upload_region=upload_region,
+                        include_imagex_context=include_imagex_context,
                     )
                     break
                 except InvalidRequest as exc:
@@ -1260,10 +1301,12 @@ class AsyncUploadAPI:
         body: bytes = b"",
         host: str = "",
         upload_region: str = "",
+        include_imagex_context: bool = True,
     ) -> dict[str, Any]:
         full_url, headers = _build_vod_request_spec(
             self._t, action, method, auth2, service=service, file_type=file_type,
             body=body, host=host, upload_region=upload_region,
+            include_imagex_context=include_imagex_context,
         )
         try:
             raw = await self._t.request(

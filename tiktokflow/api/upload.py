@@ -452,56 +452,226 @@ def _prepare_still_image_bytes(data: bytes, path: str = "") -> bytes:
     return data
 
 
-def _extract_iso_bmff_duration_seconds(data: bytes) -> float:
-    """Walk ISO BMFF ``moov`` -> ``mvhd`` (v0/v1) boxes and return duration in seconds."""
-    n = len(data)
-    pos = 0
-    while pos + 8 <= n:
+def _iter_bmff_boxes(data: bytes | bytearray | memoryview, start: int, end: int) -> Iterable[tuple[bytes, int, int]]:
+    """Yield ``(box_type, payload_start, box_end)`` tuples inside ``data[start:end]``."""
+    pos = start
+    limit = min(end, len(data))
+    while pos + 8 <= limit:
         size = struct.unpack_from(">I", data, pos)[0]
-        box_type = data[pos + 4:pos + 8]
+        box_type = bytes(data[pos + 4:pos + 8])
         hdr = 8
         if size == 1:
-            if pos + 16 > n:
+            if pos + 16 > limit:
                 break
             size = struct.unpack_from(">Q", data, pos + 8)[0]
             hdr = 16
         elif size == 0:
-            size = n - pos
-        if size < hdr or pos + size > n:
+            size = limit - pos
+        if size < hdr or pos + size > limit:
             break
-        if box_type == b"moov":
-            inner = pos + hdr
-            moov_end = pos + size
-            while inner + 8 <= moov_end:
-                csize = struct.unpack_from(">I", data, inner)[0]
-                ctype = data[inner + 4:inner + 8]
-                chdr = 8
-                if csize == 1:
-                    if inner + 16 > moov_end:
-                        break
-                    csize = struct.unpack_from(">Q", data, inner + 8)[0]
-                    chdr = 16
-                elif csize == 0:
-                    csize = moov_end - inner
-                if csize < chdr or inner + csize > moov_end:
-                    break
-                if ctype == b"mvhd":
-                    payload_start = inner + chdr
-                    payload_len = csize - chdr
-                    if payload_len >= 20:
-                        version = data[payload_start]
-                        if version == 0:
-                            timescale, duration = struct.unpack_from(">II", data, payload_start + 12)
-                        elif version == 1 and payload_len >= 32:
-                            timescale, duration = struct.unpack_from(">IQ", data, payload_start + 20)
-                        else:
-                            timescale, duration = 0, 0
-                        if timescale > 0 and duration > 0:
-                            return round(duration / timescale, 3)
-                    return 0.0
-                inner += csize
-            return 0.0
+        yield box_type, pos + hdr, pos + size
         pos += size
+
+
+def _read_moov_bytes(path_or_bytes: str | os.PathLike[str] | bytes | bytearray | memoryview) -> bytes:
+    """Return the raw payload bytes of the top-level ISO BMFF ``moov`` box, or ``b""``."""
+    if isinstance(path_or_bytes, (bytes, bytearray, memoryview)):
+        buf = bytes(path_or_bytes)
+        for box_type, payload_start, box_end in _iter_bmff_boxes(buf, 0, len(buf)):
+            if box_type == b"moov":
+                return buf[payload_start:box_end]
+        return b""
+    path = os.fspath(path_or_bytes)
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            total = fh.tell()
+            pos = 0
+            while pos + 8 <= total:
+                fh.seek(pos)
+                header = fh.read(8)
+                if len(header) < 8:
+                    break
+                size = struct.unpack_from(">I", header, 0)[0]
+                box_type = header[4:8]
+                hdr = 8
+                if size == 1:
+                    ext = fh.read(8)
+                    if len(ext) < 8:
+                        break
+                    size = struct.unpack_from(">Q", ext, 0)[0]
+                    hdr = 16
+                elif size == 0:
+                    size = total - pos
+                if size < hdr or pos + size > total:
+                    break
+                if box_type == b"moov":
+                    fh.seek(pos + hdr)
+                    return fh.read(size - hdr)
+                pos += size
+    except OSError:
+        return b""
+    return b""
+
+
+def _parse_tkhd_dimensions(payload: bytes) -> tuple[int, int]:
+    """Parse display ``(width, height)`` from a ``tkhd`` box, honoring 90/270° rotation."""
+    n = len(payload)
+    if n < 84:
+        return 0, 0
+    version = payload[0]
+    if version == 0:
+        matrix_off = 40
+        dim_off = 76
+    elif version == 1 and n >= 96:
+        matrix_off = 52
+        dim_off = 88
+    else:
+        return 0, 0
+    a, b, _u, c, d, _v, _x, _y, _w = struct.unpack_from(">9i", payload, matrix_off)
+    raw_w, raw_h = struct.unpack_from(">II", payload, dim_off)
+    width = int(round(raw_w / 65536.0))
+    height = int(round(raw_h / 65536.0))
+    if width <= 0 or height <= 0:
+        return 0, 0
+    # 90° / 270° rotation matrices swap the axes: |a| < |b| and |d| < |c|.
+    if abs(a) < abs(b) and abs(d) < abs(c):
+        width, height = height, width
+    return width, height
+
+
+def _parse_mdhd_timescale(payload: bytes) -> int:
+    """Parse ``timescale`` from an ``mdhd`` box (v0/v1)."""
+    n = len(payload)
+    if n < 20:
+        return 0
+    version = payload[0]
+    if version == 0:
+        return int(struct.unpack_from(">I", payload, 12)[0])
+    if version == 1 and n >= 32:
+        return int(struct.unpack_from(">I", payload, 20)[0])
+    return 0
+
+
+def _parse_stts_totals(payload: bytes) -> tuple[int, int]:
+    """Return ``(total_samples, total_delta)`` from an ``stts`` box."""
+    n = len(payload)
+    if n < 8:
+        return 0, 0
+    entry_count = struct.unpack_from(">I", payload, 4)[0]
+    total_samples = 0
+    total_delta = 0
+    off = 8
+    max_entries = min(entry_count, (n - 8) // 8)
+    for _ in range(max_entries):
+        count, delta = struct.unpack_from(">II", payload, off)
+        total_samples += count
+        total_delta += count * delta
+        off += 8
+    return total_samples, total_delta
+
+
+def _probe_video_metadata_raw(
+    path_or_bytes: str | os.PathLike[str] | bytes | bytearray | memoryview,
+) -> tuple[int, int, str]:
+    """Best-effort pure-Python ISO BMFF probe returning ``(width, height, fps_str)``.
+
+    Missing components are returned as ``0`` / ``""``. Prefers tracks with
+    ``hdlr`` handler type ``b"vide"``; falls back to the first track carrying
+    video dimensions or timing if no ``hdlr`` box is present.
+    """
+    moov = _read_moov_bytes(path_or_bytes)
+    if not moov:
+        return 0, 0, ""
+
+    fallback: tuple[int, int, str] | None = None
+    for box_type, trak_start, trak_end in _iter_bmff_boxes(moov, 0, len(moov)):
+        if box_type != b"trak":
+            continue
+        width = 0
+        height = 0
+        handler_type: bytes | None = None
+        timescale = 0
+        total_samples = 0
+        total_delta = 0
+
+        for child_type, c_start, c_end in _iter_bmff_boxes(moov, trak_start, trak_end):
+            if child_type == b"tkhd":
+                width, height = _parse_tkhd_dimensions(moov[c_start:c_end])
+            elif child_type == b"mdia":
+                for m_type, m_start, m_end in _iter_bmff_boxes(moov, c_start, c_end):
+                    if m_type == b"hdlr" and (m_end - m_start) >= 12:
+                        handler_type = moov[m_start + 8:m_start + 12]
+                    elif m_type == b"mdhd":
+                        timescale = _parse_mdhd_timescale(moov[m_start:m_end])
+                    elif m_type == b"minf":
+                        for i_type, i_start, i_end in _iter_bmff_boxes(moov, m_start, m_end):
+                            if i_type != b"stbl":
+                                continue
+                            for s_type, s_start, s_end in _iter_bmff_boxes(moov, i_start, i_end):
+                                if s_type == b"stts":
+                                    total_samples, total_delta = _parse_stts_totals(moov[s_start:s_end])
+
+        if handler_type is not None and handler_type != b"vide":
+            continue
+
+        fps_str = ""
+        if timescale > 0 and total_samples > 0 and total_delta > 0:
+            fps_val = (total_samples * timescale) / total_delta
+            if 0 < fps_val <= 1000:
+                fps_str = f"{fps_val:.2f}"
+
+        candidate = (width, height, fps_str)
+        if handler_type == b"vide":
+            if width > 0 or height > 0 or fps_str:
+                return candidate
+        elif fallback is None and (width > 0 or height > 0 or fps_str):
+            fallback = candidate
+
+    return fallback if fallback is not None else (0, 0, "")
+
+
+def probe_video_metadata(
+    path_or_bytes: str | os.PathLike[str] | bytes | bytearray | memoryview,
+) -> tuple[int, int, str]:
+    """Probe MP4/MOV display ``(width, height, fps)`` using pure-Python ISO BMFF parsing.
+
+    Reads the video track's ``tkhd`` (honoring 90/270-degree rotation matrices),
+    ``mdhd`` timescale, and ``stts`` sample counts/deltas. ``fps`` is formatted
+    with two decimals (e.g. ``"24.00"``, ``"25.00"``, ``"60.00"``).
+
+    Falls back cleanly to ``(1080, 1920, DEFAULT_VIDEO_FILE_FPS)`` when boxes
+    are missing, unreadable, or the input is not an MP4/MOV stream.
+    """
+    width, height, fps_str = _probe_video_metadata_raw(path_or_bytes)
+    return (
+        width if width > 0 else 1080,
+        height if height > 0 else 1920,
+        fps_str if fps_str else DEFAULT_VIDEO_FILE_FPS,
+    )
+
+
+def _extract_iso_bmff_duration_seconds(data: bytes) -> float:
+    """Walk ISO BMFF ``moov`` -> ``mvhd`` (v0/v1) boxes and return duration in seconds."""
+    for box_type, moov_start, moov_end in _iter_bmff_boxes(data, 0, len(data)):
+        if box_type != b"moov":
+            continue
+        for ctype, payload_start, payload_end in _iter_bmff_boxes(data, moov_start, moov_end):
+            if ctype != b"mvhd":
+                continue
+            payload_len = payload_end - payload_start
+            if payload_len >= 20:
+                version = data[payload_start]
+                if version == 0:
+                    timescale, duration = struct.unpack_from(">II", data, payload_start + 12)
+                elif version == 1 and payload_len >= 32:
+                    timescale, duration = struct.unpack_from(">IQ", data, payload_start + 20)
+                else:
+                    timescale, duration = 0, 0
+                if timescale > 0 and duration > 0:
+                    return round(duration / timescale, 3)
+            return 0.0
+        return 0.0
     return 0.0
 
 
@@ -687,6 +857,7 @@ class UploadAPI:
         disable_stitch: bool = False,
         cover_ts_ms: int = 0,
         validate: bool = False,
+        creation_source: str | None = None,
         creation_source_overrides: dict[str, Any] | None = None,
         strip_metadata: bool = False,
         create_endpoint: str | None = None,
@@ -702,10 +873,15 @@ class UploadAPI:
         winning field set is still being pinned down, so a create failure
         surfaces the upstream message rather than a signing error.
 
+        Pass ``creation_source`` (``None``, ``"camera"``/``"shoot"``, or
+        ``"gallery"``/``"upload"``) to apply the corresponding video creation
+        preset. ``None`` preserves existing legacy defaults verbatim.
+
         Pass ``creation_source_overrides`` (keys: ``shoot_way``,
         ``content_source``, ``record_result``, ``extra_fields``) to apply
         explicit overrides via ``apply_creation_source_overrides(...)`` to the
-        ``create/aweme`` payload. ``None`` preserves existing defaults verbatim.
+        ``create/aweme`` payload; explicit overrides layer on top of
+        ``creation_source``. ``None`` preserves existing defaults verbatim.
 
         Pass ``strip_metadata=True`` to losslessly scrub ``udta``, ``meta``,
         GPS, encoder, and XMP boxes via ``strip_mp4_metadata`` before upload
@@ -737,6 +913,7 @@ class UploadAPI:
             raise InvalidRequest(f"no such file: {path}")
         if validate:
             validate_video_file(path)
+        source = _normalize_creation_source(creation_source, allow_none=True)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
 
@@ -750,6 +927,7 @@ class UploadAPI:
             data = f.read()
         if strip_metadata:
             data = strip_mp4_metadata(data)
+        probed_w, probed_h, probed_fps = _probe_video_metadata_raw(data)
 
         vid, meta = self._vod_upload_file(
             data, auth2, service=VOD_SERVICE_VOD, file_type="video",
@@ -773,8 +951,16 @@ class UploadAPI:
                 if video_parity else None
             ),
             video_cover_uri=video_cover_uri,
+            probed_width=probed_w,
+            probed_height=probed_h,
+            file_fps=probed_fps or (DEFAULT_VIDEO_FILE_FPS if (video_parity or source is not None) else None),
         )
-        data_params = _apply_optional_source_overrides(data_params, creation_source_overrides)
+        data_params = _apply_video_creation_source(
+            data_params,
+            creation_source=source,
+            music_id=music_id,
+            creation_source_overrides=creation_source_overrides,
+        )
         endpoint = _video_create_endpoint(create_endpoint)
         if gzip_body:
             return self._t.post(
@@ -793,13 +979,15 @@ class UploadAPI:
         cover_index: int = 0,
         disable_comment: bool = False,
         max_workers: int = 4,
-        creation_source: Literal["gallery", "camera"] = "gallery",
+        creation_source: Literal["gallery", "camera", "upload", "shoot"] = "gallery",
         creation_source_overrides: dict[str, Any] | None = None,
         align_exif: bool = False,
         strip_gps: bool = True,
         create_endpoint: str | None = None,
         photo_payload_mode: Literal["default", "v084"] = "default",
         gzip_body: bool = False,
+        include_imagex_context: bool | None = None,
+        is_pgc: int | None = None,
     ) -> dict[str, Any]:
         """Photo & iOS Live Photo carousel: authkey -> ImageX ApplyImageUpload ->
         POST bytes -> ImageX CommitImageUpload per still (plus VOD upload per
@@ -858,6 +1046,11 @@ class UploadAPI:
         slides = [_normalize_photo_slide(entry) for entry in paths]
         has_live_photo = any(isinstance(s, LivePhotoSlide) for s in slides)
         source = _validate_creation_source(creation_source)
+        effective_imagex_context = (
+            bool(include_imagex_context)
+            if include_imagex_context is not None
+            else (source != "camera")
+        )
         payload_mode = _validate_photo_payload_mode(photo_payload_mode)
         if creation_source_overrides is not None:
             _apply_optional_source_overrides({}, creation_source_overrides)
@@ -891,10 +1084,14 @@ class UploadAPI:
                     align_exif=True,
                     strip_gps=strip_gps,
                 )
+            imagex_kw: dict[str, Any] = {}
+            if not effective_imagex_context:
+                imagex_kw["include_imagex_context"] = False
             ref, meta = self._vod_upload_file(
                 data, auth2, service=VOD_SERVICE_IMAGEX, file_type="image",
                 apply_action="ApplyImageUpload", commit_action="CommitImageUpload",
                 host=host, upload_region=upload_region, refresh_auth=self._authkey,
+                **imagex_kw,
             )
             if not isinstance(slide, LivePhotoSlide):
                 return _build_image_item(ref, meta)
@@ -912,10 +1109,15 @@ class UploadAPI:
                 if slide.duration is not None and slide.duration > 0
                 else _extract_video_duration_seconds(motion_meta, fallback_bytes=motion_data)
             )
+            live_original = (
+                LIVE_PHOTO_ORIGINAL_SHOOT
+                if source == "camera" and slide.original == LIVE_PHOTO_ORIGINAL_UPLOAD
+                else slide.original
+            )
             live_photo_obj = {
                 "video_id": vid,
                 "duration": dur,
-                "original": slide.original,
+                "original": live_original,
                 "live_photo_type": slide.live_photo_type,
             }
             return _build_image_item(ref, meta, alt_text=slide.alt_text, live_photo=live_photo_obj)
@@ -943,6 +1145,7 @@ class UploadAPI:
             creation_source=source,
             music_id=music_id,
             creation_source_overrides=creation_source_overrides,
+            is_pgc=is_pgc,
         )
         endpoint = _photo_create_endpoint(self._t.device, create_endpoint)
         if gzip_body:
@@ -977,6 +1180,7 @@ class UploadAPI:
         upload_region: str = "",
         refresh_auth: Callable[[], dict[str, Any]] | None = None,
         prefer_live_photo: bool = False,
+        include_imagex_context: bool = True,
     ) -> tuple[str, dict[str, Any]]:
         """apply -> POST bytes -> commit. Returns (committed Vid/Uri, VideoMeta)."""
         space = auth2.get("space_name", "")
@@ -985,6 +1189,7 @@ class UploadAPI:
             apply_resp = self._vod_call(
                 apply_action, "GET", auth2, service=service, file_type=file_type,
                 host=host, upload_region=upload_region,
+                include_imagex_context=include_imagex_context,
             )
         except InvalidRequest as exc:
             # STS keys rotate per region/cluster; a stale one fails Apply with
@@ -1003,6 +1208,7 @@ class UploadAPI:
             apply_resp = self._vod_call(
                 apply_action, "GET", auth2, service=service, file_type=file_type,
                 host=host, upload_region=upload_region,
+                include_imagex_context=include_imagex_context,
             )
 
         candidates = _build_upload_candidates(apply_resp, apply_action)
@@ -1024,6 +1230,7 @@ class UploadAPI:
                     commit_resp = self._vod_call(
                         commit_action, "POST", auth2, service=service, file_type=file_type,
                         body=commit_body, host=host, upload_region=upload_region,
+                        include_imagex_context=include_imagex_context,
                     )
                     break
                 except InvalidRequest as exc:
@@ -1056,11 +1263,13 @@ class UploadAPI:
         body: bytes = b"",
         host: str = "",
         upload_region: str = "",
+        include_imagex_context: bool = True,
     ) -> dict[str, Any]:
         """AWS-SigV4-signed call to the TOP gateway VOD/ImageX control-plane."""
         full_url, headers = _build_vod_request_spec(
             self._t, action, method, auth2, service=service, file_type=file_type,
             body=body, host=host, upload_region=upload_region,
+            include_imagex_context=include_imagex_context,
         )
         try:
             raw = self._t.request(
@@ -1283,20 +1492,44 @@ DEFAULT_PHOTO_SHOOT_WAY = "direct_shoot"
 DEFAULT_PHOTO_CONTENT_SOURCE = "upload"
 DEFAULT_PHOTO_RECORD_RESULT = "video"
 CREATION_SOURCES = ("gallery", "camera")
+_CREATION_SOURCE_ALIASES: dict[str, str] = {
+    "gallery": "gallery",
+    "upload": "gallery",
+    "camera": "camera",
+    "shoot": "camera",
+}
 PHOTO_PAYLOAD_MODES = ("default", "v084")
 CAMERA_PHOTO_CONTENT_SOURCE = "shoot"
 CAMERA_PHOTO_NOW_MEDIA_TYPE = "photo"
 GALLERY_PHOTO_NOW_MEDIA_TYPE = "post"
 
 
-def _validate_creation_source(creation_source: str) -> str:
-    """Validate ``creation_source`` (``"gallery"`` or ``"camera"``)."""
-    if not isinstance(creation_source, str) or creation_source not in CREATION_SOURCES:
+def _normalize_creation_source(
+    creation_source: str | None,
+    *,
+    allow_none: bool = False,
+) -> str | None:
+    """Normalize ``creation_source`` aliases to ``"gallery"``, ``"camera"``, or ``None``."""
+    if creation_source is None:
+        if allow_none:
+            return None
         raise InvalidRequest(
             f"invalid creation_source: {creation_source!r}; "
             f"expected one of {', '.join(repr(s) for s in CREATION_SOURCES)}"
         )
-    return creation_source
+    if not isinstance(creation_source, str) or creation_source not in _CREATION_SOURCE_ALIASES:
+        raise InvalidRequest(
+            f"invalid creation_source: {creation_source!r}; "
+            f"expected one of {', '.join(repr(s) for s in _CREATION_SOURCE_ALIASES)}"
+        )
+    return _CREATION_SOURCE_ALIASES[creation_source]
+
+
+def _validate_creation_source(creation_source: str) -> str:
+    """Validate ``creation_source`` (``"gallery"``/``"upload"`` or ``"camera"``/``"shoot"``)."""
+    resolved = _normalize_creation_source(creation_source, allow_none=False)
+    assert resolved is not None
+    return resolved
 
 
 def _validate_photo_payload_mode(photo_payload_mode: str) -> str:
@@ -1347,25 +1580,82 @@ def build_camera_creation_overrides(*, music_id: str = "") -> dict[str, Any]:
     }
 
 
+def _apply_video_creation_source(
+    params: dict[str, Any],
+    *,
+    creation_source: str | None = None,
+    music_id: str = "",
+    creation_source_overrides: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Apply the video ``creation_source`` preset, then explicit ``creation_source_overrides``.
+
+    ``None`` leaves ``params`` unchanged before applying any explicit overrides.
+    ``"camera"``/``"shoot"`` sets video-shaped ``tracking_events`` (no
+    ``record_result``) with ``content_source="shoot"``, ``shoot_way="direct_shoot"``,
+    ``original=1``, ``beautify_used=1``, ``all_creation_used_functions`` without
+    ``"high_quality_upload"``, ``now_media_type="video"``, and ``aigc_info``.
+    ``"gallery"``/``"upload"`` sets ``content_source="upload"``, ``original=0``,
+    and ``beautify_used=0``.
+    """
+    source = _normalize_creation_source(creation_source, allow_none=True)
+    out = dict(params)
+    norm_music_id = _normalize_music_id(music_id)
+    if source == "camera":
+        used_functions = "beautify_used,select_music" if norm_music_id else "beautify_used"
+        out["tracking_events"] = build_video_tracking_events(
+            content_source=CAMERA_PHOTO_CONTENT_SOURCE,
+            music_id=norm_music_id,
+        )
+        out["shoot_way"] = DEFAULT_VIDEO_SHOOT_WAY
+        out["original"] = 1
+        out["beautify_used"] = 1
+        out["all_creation_used_functions"] = used_functions
+        out["now_media_type"] = DEFAULT_VIDEO_NOW_MEDIA_TYPE
+        out["aigc_info"] = '{"aigc_label_type":0}'
+    elif source == "gallery":
+        out["tracking_events"] = build_video_tracking_events(
+            content_source=DEFAULT_VIDEO_CONTENT_SOURCE,
+            music_id=norm_music_id,
+        )
+        out["original"] = 0
+        out["beautify_used"] = 0
+    return _apply_optional_source_overrides(out, creation_source_overrides)
+
+
 def _apply_photo_creation_source(
     params: dict[str, Any],
     *,
     creation_source: str = "gallery",
     music_id: str = "",
     creation_source_overrides: Mapping[str, Any] | None = None,
+    is_pgc: int | None = None,
 ) -> dict[str, Any]:
     """Apply the ``creation_source`` preset, then explicit ``creation_source_overrides``.
 
-    ``"gallery"`` leaves ``params`` unchanged before applying any explicit
-    overrides. Explicit ``creation_source_overrides`` always take precedence.
+    ``"gallery"``/``"upload"`` leaves legacy gallery defaults intact before
+    applying any explicit overrides. ``"camera"``/``"shoot"`` switches
+    ``tracking_events`` to the video shape (no ``record_result``) with
+    ``content_source="shoot"`` and applies ``build_camera_creation_overrides``.
+    Explicit ``creation_source_overrides`` always take precedence.
     """
     source = _validate_creation_source(creation_source)
-    out = params
+    norm_music_id = _normalize_music_id(music_id)
+    out = dict(params)
     if source == "camera":
+        out["tracking_events"] = build_video_tracking_events(
+            content_source=CAMERA_PHOTO_CONTENT_SOURCE,
+            music_id=norm_music_id,
+        )
         out = _apply_optional_source_overrides(
             out,
             build_camera_creation_overrides(music_id=music_id),
         )
+        if is_pgc is not None:
+            out["is_pgc"] = int(is_pgc)
+        elif not norm_music_id:
+            out["is_pgc"] = 0
+    elif is_pgc is not None:
+        out["is_pgc"] = int(is_pgc)
     return _apply_optional_source_overrides(out, creation_source_overrides)
 
 
@@ -1440,6 +1730,10 @@ def apply_creation_source_overrides(
             raise InvalidRequest(f"invalid shoot_way: {shoot_way!r}")
         out["shoot_way"] = shoot_way.strip()
     if content_source is not None or record_result is not None:
+        if content_source is not None and (not isinstance(content_source, str) or not content_source.strip()):
+            raise InvalidRequest(f"invalid content_source: {content_source!r}")
+        if record_result is not None and (not isinstance(record_result, str) or not record_result.strip()):
+            raise InvalidRequest(f"invalid record_result: {record_result!r}")
         existing_raw = out.get("tracking_events")
         if existing_raw is None:
             existing: dict[str, Any] = {
@@ -1460,12 +1754,24 @@ def apply_creation_source_overrides(
             existing = parsed
         else:
             raise InvalidRequest(f"unsupported tracking_events type: {type(existing_raw).__name__}")
-        out["tracking_events"] = build_tracking_events(
-            content_source=content_source if content_source is not None else str(existing.get("content_source", DEFAULT_PHOTO_CONTENT_SOURCE)),
-            record_result=record_result if record_result is not None else str(existing.get("record_result", DEFAULT_PHOTO_RECORD_RESULT)),
-            from_item_id=str(existing.get("from_item_id", "-1")),
-            follow_up_last_item_id=str(existing.get("follow_up_last_item_id", "")),
-        )
+        legacy_keys = {"record_result", "content_source", "from_item_id", "follow_up_last_item_id"}
+        if "record_result" not in existing and record_result is None:
+            if content_source is not None:
+                existing["content_source"] = content_source.strip()
+            out["tracking_events"] = json.dumps(existing, separators=(",", ":"))
+        elif existing_raw is None or set(existing.keys()) <= legacy_keys:
+            out["tracking_events"] = build_tracking_events(
+                content_source=content_source if content_source is not None else str(existing.get("content_source", DEFAULT_PHOTO_CONTENT_SOURCE)),
+                record_result=record_result if record_result is not None else str(existing.get("record_result", DEFAULT_PHOTO_RECORD_RESULT)),
+                from_item_id=str(existing.get("from_item_id", "-1")),
+                follow_up_last_item_id=str(existing.get("follow_up_last_item_id", "")),
+            )
+        else:
+            if content_source is not None:
+                existing["content_source"] = content_source.strip()
+            if record_result is not None:
+                existing["record_result"] = record_result.strip()
+            out["tracking_events"] = json.dumps(existing, separators=(",", ":"))
     if extra_fields is not None:
         if not isinstance(extra_fields, Mapping):
             raise InvalidRequest("extra_fields must be a mapping")
@@ -1547,6 +1853,9 @@ def _build_video_create_params(
     video_cover_uri: str = "",
     content_source: str = DEFAULT_VIDEO_CONTENT_SOURCE,
     extra_fields: Mapping[str, Any] | None = None,
+    probed_width: int = 0,
+    probed_height: int = 0,
+    file_fps: str | None = None,
 ) -> dict[str, Any]:
     # Field names verified against decompiled CreateAwemeApi (v46.4.3):
     # POST /aweme/v1/create/aweme/ form-urlencoded @FieldMap. item_* are
@@ -1588,13 +1897,17 @@ def _build_video_create_params(
         "new_sdk": 1,
         "cover_tsp": _cover_tsp_seconds(cover_ts_ms),
     }
-    width, height = _extract_dimensions(meta)
+    meta_w, meta_h = _extract_dimensions(meta)
+    width = probed_width or meta_w
+    height = probed_height or meta_h
     if width:
         data_params["video_width"] = width
     if height:
         data_params["video_height"] = height
     if music_id:
         data_params["music_id"] = music_id
+    if file_fps:
+        data_params["file_fps"] = file_fps
     if video_parity:
         dur = duration if duration is not None else _extract_video_duration_seconds(meta)
         try:
@@ -1610,7 +1923,7 @@ def _build_video_create_params(
             "aigc_info": '{"aigc_label_type":0}',
             "c2pa_info": _EMPTY_C2PA_INFO,
             "duration": f"{dur_val:.3f}",
-            "file_fps": DEFAULT_VIDEO_FILE_FPS,
+            "file_fps": file_fps or DEFAULT_VIDEO_FILE_FPS,
             "is_draft": 0,
             "is_multi_content": 0,
             "mixed_type": 0,
@@ -1863,6 +2176,7 @@ def _build_vod_request_spec(
     body: bytes = b"",
     host: str = "",
     upload_region: str = "",
+    include_imagex_context: bool = True,
 ) -> tuple[str, dict[str, str]]:
     dev = transport.device
     space = auth2.get("space_name", "")
@@ -1931,15 +2245,16 @@ def _build_vod_request_spec(
         "X-TT-Vod-Space-Name": space,
     })
     if service == VOD_SERVICE_IMAGEX:
-        headers.update({
-            "x-context": json.dumps({
+        if include_imagex_context:
+            headers["x-context"] = json.dumps({
                 "aweme_type": 150,
                 "shoot_way": DEFAULT_PHOTO_SHOOT_WAY,
                 "is_story": 0,
                 "privacy_type": 0,
                 "is_retry": 0,
                 "content_type": "multi_photo",
-            }, separators=(",", ":")),
+            }, separators=(",", ":"))
+        headers.update({
             "x-tt-store-region": region.lower(),
             "x-tt-store-region-src": "uid",
         })
