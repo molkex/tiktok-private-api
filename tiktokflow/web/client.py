@@ -42,6 +42,24 @@ from .signer import WebSignature, WebSigner
 
 _logger = logging.getLogger(__name__)
 _CNN_USER_ID = "6971822573634978822"
+_SAFE_DIAG_HEADER_NAMES = ("x-tt-logid", "tt-ticket-guard-result", "tt-orcas-res")
+_CHALLENGE_HEADER_NAMES = ("bdturing-verify", "x-vc-bdturing-parameters")
+_CHALLENGE_BODY_KEYS = ("verify_code", "verify_info", "captcha", "challenge_code", "decision_conf")
+
+
+def _has_captcha_challenge(payload: dict[str, Any], diag_headers: dict[str, str]) -> bool:
+    """Return True when response body or headers indicate a captcha/verify challenge."""
+    if any(diag_headers.get(h) for h in _CHALLENGE_HEADER_NAMES):
+        return True
+    if any(payload.get(k) for k in _CHALLENGE_BODY_KEYS):
+        return True
+    extra = payload.get("extra")
+    if isinstance(extra, dict) and any(extra.get(k) for k in ("captcha", "verify_info")):
+        return True
+    msg = str(payload.get("status_msg") or "").lower()
+    if "captcha" in msg or "verify" in msg:
+        return True
+    return False
 
 
 def _append_query_params(url: str, params: dict[str, Any] | None) -> str:
@@ -80,6 +98,8 @@ class WebClient:
         self.profile: WebProfile = get_web_profile(variant)
         self.raise_on_block: bool = bool(raise_on_block)
         self.last_block_reason: str | None = None
+        self._last_response_status: int | None = None
+        self._last_diag_headers: dict[str, str] = {}
         self.session: SessionBundle | None = (
             SessionBundle.from_any(session) if session is not None else None
         )
@@ -318,7 +338,19 @@ class WebClient:
                     url,
                 )
 
-        status, _hdrs, text = self._send_raw(method, target_url, headers=req_headers, data=body_payload)
+        self._last_response_status = None
+        self._last_diag_headers = {}
+        status, resp_hdrs, text = self._send_raw(method, target_url, headers=req_headers, data=body_payload)
+        self._last_response_status = status
+        lower_hdrs = {str(k).lower(): str(v) for k, v in (resp_hdrs or {}).items()}
+        diag: dict[str, str] = {}
+        for name in _SAFE_DIAG_HEADER_NAMES:
+            if lower_hdrs.get(name):
+                diag[name] = lower_hdrs[name]
+        for name in _CHALLENGE_HEADER_NAMES:
+            if lower_hdrs.get(name):
+                diag[name] = "present"
+        self._last_diag_headers = diag
         if not text:
             if status == 200:
                 self.last_block_reason = "empty_response"
@@ -555,10 +587,17 @@ class WebClient:
         )
 
     def publish_comment(self, aweme_id: str, text: str) -> dict[str, Any]:
-        """POST https://www.tiktok.com/api/comment/publish/ (signed)."""
-        return self._request_json(
+        """POST https://www.tiktok.com/api/comment/publish/ (signed).
+
+        Augments the response dict with ``persisted`` (bool) and ``comment_id``
+        (``str | None``), and classifies captcha/verify challenges, non-zero
+        ``status_code``, and silent drops (missing ``comment.cid``) without
+        removing any fields returned by TikTok.
+        """
+        url = "https://www.tiktok.com/api/comment/publish/"
+        res = self._request_json(
             "POST",
-            "https://www.tiktok.com/api/comment/publish/",
+            url,
             params={
                 "aid": "1988",
                 "aweme_id": aweme_id,
@@ -567,6 +606,66 @@ class WebClient:
             headers=self._engagement_headers(f"https://www.tiktok.com/@_/video/{aweme_id}"),
             sign=True,
         )
+        diag = self._last_diag_headers
+        if diag.get("x-tt-logid"):
+            res.setdefault("log_id", diag["x-tt-logid"])
+        if diag.get("tt-ticket-guard-result"):
+            res.setdefault("ticket_guard_result", diag["tt-ticket-guard-result"])
+        if diag.get("tt-orcas-res"):
+            res.setdefault("orcas_res", diag["tt-orcas-res"])
+
+        comment = res.get("comment")
+        comment_id = (
+            str(comment["cid"])
+            if isinstance(comment, dict) and comment.get("cid")
+            else None
+        )
+        is_blocked = bool(res.get("_blocked"))
+        is_empty = bool(res.get("_empty"))
+        status_code = res.get("status_code")
+        captcha = _has_captcha_challenge(res, diag)
+
+        persisted = (
+            bool(comment_id)
+            and not is_blocked
+            and not is_empty
+            and not captcha
+            and status_code in (None, 0)
+        )
+        res["persisted"] = persisted
+        res["comment_id"] = comment_id
+
+        if captcha:
+            res["_captcha"] = True
+            res["_blocked"] = True
+            res.setdefault("_reason", "captcha_challenge")
+            self.last_block_reason = "captcha_challenge"
+            _logger.warning("WebClient publish_comment hit captcha/verify challenge for aweme_id=%s", aweme_id)
+            if self.raise_on_block:
+                raise WebUnavailableError(
+                    f"TikTok web comment publish hit captcha/verify challenge: {url}",
+                    code="captcha_challenge",
+                    http_status=self._last_response_status,
+                    url=url,
+                    reason="captcha_challenge",
+                    log_id=diag.get("x-tt-logid"),
+                )
+        elif not persisted:
+            if res.get("_reason"):
+                pass
+            elif is_empty:
+                res["_reason"] = f"http_{status_code}" if status_code is not None else "empty_response"
+            elif status_code not in (None, 0):
+                res["_reason"] = f"status_{status_code}"
+            elif not comment_id:
+                res["_reason"] = "missing_comment_id"
+                _logger.warning(
+                    "WebClient publish_comment returned status_code=%s without comment.cid for aweme_id=%s",
+                    status_code,
+                    aweme_id,
+                )
+
+        return res
 
     def video_detail(self, aweme_id: str) -> dict[str, Any] | None:
         html = self.fetch_page(f"https://www.tiktok.com/@_/video/{aweme_id}")
@@ -633,13 +732,34 @@ class WebClient:
         *,
         cursor: int = 0,
         count: int = 20,
+        use_session: bool = False,
     ) -> dict[str, Any] | None:
-        """Fetch comments for a video via TikTok web API using client proxy."""
-        return comments_web(
-            aweme_id,
-            cursor=cursor,
-            count=count,
-            proxy=self._next_proxy(),
+        """Fetch comments for a video via TikTok web API using client proxy.
+
+        When ``use_session=True``, routes through ``_request_json`` so session
+        cookies, ``msToken``, and ``web_signer`` (if configured) are included.
+        """
+        if not use_session:
+            return comments_web(
+                aweme_id,
+                cursor=cursor,
+                count=count,
+                proxy=self._next_proxy(),
+            )
+        params: dict[str, Any] = {
+            "aid": "1988",
+            "aweme_id": aweme_id,
+            "cursor": cursor,
+            "count": count,
+        }
+        if self.device_context.mssdk.ms_token:
+            params["msToken"] = self.device_context.mssdk.ms_token
+        return self._request_json(
+            "GET",
+            "https://www.tiktok.com/api/comment/list/",
+            params=params,
+            headers={"Referer": f"https://www.tiktok.com/@_/video/{aweme_id}"},
+            sign=self.web_signer is not None,
         )
 
     def comment_replies(
@@ -649,14 +769,36 @@ class WebClient:
         *,
         cursor: int = 0,
         count: int = 20,
+        use_session: bool = False,
     ) -> dict[str, Any] | None:
-        """Fetch replies to a comment via TikTok web API using client proxy."""
-        return comment_replies_web(
-            aweme_id,
-            comment_id,
-            cursor=cursor,
-            count=count,
-            proxy=self._next_proxy(),
+        """Fetch replies to a comment via TikTok web API using client proxy.
+
+        When ``use_session=True``, routes through ``_request_json`` so session
+        cookies, ``msToken``, and ``web_signer`` (if configured) are included.
+        """
+        if not use_session:
+            return comment_replies_web(
+                aweme_id,
+                comment_id,
+                cursor=cursor,
+                count=count,
+                proxy=self._next_proxy(),
+            )
+        params: dict[str, Any] = {
+            "aid": "1988",
+            "item_id": aweme_id,
+            "comment_id": comment_id,
+            "cursor": cursor,
+            "count": count,
+        }
+        if self.device_context.mssdk.ms_token:
+            params["msToken"] = self.device_context.mssdk.ms_token
+        return self._request_json(
+            "GET",
+            "https://www.tiktok.com/api/comment/list/reply/",
+            params=params,
+            headers={"Referer": f"https://www.tiktok.com/@_/video/{aweme_id}"},
+            sign=self.web_signer is not None,
         )
 
     def followers(

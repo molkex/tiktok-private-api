@@ -147,8 +147,11 @@ class AsyncWebClient:
         *,
         cursor: int = 0,
         count: int = 20,
+        use_session: bool = False,
     ) -> dict[str, Any] | None:
-        return await asyncio.to_thread(self._sync.comments, aweme_id, cursor=cursor, count=count)
+        return await asyncio.to_thread(
+            self._sync.comments, aweme_id, cursor=cursor, count=count, use_session=use_session,
+        )
 
     async def comment_replies(
         self,
@@ -157,9 +160,15 @@ class AsyncWebClient:
         *,
         cursor: int = 0,
         count: int = 20,
+        use_session: bool = False,
     ) -> dict[str, Any] | None:
         return await asyncio.to_thread(
-            self._sync.comment_replies, aweme_id, comment_id, cursor=cursor, count=count,
+            self._sync.comment_replies,
+            aweme_id,
+            comment_id,
+            cursor=cursor,
+            count=count,
+            use_session=use_session,
         )
 
     async def followers(

@@ -2,6 +2,14 @@
 
 All notable changes to `tiktok-private-api` are documented in this file.
 
+## [0.9.14] - 2026-12-27
+
+### Added
+- **`WebClient` / `AsyncWebClient` comment diagnostics & session-aware reads (`web/client.py`, `web/async_client.py`):** `publish_comment()` now annotates responses with `persisted: bool`, `comment_id: str | None`, and safe gate/captcha diagnostics (`log_id`, `ticket_guard_result`, `orcas_res`, challenge classification) instead of silently succeeding on empty HTTP 200 write-gate drops; `comments()` and `comment_replies()` gain opt-in `use_session: bool = False` for cookie/signer reads.
+
+### Fixed
+- **`AsyncUserAPI` write-signing parity (`api/async_endpoints.py`):** `_commit_user()` (`set_nickname`, `set_signature`, `set_unique_id`) and `upload_avatar()` now pass `write=True` matching sync `UserAPI` (required by `examples/bulk_profile_edit.py` on iOS `48.3.0`). **Live-verified** on prod (`AsyncIOSClient.user.set_signature()` → `status_code=0`).
+
 ## [0.9.13] - 2026-12-27
 
 ### Added

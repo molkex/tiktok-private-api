@@ -474,7 +474,7 @@ class AsyncUserAPI:
         )
 
     async def _commit_user(self, **field: Any) -> dict[str, Any]:
-        return await self._t.post("/aweme/v1/commit/user/", data=field)
+        return await self._t.post("/aweme/v1/commit/user/", data=field, write=True)
 
     async def set_nickname(self, nickname: str) -> dict[str, Any]:
         return await self._commit_user(nickname=nickname)
@@ -535,6 +535,7 @@ class AsyncUserAPI:
             content=b"".join(parts),
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
             full_sign=True,
+            write=True,
         )
         uri = (up_res.get("data") or {}).get("uri") or up_res.get("uri") or ""
         if uri:
@@ -542,6 +543,7 @@ class AsyncUserAPI:
                 "/aweme/v1/commit/user/",
                 data={"page_from": "7", "avatar_source": "1", "avatar_uri": uri},
                 full_sign=True,
+                write=True,
             )
         return await self.profile_self()
 

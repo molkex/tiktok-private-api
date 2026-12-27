@@ -5,7 +5,7 @@ This page is the honest truth about every endpoint and about what we need help w
 
 **Access:** grab a free key (**2,500 req/month**, `2 req/s`) via [@tiktok_private_api_bot](https://t.me/tiktok_private_api_bot) (`/key`), check usage with `/usage` (or `tiktokflow quota`), and self-serve upgrade anytime with `/upgrade` (0%-fee direct USDT on TRC20/BEP20/TON/Solana).
 
-Last updated: 2026-12-27 (`v0.9.13` released).
+Last updated: 2026-12-27 (`v0.9.14` released).
 
 ## Pure-HTTP zero-device — where it stops
 
@@ -178,6 +178,11 @@ live-verified on a real Android Pixel 4 device).
 - **Quota DX:** Signing responses carry `X-Plan`, `X-Quota-Limit`, `X-Quota-Remaining`, `X-Quota-Reset` (`signer.last_quota`), warn once at `<= 20%` remaining, and raise `QuotaExceededError` (subclass of `RateLimitError`) on HTTP `402`. Run `tiktokflow doctor` to verify key, quota, and live reads.
 - **Rate limits & retries:** `httpx` retries transient `429`/`5xx` on reads with backoff (never replaying writes); optional per-process `rate_limit=` or `RateLimiter`.
 - **Pure-HTTP vs Hybrid/Device boundary:** Public reads, search, `user.profile_other`, `video.public_posts`, `upload_storage`, and remove-writes work Pure-HTTP. Engagement writes (`follow`/`like`/`comment`/`collect`) and Android `48.0.4` registration (`Play Integrity` JWE / device-trust) require `HybridOracleClient` / on-device execution.
+
+## Platform updates (`v0.9.14`)
+
+- **`AsyncUserAPI` write parity & live verification (`api/async_endpoints.py`):** `_commit_user()` (`set_nickname`/`set_signature`/`set_unique_id`) and `upload_avatar()` now forward `write=True` matching sync `UserAPI`. **Live-verified** on iOS `48.3.0` (`AsyncIOSClient.user.set_signature()` and `client.live.like()` both `HTTP 200 / status_code=0`).
+- **`WebClient` comment diagnostics & session reads (`web/client.py`, `web/async_client.py`):** `publish_comment()` surfaces `persisted`, `comment_id`, and safe write-gate/captcha diagnostics (`ticket_guard_result`, `orcas_res`, `log_id`) after live probing confirmed `/api/comment/publish/` returns empty HTTP 200 with `tt-ticket-guard-result` on pure HTTP; `comments()` and `comment_replies()` accept `use_session=True`.
 
 ## Platform updates (`v0.9.13`)
 
