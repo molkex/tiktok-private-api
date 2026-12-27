@@ -329,12 +329,13 @@ class SessionBundle:
             self.cookies = _parse_cookie_header(self.raw_cookie_header)
         if not self.install_id and self.cookies.get("install_id"):
             self.install_id = str(self.cookies["install_id"])
-        if not self.store_country_code and self.cookies.get("store-country-code"):
-            self.store_country_code = str(self.cookies["store-country-code"]).upper()
+        cookie_ci = {str(k).lower(): str(v).strip() for k, v in self.cookies.items() if v not in (None, "")}
+        if not self.store_country_code and cookie_ci.get("store-country-code"):
+            self.store_country_code = cookie_ci["store-country-code"].upper()
         if not self.region and self.store_country_code:
             self.region = self.store_country_code
-        if not self.region and self.cookies.get("store-country-code"):
-            self.region = str(self.cookies["store-country-code"]).upper()
+        if not self.region and cookie_ci.get("store-country-code"):
+            self.region = cookie_ci["store-country-code"].upper()
         if self.region:
             self.region = self.region.upper()
         if not self.store_country_code and self.region:
@@ -343,14 +344,14 @@ class SessionBundle:
             self.store_country_code = self.store_country_code.upper()
         if not self.store_idc:
             self.store_idc = str(
-                self.cookies.get("store-idc")
-                or self.cookies.get("tt-target-idc")
+                cookie_ci.get("store-idc")
+                or cookie_ci.get("tt-target-idc")
                 or ""
-            ).lower()
+            ).strip().lower()
         else:
-            self.store_idc = self.store_idc.lower()
+            self.store_idc = self.store_idc.strip().lower()
         if not self.store_country_sign:
-            self.store_country_sign = str(self.cookies.get("store-country-sign") or "")
+            self.store_country_sign = str(cookie_ci.get("store-country-sign") or "")
         for cookie_name, field_name in _SESSION_COOKIE_FIELDS:
             if not getattr(self, field_name) and self.cookies.get(cookie_name):
                 setattr(self, field_name, str(self.cookies[cookie_name]))
@@ -488,6 +489,15 @@ class SessionBundle:
                     return str(val).strip()
             return ""
 
+        def _first_or_extra(*names: str) -> str:
+            val = _first(*names)
+            return val if val else _extra(*names)
+
+        cookies_ci = {str(k).lower(): str(v).strip() for k, v in cookies.items() if v not in (None, "")}
+
+        def _cookie_ci(name: str) -> str:
+            return cookies_ci.get(name.lower(), "")
+
         def _int(*names: str) -> int:
             for name in names:
                 val = data.get(name)
@@ -506,16 +516,16 @@ class SessionBundle:
             return None
 
         store_cc = str(
-            cookies.get("store-country-code")
+            _cookie_ci("store-country-code")
             or data.get("store_country_code")
             or _extra("account_region", "store_country_code")
             or data.get("region")
             or ""
-        ).upper()
+        ).strip().upper()
         raw_region = str(data.get("region") or "").upper()
         if not store_cc:
             store_cc = raw_region
-        if store_cc and "store-country-code" not in cookies:
+        if store_cc and "store-country-code" not in cookies_ci:
             cookies["store-country-code"] = store_cc.lower()
         # ``region`` stays the uid-bound store/account region (historical
         # SessionBundle contract); the raw export/network region survives in
@@ -523,19 +533,26 @@ class SessionBundle:
         region = store_cc
 
         store_idc = str(
-            cookies.get("store-idc")
-            or cookies.get("tt-target-idc")
+            _cookie_ci("store-idc")
+            or _cookie_ci("tt-target-idc")
             or data.get("store_idc")
-            or _extra("store_idc")
+            or data.get("store-idc")
+            or _extra("store_idc", "store-idc")
             or ""
-        ).lower()
+        ).strip().lower()
         install_id = str(
             data.get("install_id")
             or data.get("iid")
-            or cookies.get("install_id")
+            or _cookie_ci("install_id")
+            or _extra("iid", "install_id")
             or ""
-        )
-        device_id = str(data.get("device_id") or data.get("safemode_cache_device_id") or "")
+        ).strip()
+        device_id = str(
+            data.get("device_id")
+            or data.get("safemode_cache_device_id")
+            or _extra("device_id")
+            or ""
+        ).strip()
         platform = str(data.get("platform") or data.get("device_platform") or _extra("device_platform") or "")
         if platform == "iphone":
             platform = "ios"
@@ -569,7 +586,7 @@ class SessionBundle:
         store_country_sign = str(
             data.get("store_country_sign")
             or _extra("store_country_sign")
-            or cookies.get("store-country-sign")
+            or _cookie_ci("store-country-sign")
             or ""
         )
         tz_offset_raw = data.get("timezone_offset")
@@ -596,17 +613,17 @@ class SessionBundle:
             tz_name=tz_name,
             locale=locale,
             language=language,
-            device_type=str(data.get("device_type") or ""),
-            os_version=str(data.get("os_version") or ""),
+            device_type=_first_or_extra("device_type"),
+            os_version=_first_or_extra("os_version"),
             resolution=str(data.get("resolution") or ""),
             dpi=_int("dpi"),
-            openudid=str(data.get("openudid") or ""),
-            cdid=str(data.get("cdid") or ""),
-            idfv=str(data.get("idfv") or ""),
-            carrier_region=str(data.get("carrier_region") or ""),
-            mcc_mnc=str(data.get("mcc_mnc") or ""),
-            app_version=str(data.get("app_version") or ""),
-            build_number=str(data.get("build_number") or ""),
+            openudid=_first_or_extra("openudid"),
+            cdid=_first_or_extra("cdid"),
+            idfv=_first_or_extra("idfv"),
+            carrier_region=_first_or_extra("carrier_region"),
+            mcc_mnc=_first_or_extra("mcc_mnc"),
+            app_version=_first_or_extra("app_version"),
+            build_number=_first_or_extra("build_number"),
             user_agent=str(data.get("user_agent") or data.get("custom_user_agent") or ""),
             sys_region=sys_region,
             op_region=op_region,
@@ -633,10 +650,10 @@ class SessionBundle:
             passport_csrf_token_default=_first("passport_csrf_token_default"),
             tt_session_tlb_tag=_first("tt_session_tlb_tag"),
             ttwid=_first("ttwid"),
-            version_code=_first("version_code"),
-            manifest_version_code=_first("manifest_version_code"),
-            channel=_first("channel"),
-            os_api=_first("os_api"),
+            version_code=_first_or_extra("version_code"),
+            manifest_version_code=_first_or_extra("manifest_version_code"),
+            channel=_first_or_extra("channel"),
+            os_api=_first_or_extra("os_api"),
             device_brand=_first("device_brand"),
             idfa=_first("idfa"),
             clientudid=_first("clientudid"),
@@ -756,15 +773,16 @@ class SessionBundle:
             return "; ".join(f"{k}={v}" for k, v in self.cookies.items() if v)
         return self.raw_cookie_header
 
-    def apply_to(self, device: Any) -> Any:
+    def apply_to(self, device: Any, *, preserve_build: bool = False) -> Any:
         """Apply identifiers, region/IDC, cookies, guard tokens, and dump overrides."""
+        norm_idc = self.store_idc.strip().lower() if self.store_idc else ""
         if self.device_id:
             device.device_id = self.device_id
         if self.install_id:
             device.install_id = self.install_id
             device.iid = self.install_id
-        if self.store_idc and hasattr(device, "store_idc"):
-            device.store_idc = self.store_idc
+        if norm_idc and hasattr(device, "store_idc"):
+            device.store_idc = norm_idc
         if self.region:
             device.store_country_code = self.store_country_code.upper() if self.store_country_code else self.region.upper()
             device.region = self.region.upper()
@@ -803,8 +821,10 @@ class SessionBundle:
             # _apply_region_defaults(force=True) resets store_idc to the region
             # default (maliva for PL/DE/GB); restore the bundle's explicit IDC
             # (e.g. no1a for EU 48.x devices) so round-trips stay lossless.
-            if self.store_idc and hasattr(device, "store_idc"):
-                device.store_idc = self.store_idc
+            if norm_idc and hasattr(device, "store_idc"):
+                device.store_idc = norm_idc
+        elif norm_idc and hasattr(device, "store_idc"):
+            device.store_idc = norm_idc
 
         # Phone dump overrides take highest precedence
         if self.language:
@@ -843,16 +863,32 @@ class SessionBundle:
             device.carrier_region = self.carrier_region
         if self.mcc_mnc and hasattr(device, "mcc_mnc"):
             device.mcc_mnc = self.mcc_mnc
-        if self.app_version:
-            device.app_version = self.app_version
-            if getattr(device, "device_platform", "") == "iphone":
-                device.version_code = self.app_version
-        if self.build_number and hasattr(device, "build_number"):
-            device.build_number = self.build_number
-            if getattr(device, "device_platform", "") == "iphone":
-                device.manifest_version_code = self.build_number
+        if not preserve_build:
+            if self.app_version:
+                device.app_version = self.app_version
+                if getattr(device, "device_platform", "") == "iphone":
+                    from ..profiles.ios import get_ios_build
+
+                    ios_build = get_ios_build(self.app_version)
+                    if not self.version_code:
+                        device.version_code = self.app_version
+                    if not self.build_number and hasattr(device, "build_number"):
+                        device.build_number = ios_build.build_number
+                    if not self.manifest_version_code and hasattr(device, "manifest_version_code"):
+                        device.manifest_version_code = self.build_number or ios_build.build_number
+            if self.build_number and hasattr(device, "build_number"):
+                device.build_number = self.build_number
+                if getattr(device, "device_platform", "") == "iphone":
+                    device.manifest_version_code = self.manifest_version_code or self.build_number
         if self.user_agent and hasattr(device, "custom_user_agent"):
-            device.custom_user_agent = self.user_agent
+            stale_build_ua = (
+                preserve_build
+                and bool(self.app_version)
+                and self.app_version != getattr(device, "app_version", "")
+                and f"TikTok {self.app_version} " in self.user_agent
+            )
+            if not stale_build_ua:
+                device.custom_user_agent = self.user_agent
         if self.device_type or self.os_version or self.resolution or self.dpi:
             if hasattr(device, "set_hardware"):
                 device.set_hardware(
@@ -883,12 +919,19 @@ class SessionBundle:
             device.guard_priv_d = _normalize_guard_value(self.guard_priv_d, allow_bytes_hex=True)
 
         # Build descriptors captured from the device dump (lossless restart).
+        skip_build_attrs = (
+            frozenset({"version_code", "manifest_version_code", "os_api"})
+            if preserve_build
+            else frozenset()
+        )
         for attr in (
             "version_code", "manifest_version_code", "channel", "os_api",
             "device_brand", "idfa", "clientudid", "carrier", "opti_ut",
             "bd_client_key", "mssdk_seed", "build_id", "rom", "rom_version",
             "cpu_abi", "cpu_abilist", "soc", "google_aid",
         ):
+            if attr in skip_build_attrs:
+                continue
             value = getattr(self, attr, "")
             if value not in (None, "") and hasattr(device, attr):
                 setattr(device, attr, str(value))
@@ -926,6 +969,8 @@ class SessionBundle:
             value = getattr(self, attr, None)
             if isinstance(value, Mapping) and hasattr(device, attr):
                 setattr(device, attr, cls_obj.from_dict(dict(value)))
+        if norm_idc and not isinstance(self.domain_selection, Mapping) and hasattr(device, "domain_selection"):
+            device.domain_selection = DomainSelection.for_idc(norm_idc)
         if self.extra_info and hasattr(device, "extra_info"):
             device.extra_info = dict(self.extra_info)
         return device
@@ -944,6 +989,7 @@ class SessionBundle:
             from ..ios.device import IOSDevice
             from ..profiles.ios import get_ios_build
 
+            override_build = bool(build) and (not self.app_version or build != self.app_version)
             b = get_ios_build(build or self.app_version or None)
             device = IOSDevice(
                 device_id=self.device_id,
@@ -958,8 +1004,17 @@ class SessionBundle:
                 store_country_code=self.store_country_code or reg,
                 store_idc=self.store_idc,
             )
-            device = self.apply_to(device)
-            return self._restore_device_state(device, IOSDevice)
+            device = self.apply_to(device, preserve_build=override_build)
+            return self._restore_device_state(
+                device,
+                IOSDevice,
+                exclude_keys=(
+                    "app_version", "version_code", "build_number",
+                    "manifest_version_code", "os_api", "custom_user_agent",
+                )
+                if override_build
+                else (),
+            )
 
         from ..android.device import Device
         from ..profiles.android import get_android_build
@@ -980,13 +1035,22 @@ class SessionBundle:
         device = self.apply_to(device)
         return self._restore_device_state(device, Device)
 
-    def _restore_device_state(self, device: Any, device_cls: Any) -> Any:
+    def _restore_device_state(
+        self,
+        device: Any,
+        device_cls: Any,
+        *,
+        exclude_keys: tuple[str, ...] = (),
+    ) -> Any:
         """Re-apply raw device fields not covered by explicit bundle fields."""
         fields = getattr(device_cls, "__dataclass_fields__", {})
+        excluded = frozenset(exclude_keys) | frozenset(
+            ("mssdk", "record", "domain_selection", "hardware_info", "system_info", "network_info")
+        )
         state = {
             k: v
             for k, v in (self.device_state or {}).items()
-            if k in fields and k not in ("mssdk", "record", "domain_selection", "hardware_info", "system_info", "network_info")
+            if k in fields and k not in excluded
         }
         if not state:
             return device

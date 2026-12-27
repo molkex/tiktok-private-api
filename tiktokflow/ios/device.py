@@ -244,6 +244,8 @@ class IOSDevice:
             self.store_country_code = self.region
         elif self.store_country_code:
             self.store_country_code = self.store_country_code.upper()
+        if self.store_idc:
+            self.store_idc = self.store_idc.strip().lower()
         if self.region:
             self._apply_region_defaults(force=False)
 
@@ -463,7 +465,7 @@ class IOSDevice:
                 self.tt_session_tlb_tag = cookies["tt_session_tlb_tag"]
             idc = cookies.get("store-idc") or cookies.get("tt-target-idc")
             if idc:
-                self.store_idc = idc.lower()
+                self.store_idc = idc.strip().lower()
             cc_sign = cookies.get("store-country-sign")
             if cc_sign:
                 self.store_country_sign = cc_sign
@@ -474,6 +476,8 @@ class IOSDevice:
                 if self.region != cc_up:
                     self.region = cc_up
                     self._apply_region_defaults(force=True)
+                    if idc:
+                        self.store_idc = idc.strip().lower()
             if self._raw_cookies:
                 self._raw_cookies = merge_raw_cookies(self._raw_cookies, cookies)
         if response_data:
@@ -805,6 +809,23 @@ class IOSDevice:
             if value and not kwargs.get(field_name):
                 kwargs[field_name] = value
 
+        if not kwargs.get("device_id"):
+            did = str(
+                data.get("safemode_cache_device_id")
+                or _from_extra("device_id")
+                or ""
+            ).strip()
+            if did:
+                kwargs["device_id"] = did
+        if not kwargs.get("install_id"):
+            iid = str(
+                data.get("iid")
+                or _from_extra("iid", "install_id")
+                or ""
+            ).strip()
+            if iid:
+                kwargs["install_id"] = iid
+
         # Store/account region is uid-bound (cookie store-country-code, else
         # extra_info.account_region), distinct from the network/export region.
         store_cc = _cookie("store-country-code")
@@ -817,7 +838,10 @@ class IOSDevice:
         if store_cc:
             kwargs["store_country_code"] = store_cc.upper()
         store_idc = _cookie("store-idc") or _cookie("tt-target-idc") or str(
-            kwargs.get("store_idc") or _from_extra("store_idc") or ""
+            kwargs.get("store_idc")
+            or data.get("store-idc")
+            or _from_extra("store_idc", "store-idc")
+            or ""
         ).strip()
         if store_idc:
             kwargs["store_idc"] = store_idc.lower()
@@ -830,8 +854,12 @@ class IOSDevice:
             for field_name in (
                 "sys_region", "op_region", "residence", "current_region",
                 "content_language", "pns_region",
+                "device_type", "os_version", "os_api",
+                "app_version", "version_code", "build_number",
+                "manifest_version_code", "channel",
+                "openudid", "cdid", "idfv", "carrier_region", "mcc_mnc",
             ):
-                if not kwargs.get(field_name) and extra_info.get(field_name):
+                if not kwargs.get(field_name) and extra_info.get(field_name) not in (None, ""):
                     kwargs[field_name] = str(extra_info[field_name]).strip()
             if not kwargs.get("language"):
                 lang = _from_extra("language", "app_language")
@@ -841,6 +869,13 @@ class IOSDevice:
                 loc = _from_extra("locale")
                 if loc:
                     kwargs["locale"] = loc
+        for _str_field in (
+            "device_id", "install_id", "iid", "app_version", "version_code",
+            "build_number", "manifest_version_code", "os_version", "os_api",
+            "device_type",
+        ):
+            if kwargs.get(_str_field) not in (None, ""):
+                kwargs[_str_field] = str(kwargs[_str_field]).strip()
         if not kwargs.get("timezone_name"):
             tz = str(
                 data.get("tz_name")
@@ -925,6 +960,7 @@ class IOSDevice:
     def import_cookies(self, cookie_string: str) -> None:
         """Import cookies from a raw cookie header or TTNetCookieStore XML."""
         self._raw_cookies = cookie_string.strip()
+        seen_store_idc = False
         for part in cookie_string.split(";"):
             part = part.strip()
             if "=" not in part:
@@ -953,8 +989,23 @@ class IOSDevice:
                 "store-country-sign": "store_country_sign",
                 "store-idc": "store_idc",
             }
-            if key == "tt-target-idc" and value and not self.store_idc:
-                self.store_idc = value
+            key_low = key.lower()
+            if key_low == "tt-target-idc":
+                if value and not seen_store_idc:
+                    norm_idc = value.lower()
+                    if norm_idc != self.store_idc:
+                        self.store_idc = norm_idc
+                        self.domain_selection = DomainSelection.for_idc(norm_idc)
+                continue
+            if key_low == "store-idc":
+                if value:
+                    seen_store_idc = True
+                    norm_idc = value.lower()
+                    if norm_idc != self.store_idc:
+                        self.store_idc = norm_idc
+                        self.domain_selection = DomainSelection.for_idc(norm_idc)
+                    else:
+                        self.store_idc = norm_idc
                 continue
             attr = mapping.get(key)
             if attr and value:
@@ -962,8 +1013,11 @@ class IOSDevice:
                     cc = value.upper()
                     self.store_country_code = cc
                     if not self.region or (self.region == "US" and cc != "US"):
+                        saved_idc = self.store_idc
                         self.region = cc
                         self._apply_region_defaults(force=True)
+                        if saved_idc:
+                            self.store_idc = saved_idc
                 else:
                     setattr(self, attr, value)
 

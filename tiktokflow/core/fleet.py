@@ -164,7 +164,7 @@ def prepare_session_client_args(
         target_device = bundle.to_device(platform, build=build, region=region)
     else:
         target_device = device
-        bundle.apply_to(target_device)
+        bundle.apply_to(target_device, preserve_build=bool(build))
 
     if raw_sid and not getattr(target_device, "session_id", ""):
         target_device.session_id = raw_sid
